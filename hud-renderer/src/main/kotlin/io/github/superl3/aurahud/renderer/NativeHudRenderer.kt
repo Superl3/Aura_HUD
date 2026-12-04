@@ -17,7 +17,7 @@ internal class NativeHudRenderer(
     private val main=Handler(Looper.getMainLooper())
     private val ownership=NativeOwnerRetry()
     @Volatile private var foreground=false
-    private var resumeSerial=0L
+    @Volatile private var resumeSerial=0L
     private var token=0L
     private var stopping=false
     private var terminal=false
@@ -66,7 +66,7 @@ internal class NativeHudRenderer(
             cache.reset()
             val runToken=next
             val serial=resumeSerial
-            val callbacks=NativeTrackingCallbacks(activity,sink) { foreground }
+            val callbacks=NativeTrackingCallbacks(activity,sink) { if (foreground) resumeSerial else -1L }
             val worker=Thread({
                 var result=try { NativeBridge.run(activity,runToken,callbacks) }
                     catch (_: Throwable) { -1 }

@@ -1,4 +1,5 @@
 #include "HudMailbox.h"
+#include "TrackingPolicy.h"
 #include <cassert>
 #include <iostream>
 #include <thread>
@@ -46,6 +47,24 @@ int main() {
     m.cancel(c); // stopped before worker starts
     assert(m.enter(c) && !m.active(c));
     m.finish(c); assert(m.begin());
+    LocalResetGate reset;
+    assert(reset.allow(10));
+    reset.change(100); reset.change(200);
+    assert(!reset.allow(99) && !reset.allow(100) && !reset.allow(199));
+    assert(reset.allow(200) && reset.allow(201));
+    assert(handsSupported(true,true,true,true));
+    assert(!handsSupported(false,true,true,true));
+    assert(!handsSupported(true,false,true,true));
+    assert(!handsSupported(true,true,false,true));
+    assert(!handsSupported(true,true,true,false));
+    assert(maySample(true,true,1,0)); // Support known even if permission denied.
+    assert(!maySample(true,true,-1,3));
+    assert(!maySample(true,true,1,-1));
+    assert(!maySample(false,true,1,3));
+    assert(!maySample(true,false,1,3));
+    assert(generationChanged(1,3,2,3)); // pause/resume between frames
+    assert(generationChanged(1,3,1,1)); // permission revoked
+    assert(!generationChanged(1,3,1,3));
     assert(selectBlend(true,true)==Blend::Additive);
     assert(selectBlend(false,true)==Blend::Alpha);
     assert(selectBlend(false,false)==Blend::Unavailable);
