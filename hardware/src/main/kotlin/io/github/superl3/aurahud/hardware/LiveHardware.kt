@@ -22,6 +22,9 @@ class LiveHardware internal constructor(private val context: Context,
     private var closed = false
     private var trackingJob: Job? = null
     private var native = false
+    private var headExpected = false
+    private var handExpected = false
+    private var trackingAttachedAt = 0L
     private var managed = false
     private var lastHead = 0L
     private val lastHand = mutableMapOf<HandSide,Long>()
@@ -65,9 +68,9 @@ class LiveHardware internal constructor(private val context: Context,
     fun stop() = synchronized(lock) {
         active.value=null
         trackingJob?.cancel(); trackingJob=null
-        native=false; managed=false
+        native=false; managed=false; headExpected=false; handExpected=false; trackingAttachedAt=0
         resetTracking()
-        gate.reset(); pad.reset()
+        gate.reset(); pad.disconnect(); pad.reset()
         state.value=HardwareCapabilities(origin=DataOrigin.DEVICE)
     }
     override fun close() = synchronized(lock) {
@@ -80,6 +83,13 @@ class LiveHardware internal constructor(private val context: Context,
     fun configureTouchpad(mapping: PadMapping?) = synchronized(lock) {
         pad.configure(mapping)
         state.update { it.copy(touchpad=if(pad.mappedDevicePresent()) Availability.UNKNOWN else Availability.UNAVAILABLE) }
+    }
+    /** D/M must acquire this lease BEFORE starting SpeechRecognizer and close AFTER stopping it. */
+    fun tryAcquireExternalMicrophone(): Closeable? = synchronized(lock) {
+        if(active.value==null || !permitted(android.Manifest.permission.RECORD_AUDIO) ||
+            !media.audioBusy.compareAndSet(false,true)) return@synchronized null
+        val released=java.util.concurrent.atomic.AtomicBoolean()
+        Closeable { if(released.compareAndSet(false,true)) media.audioBusy.set(false) }
     }
     fun diagnostics(): List<PadDiagnostic> = synchronized(lock) { pad.diagnostics() }
     fun cameraFormats(): List<CameraFormat> = if(permitted(android.Manifest.permission.CAMERA)) {
@@ -103,6 +113,8 @@ class LiveHardware internal constructor(private val context: Context,
         val g=active.value ?: return@synchronized
         check(!native && !managed)
         managed=true
+        headExpected=headEnabled; handExpected=handEnabled
+        trackingAttachedAt=SystemClock.elapsedRealtimeNanos()
         trackingJob=scope.launch {
             supervisorScope {
                 if(headEnabled) launch {
@@ -122,7 +134,7 @@ class LiveHardware internal constructor(private val context: Context,
                         hand.state.collect { st ->
                             val joints=if(st.trackingState==TrackingState.TRACKING) st.handJoints.mapValues { (_,p) ->
                                 JointPose(p.translation.x,p.translation.y,p.translation.z,p.rotation.x,p.rotation.y,p.rotation.z,p.rotation.w)
-                            }.mapKeys { it.key.toString() } else null
+                            }.mapKeys { it.key.name } else null
                             acceptHand(g,side,joints)
                         }
                     } catch(e:CancellationException){throw e}
@@ -132,17 +144,21 @@ class LiveHardware internal constructor(private val context: Context,
         }
     }
     /** Existing native session owner supplies tracked LOCAL-relative poses, no second XR session. */
-    fun attachNative(): Long? = synchronized(lock) {
+    fun attachNative(headSupported: Boolean, handSupported: Boolean): Long? = synchronized(lock) {
         val g=active.value ?: return@synchronized null
         check(!managed && !native)
         native=true
+        headExpected=headSupported; handExpected=handSupported
+        trackingAttachedAt=SystemClock.elapsedRealtimeNanos()
+        state.update { it.copy(headPose=if(headSupported) Availability.UNKNOWN else Availability.UNAVAILABLE,
+            handTracking=if(handSupported) Availability.UNKNOWN else Availability.UNAVAILABLE) }
         g
     }
     fun nativeHead(token: Long, pose: JointPose?) = synchronized(lock) {
-        if(native) acceptHead(token,pose)
+        if(native && headExpected) acceptHead(token,pose)
     }
     fun nativeHand(token: Long, side: HandSide, joints: Map<String,JointPose>?) = synchronized(lock) {
-        if(native) acceptHand(token,side,joints)
+        if(native && handExpected) acceptHand(token,side,joints)
     }
     private fun acceptHead(g: Long,p: JointPose?) = synchronized(lock) {
         if(active.value!=g) return@synchronized
@@ -188,14 +204,14 @@ class LiveHardware internal constructor(private val context: Context,
             if(active.value!=g) return
             val now=SystemClock.elapsedRealtimeNanos()
             val hp=permitted(headPermission); val hand=permitted(handPermission)
-            if(!hp || (lastHead!=0L && now-lastHead>MAX_SAMPLE_GAP)) {
+            if(!hp || (headExpected && now-(if(lastHead!=0L) lastHead else trackingAttachedAt)>MAX_SAMPLE_GAP && state.value.headPose in setOf(Availability.UNKNOWN,Availability.AVAILABLE))) {
                 lastHead=0; headDetector.reset()
                 state.update { it.copy(headPose=if(!hp) Availability.PERMISSION_REQUIRED else Availability.UNAVAILABLE) }
             }
             for(side in HandSide.entries) if(!hand || lastHand[side]?.let { now-it>MAX_SAMPLE_GAP }==true) {
                 lastHand.remove(side); handState.update { it-side }; pinchDetectors.getValue(side).reset()
             }
-            if(!hand || (lastHand.isEmpty() && state.value.handTracking==Availability.AVAILABLE))
+            if(!hand || (lastHand.isEmpty() && (state.value.handTracking==Availability.AVAILABLE || (handExpected && now-trackingAttachedAt>MAX_SAMPLE_GAP && state.value.handTracking==Availability.UNKNOWN))))
                 state.update { it.copy(handTracking=if(!hand) Availability.PERMISSION_REQUIRED else Availability.UNAVAILABLE) }
             if(pad.hasMapping() && !pad.mappedDevicePresent()) {
                 pad.disconnect(); state.update { it.copy(touchpad=Availability.UNAVAILABLE) }

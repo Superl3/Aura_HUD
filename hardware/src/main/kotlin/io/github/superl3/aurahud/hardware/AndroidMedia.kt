@@ -38,7 +38,7 @@ internal class AndroidMedia(
     private val status: (Long, Boolean, Availability) -> Unit,
     private val idle: (Long, Boolean) -> Unit
 ) {
-    private val audioBusy = AtomicBoolean()
+    val audioBusy = AtomicBoolean()
     private val cameraBusy = AtomicBoolean()
     private val cameraManager get() = context.getSystemService(CameraManager::class.java)
     private val microphonePermission = android.Manifest.permission.RECORD_AUDIO
@@ -68,7 +68,7 @@ internal class AndroidMedia(
     fun cameraCandidate(): Availability {
         if (!permitted(cameraPermission)) return Availability.PERMISSION_REQUIRED
         return try {
-            if (formats().none { it.width>0 && it.height>0 && it.width.toLong()*it.height<=MAX_PIXELS })
+            if (formats().none { it.backFacing && it.width>0 && it.height>0 && it.width.toLong()*it.height<=MAX_PIXELS })
                 Availability.UNAVAILABLE else Availability.UNKNOWN
         } catch (_: SecurityException) { Availability.PERMISSION_REQUIRED }
         catch (_: Exception) { Availability.ERROR }

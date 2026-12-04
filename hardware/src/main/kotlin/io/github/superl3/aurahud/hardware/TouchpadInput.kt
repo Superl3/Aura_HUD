@@ -44,6 +44,7 @@ internal class TouchpadInput {
         if(k in stats || stats.size<128) stats[k]=(stats[k]?:0L)+1
         val m=mapping ?: return null
         if(e.deviceId!=m.deviceId || e.source!=m.source || !mappedDevicePresent()) return null
+        if(e.actionMasked==MotionEvent.ACTION_CANCEL) { gesture?.reset(); scroll=0f; lastScrollMs=null; return null }
         if(e.pointerCount!=1) { gesture?.reset(); scroll=0f; return null }
         if(!e.x.isFinite() || !e.y.isFinite()) { gesture?.reset(); return null }
         return when(e.actionMasked) {
