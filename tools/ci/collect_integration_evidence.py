@@ -27,7 +27,19 @@ def artifact(module, name):
     app = xml.find("application")
     with zipfile.ZipFile(apk) as archive:
         native = sorted(n for n in archive.namelist() if n.startswith("lib/") and n.endswith(".so"))
+    activities = [{"name": e.get(ANDROID + "name"), "exported": e.get(ANDROID + "exported"),
+                   "properties": [{"name": p.get(ANDROID + "name"), "value": p.get(ANDROID + "value")}
+                                  for p in e.findall("property")]} for e in app.findall("activity")]
+    native_declarations = [{"name": e.get(ANDROID + "name"), "required": e.get(ANDROID + "required")}
+                           for e in app.findall("uses-native-library")]
+    queries = xml.find("queries")
+    query_actions = [e.get(ANDROID + "name") for e in queries.findall("intent/action")] if queries is not None else []
+    query_providers = [e.get(ANDROID + "authorities") for e in queries.findall("provider")] if queries is not None else []
     return {
+        "activities": activities,
+        "native_declarations": native_declarations,
+        "query_actions": query_actions,
+        "query_providers": query_providers,
         "path": str(apk.relative_to(ROOT)),
         "sha256": hashlib.sha256(apk.read_bytes()).hexdigest(),
         "bytes": apk.stat().st_size,
@@ -52,10 +64,39 @@ evidence = {
     "source_sha": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
     "run_id": os.environ.get("GITHUB_RUN_ID"),
     "event": os.environ.get("GITHUB_EVENT_NAME"),
-    "scope": "Build and unit-test evidence only; default Puck launcher remains MOCK; no device validation.",
+    "scope": "Build and unit-test evidence only; Native launcher configured; live integration and device gates remain.",
     "tests": suites,
     "totals": {key: sum(s[key] for s in suites) for key in ("tests", "failures", "errors", "skipped")},
     "apks": [artifact("app", "app-debug.apk"), artifact("phone-companion", "phone-companion-debug.apk")],
 }
+# Check the actual merged output, not just the source manifest.
+puck, phone = evidence["apks"]
+start_mode = "android.window.PROPERTY_XR_ACTIVITY_START_MODE"
+by_name = {a["name"].rsplit(".", 1)[-1]: a for a in puck["activities"]}
+def verify(condition, reason):
+    if not condition:
+        raise RuntimeError(reason)
+verify(puck["package"] == "io.github.superl3.aurahud" and puck["minSdk"] == "34" and puck["targetSdk"] == "36",
+       "Puck package/SDK drift")
+verify(phone["package"] == "io.github.superl3.aurahud.phone" and phone["minSdk"] == "28" and phone["targetSdk"] == "36",
+       "Phone package/SDK drift")
+verify(not any(p["name"] == start_mode for p in puck["properties"]), "Conflicting application XR start mode")
+for name, mode, exported in [
+    ("MainActivity", "FULL_SPACE_UNMANAGED", "true"),
+    ("ManagedHudActivity", "FULL_SPACE_MANAGED", "false"),
+    ("ControlsActivity", "HOME_SPACE", "false"),
+]:
+    a = by_name.get(name)
+    verify(a is not None and a["exported"] == exported and
+           any(p["name"] == start_mode and p["value"] == "XR_ACTIVITY_START_MODE_" + mode for p in a["properties"]),
+           "Wrong XR entry: " + name)
+verify([n for n in puck["native_declarations"] if n["name"] == "libopenxr.google.so"] ==
+       [{"name": "libopenxr.google.so", "required": "false"}], "Expected one optional OpenXR native library")
+verify("lib/arm64-v8a/libaurahud_native.so" in puck["native_libraries"], "Missing arm64 Native HUD")
+verify("android.speech.RecognitionService" in puck["query_actions"], "Missing speech query")
+verify(set("android.permission." + p for p in ["HEAD_TRACKING", "HAND_TRACKING", "RECORD_AUDIO", "CAMERA",
+                                             "INTERNET", "ACCESS_NETWORK_STATE"]).issubset(puck["permissions"]),
+       "Missing reviewed permission declaration")
+verify(any(s["module"] == "app" and s["tests"] > 0 for s in suites), "Missing app composition tests")
 (OUT / "integration-evidence.json").write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
 print(json.dumps({"source_sha": evidence["source_sha"], "totals": evidence["totals"]}))

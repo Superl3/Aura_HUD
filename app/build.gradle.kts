@@ -11,7 +11,7 @@ android {
         minSdk = libs.versions.puckMinSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
         versionCode = 1
-        versionName = "0.1.0-bootstrap"
+        versionName = "0.2.0-m1-candidate"
     }
 }
 dependencies {
@@ -22,5 +22,10 @@ dependencies {
     implementation(project(":feature-assistant"))
     implementation(project(":companion-transport"))
     implementation(libs.activity)
+    implementation(libs.coroutines.android)
+    implementation(libs.xr.runtime)
+    implementation(libs.xr.scenecore)
+    implementation(libs.xr.arcore)
+    testImplementation(libs.coroutines.test)
     testImplementation(libs.junit)
 }
