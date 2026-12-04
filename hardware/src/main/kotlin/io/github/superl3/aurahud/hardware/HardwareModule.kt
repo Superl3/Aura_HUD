@@ -1,9 +1,10 @@
 package io.github.superl3.aurahud.hardware
 
-import io.github.superl3.aurahud.contract.FakeHardwareProvider
-import io.github.superl3.aurahud.contract.HardwareProvider
-
-/** Session B owns real capability detection and providers. Never infer live support from this factory. */
+import android.content.Context
+import io.github.superl3.aurahud.contract.*
 object HardwareModule {
     fun createMock(): HardwareProvider = FakeHardwareProvider()
+    fun create(context: Context, gestures: GestureConfig = GestureConfig(),
+        pinch: PinchConfig = PinchConfig()): LiveHardware =
+        LiveHardware(context.applicationContext, gestures, pinch)
 }

@@ -10,7 +10,8 @@ sealed interface ProviderResult<out T> {
 }
 
 interface SpeechProvider {
-    /** Cold stream. Caller grants mic consent and cancels collection when capture stops. */
+    /** Cold stream. Caller grants mic consent and cancels collection when capture stops.
+     * Recognizer-owned route uses RecognizerAudioSource; the live provider, not the caller, acquires the shared lease. */
     fun transcribe(audio: AudioSource, languageTag: String): Flow<TranscriptData>
 }
 interface TranslationProvider {
@@ -28,6 +29,8 @@ sealed interface CompanionMessage {
     data class Dashboard(val data: DashboardData) : CompanionMessage
     data class DismissNotification(val id: String) : CompanionMessage
 }
+/** V1 compatibility for existing module tests/bootstrap. Live UI must use AuthenticatedCompanionTransport's
+ * atomic session state, never treat these unscoped incoming messages as current authenticated notifications. */
 interface CompanionTransport {
     val connection: StateFlow<ConnectionState>
     val incoming: Flow<CompanionMessage>

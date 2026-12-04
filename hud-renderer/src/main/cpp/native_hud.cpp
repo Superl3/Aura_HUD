@@ -1,0 +1,332 @@
+// Derived from the repository's S5.2 auraview.cpp (f815fb4).
+#define XR_USE_PLATFORM_ANDROID
+#define XR_USE_GRAPHICS_API_OPENGL_ES
+#include <jni.h>
+#include <EGL/egl.h>
+#include <GLES3/gl3.h>
+#include <openxr/openxr.h>
+#include <openxr/openxr_platform.h>
+#include <android/log.h>
+#include "HudMailbox.h"
+#include <algorithm>
+#include <chrono>
+#include <cstring>
+#include <stdexcept>
+#include <thread>
+#include <vector>
+
+#define LOG(...) __android_log_print(ANDROID_LOG_INFO, "AuraHudNative", __VA_ARGS__)
+namespace {
+hud::Mailbox mailbox;
+using Clock = std::chrono::steady_clock;
+void check(XrResult r, const char* operation) {
+    if (XR_FAILED(r) || r == XR_SESSION_LOSS_PENDING) {
+        LOG("XR_FAILURE %s code=%d", operation, r);
+        throw std::runtime_error(operation);
+    }
+}
+#define XR(x) check((x), #x)
+void require(bool condition, const char* operation) {
+    if (!condition) throw std::runtime_error(operation);
+}
+struct Run {
+    std::int64_t token;
+    ~Run() { mailbox.finish(token); }
+};
+struct Resources {
+    XrInstance instance = XR_NULL_HANDLE;
+    XrSession session = XR_NULL_HANDLE;
+    XrSpace view = XR_NULL_HANDLE;
+    XrSwapchain swap = XR_NULL_HANDLE;
+    EGLDisplay display = EGL_NO_DISPLAY;
+    EGLContext context = EGL_NO_CONTEXT;
+    EGLSurface surface = EGL_NO_SURFACE;
+    bool running = false;
+    ~Resources() {
+        if (swap) xrDestroySwapchain(swap);
+        if (view) xrDestroySpace(view);
+        if (session) xrDestroySession(session);
+        if (instance) xrDestroyInstance(instance);
+        if (display != EGL_NO_DISPLAY) {
+            eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+            if (surface != EGL_NO_SURFACE) eglDestroySurface(display, surface);
+            if (context != EGL_NO_CONTEXT) eglDestroyContext(display, context);
+            eglTerminate(display);
+        }
+        eglReleaseThread();
+    }
+};
+// Upload only on content revision. The last released image can be submitted
+// repeatedly until another image is acquired and released.
+void upload(Resources& r, const std::vector<XrSwapchainImageOpenGLESKHR>& images,
+            const hud::Pixels& pixels) {
+    XrSwapchainImageAcquireInfo ac{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+    uint32_t index = 0;
+    XR(xrAcquireSwapchainImage(r.swap, &ac, &index));
+    XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+    wait.timeout = 50'000'000; // Retry timeouts, never release an unwaited image.
+    auto deadline = Clock::now() + std::chrono::seconds(2);
+    XrResult waited;
+    do {
+        waited = xrWaitSwapchainImage(r.swap, &wait);
+    } while (waited == XR_TIMEOUT_EXPIRED && Clock::now() < deadline);
+    require(waited != XR_TIMEOUT_EXPIRED, "swapchain wait timeout");
+    XR(waited);
+    require(index < images.size(), "invalid swapchain image index");
+    glBindTexture(GL_TEXTURE_2D, images[index].image);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, hud::width, hud::height,
+                    GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+    GLenum error = glGetError();
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glFlush();
+    XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+    XR(xrReleaseSwapchainImage(r.swap, &release));
+    require(error == GL_NO_ERROR, "texture upload");
+}
+int render(JNIEnv* env, jobject activity, std::int64_t token) {
+    Resources r;
+    if (!mailbox.active(token)) return 0;
+    JavaVM* vm = nullptr;
+    require(env->GetJavaVM(&vm) == JNI_OK, "GetJavaVM");
+    PFN_xrInitializeLoaderKHR init = nullptr;
+    XR(xrGetInstanceProcAddr(XR_NULL_HANDLE, "xrInitializeLoaderKHR",
+                             reinterpret_cast<PFN_xrVoidFunction*>(&init)));
+    require(init != nullptr, "loader init function");
+    XrLoaderInitInfoAndroidKHR li{XR_TYPE_LOADER_INIT_INFO_ANDROID_KHR};
+    li.applicationVM = vm; li.applicationContext = activity;
+    XR(init(reinterpret_cast<const XrLoaderInitInfoBaseHeaderKHR*>(&li)));
+
+    uint32_t count = 0;
+    XR(xrEnumerateInstanceExtensionProperties(nullptr, 0, &count, nullptr));
+    std::vector<XrExtensionProperties> props(count, {XR_TYPE_EXTENSION_PROPERTIES});
+    XR(xrEnumerateInstanceExtensionProperties(nullptr, count, &count, props.data()));
+    const char* extensions[] = {XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME,
+                                XR_KHR_OPENGL_ES_ENABLE_EXTENSION_NAME};
+    for (const auto* ext : extensions)
+        require(std::any_of(props.begin(), props.end(), [&](const auto& p) {
+            return std::strcmp(p.extensionName, ext) == 0;
+        }), "required OpenXR extension");
+    XrInstanceCreateInfoAndroidKHR ai{XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR};
+    ai.applicationVM = vm; ai.applicationActivity = activity;
+    XrInstanceCreateInfo ci{XR_TYPE_INSTANCE_CREATE_INFO};
+    ci.next = &ai;
+    std::strcpy(ci.applicationInfo.applicationName, "AuraHUD");
+    std::strcpy(ci.applicationInfo.engineName, "AuraHUD Native");
+    ci.applicationInfo.apiVersion = XR_MAKE_VERSION(1,0,0); // S5.2 runtime
+    ci.enabledExtensionCount = 2;
+    ci.enabledExtensionNames = extensions;
+    XR(xrCreateInstance(&ci, &r.instance));
+    XrSystemGetInfo si{XR_TYPE_SYSTEM_GET_INFO};
+    si.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
+    XrSystemId sys = XR_NULL_SYSTEM_ID;
+    XR(xrGetSystem(r.instance, &si, &sys));
+    XrSystemProperties system{XR_TYPE_SYSTEM_PROPERTIES};
+    XR(xrGetSystemProperties(r.instance, sys, &system));
+    require(system.graphicsProperties.maxLayerCount >= 1 &&
+            system.graphicsProperties.maxSwapchainImageWidth >= hud::width &&
+            system.graphicsProperties.maxSwapchainImageHeight >= hud::height,
+            "HUD swapchain limits");
+
+    constexpr auto viewConfig = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+    XR(xrEnumerateEnvironmentBlendModes(r.instance, sys, viewConfig, 0, &count, nullptr));
+    std::vector<XrEnvironmentBlendMode> modes(count);
+    XR(xrEnumerateEnvironmentBlendModes(r.instance, sys, viewConfig, count, &count, modes.data()));
+    auto has = [&](XrEnvironmentBlendMode m) {
+        return std::find(modes.begin(), modes.end(), m) != modes.end();
+    };
+    auto selected = hud::selectBlend(has(XR_ENVIRONMENT_BLEND_MODE_ADDITIVE),
+                                     has(XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND));
+    require(selected != hud::Blend::Unavailable, "no transparent environment blend");
+    const auto blend = selected == hud::Blend::Additive
+        ? XR_ENVIRONMENT_BLEND_MODE_ADDITIVE : XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND;
+    LOG("BLEND_SELECTED %d", blend);
+    PFN_xrGetOpenGLESGraphicsRequirementsKHR req = nullptr;
+    XR(xrGetInstanceProcAddr(r.instance, "xrGetOpenGLESGraphicsRequirementsKHR",
+                             reinterpret_cast<PFN_xrVoidFunction*>(&req)));
+    require(req != nullptr, "GLES requirements function");
+    XrGraphicsRequirementsOpenGLESKHR gr{XR_TYPE_GRAPHICS_REQUIREMENTS_OPENGL_ES_KHR};
+    XR(req(r.instance, sys, &gr));
+    EGLint major = 0, minor = 0;
+    r.display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+    require(r.display != EGL_NO_DISPLAY && eglInitialize(r.display, &major, &minor), "eglInitialize");
+    require(eglBindAPI(EGL_OPENGL_ES_API), "eglBindAPI");
+    const EGLint config[] = {EGL_SURFACE_TYPE,EGL_PBUFFER_BIT,EGL_RENDERABLE_TYPE,EGL_OPENGL_ES3_BIT,
+        EGL_RED_SIZE,8,EGL_GREEN_SIZE,8,EGL_BLUE_SIZE,8,EGL_ALPHA_SIZE,8,EGL_NONE};
+    EGLConfig cfg = nullptr; EGLint configs = 0;
+    require(eglChooseConfig(r.display, config, &cfg, 1, &configs) && configs > 0, "eglChooseConfig");
+    const EGLint context[] = {EGL_CONTEXT_CLIENT_VERSION,3,EGL_NONE};
+    r.context = eglCreateContext(r.display, cfg, EGL_NO_CONTEXT, context);
+    const EGLint surface[] = {EGL_WIDTH,16,EGL_HEIGHT,16,EGL_NONE};
+    r.surface = eglCreatePbufferSurface(r.display, cfg, surface);
+    require(r.context != EGL_NO_CONTEXT && r.surface != EGL_NO_SURFACE &&
+            eglMakeCurrent(r.display,r.surface,r.surface,r.context), "eglMakeCurrent");
+    GLint glMajor = 0, glMinor = 0;
+    glGetIntegerv(GL_MAJOR_VERSION, &glMajor); glGetIntegerv(GL_MINOR_VERSION, &glMinor);
+    auto glVersion = XR_MAKE_VERSION(glMajor,glMinor,0);
+    require(glVersion >= gr.minApiVersionSupported && glVersion <= gr.maxApiVersionSupported,
+            "GLES version outside runtime requirements");
+    if (!mailbox.active(token)) return 0;
+    XrGraphicsBindingOpenGLESAndroidKHR gb{XR_TYPE_GRAPHICS_BINDING_OPENGL_ES_ANDROID_KHR};
+    gb.display = r.display; gb.config = cfg; gb.context = r.context;
+    XrSessionCreateInfo sc{XR_TYPE_SESSION_CREATE_INFO};
+    sc.next = &gb; sc.systemId = sys;
+    XR(xrCreateSession(r.instance, &sc, &r.session));
+    XrReferenceSpaceCreateInfo ref{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
+    ref.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
+    ref.poseInReferenceSpace.orientation.w = 1;
+    XR(xrCreateReferenceSpace(r.session, &ref, &r.view));
+
+    XR(xrEnumerateSwapchainFormats(r.session,0,&count,nullptr));
+    std::vector<int64_t> formats(count);
+    XR(xrEnumerateSwapchainFormats(r.session,count,&count,formats.data()));
+    int64_t format = 0;
+    for (auto f : {GL_RGBA8, GL_SRGB8_ALPHA8}) {
+        if (std::find(formats.begin(),formats.end(),f) != formats.end()) { format=f; break; }
+    }
+    require(format != 0, "no RGBA swapchain format");
+    XrSwapchainCreateInfo sw{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+    sw.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT |
+                    XR_SWAPCHAIN_USAGE_SAMPLED_BIT | XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT;
+    sw.format=format; sw.sampleCount=1; sw.width=hud::width; sw.height=hud::height;
+    sw.faceCount=1; sw.arraySize=1; sw.mipCount=1;
+    XR(xrCreateSwapchain(r.session,&sw,&r.swap));
+    XR(xrEnumerateSwapchainImages(r.swap,0,&count,nullptr));
+    require(count > 0, "no swapchain images");
+    std::vector<XrSwapchainImageOpenGLESKHR> images(count,{XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR});
+    XR(xrEnumerateSwapchainImages(r.swap,count,&count,
+                                 reinterpret_cast<XrSwapchainImageBaseHeader*>(images.data())));
+    XrCompositionLayerQuad quad{XR_TYPE_COMPOSITION_LAYER_QUAD};
+    quad.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+    quad.space=r.view; quad.eyeVisibility=XR_EYE_VISIBILITY_BOTH;
+    quad.subImage.swapchain=r.swap;
+    quad.subImage.imageRect.extent={hud::width,hud::height};
+    quad.pose.orientation.w=1;
+    std::uint64_t uploaded=0, frames=0, layers=0, uploads=0;
+    bool exitSent=false;
+    auto started=Clock::now(), exitDeadline=started;
+    LOG("SESSION_READY_FOR_EVENTS");
+    while (true) {
+        XrEventDataBuffer event{XR_TYPE_EVENT_DATA_BUFFER};
+        XrResult result;
+        bool done=false;
+        while ((result=xrPollEvent(r.instance,&event)) == XR_SUCCESS) {
+            if (event.type == XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED) {
+                auto* change = reinterpret_cast<XrEventDataSessionStateChanged*>(&event);
+                if (change->session == r.session) {
+                    LOG("STATE %d", change->state);
+                    if (change->state == XR_SESSION_STATE_READY && !r.running) {
+                        if (!mailbox.active(token)) { done=true; break; }
+                        XrSessionBeginInfo begin{XR_TYPE_SESSION_BEGIN_INFO};
+                        begin.primaryViewConfigurationType=viewConfig;
+                        XR(xrBeginSession(r.session,&begin)); r.running=true;
+                    } else if (change->state == XR_SESSION_STATE_STOPPING) {
+                        if (r.running) XR(xrEndSession(r.session));
+                        r.running=false; done=true; break;
+                    } else if (change->state == XR_SESSION_STATE_EXITING ||
+                               change->state == XR_SESSION_STATE_LOSS_PENDING) {
+                        done=true; break;
+                    }
+                }
+            } else if (event.type == XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING) {
+                done=true; break;
+            }
+            event={XR_TYPE_EVENT_DATA_BUFFER};
+        }
+        if (done) break;
+        XR(result);
+        auto now=Clock::now();
+        if (!mailbox.active(token)) {
+            if (!r.running) break;
+            if (!exitSent) {
+                XR(xrRequestExitSession(r.session));
+                exitSent=true; exitDeadline=now+std::chrono::seconds(5);
+                LOG("EXIT_REQUESTED");
+            }
+            if (now >= exitDeadline) throw std::runtime_error("STOPPING timeout");
+        }
+        if (!r.running) {
+            if (now-started > std::chrono::seconds(45)) throw std::runtime_error("READY timeout");
+            std::this_thread::sleep_for(std::chrono::milliseconds(10)); continue;
+        }
+        XrFrameWaitInfo wi{XR_TYPE_FRAME_WAIT_INFO};
+        XrFrameState fs{XR_TYPE_FRAME_STATE};
+        XR(xrWaitFrame(r.session,&wi,&fs));
+        XrFrameBeginInfo fi{XR_TYPE_FRAME_BEGIN_INFO};
+        XR(xrBeginFrame(r.session,&fi));
+        ++frames;
+        bool draw=false;
+        bool failed=false;
+        try {
+            // B hook: use fs.predictedDisplayTime and this session for pose/actions.
+            // No tracking or input extension is enabled by A.
+            auto state=mailbox.read(token);
+            if (fs.shouldRender && !exitSent && hud::needsUpload(state,uploaded)) {
+                upload(r,images,*state.pixels);
+                uploaded=state.revision; ++uploads;
+            }
+            // Re-read just before submission to avoid presenting stale content after hide.
+            state=mailbox.read(token);
+            draw=hud::submitLayer(fs.shouldRender,exitSent,state,uploaded);
+            quad.pose.position={0,state.y,-1.f};
+            quad.size={.40f*state.scale,.20f*state.scale};
+        } catch (const std::exception& e) {
+            LOG("FRAME_FAILURE %s",e.what());
+            failed=true;
+        }
+        const XrCompositionLayerBaseHeader* layer=
+            reinterpret_cast<const XrCompositionLayerBaseHeader*>(&quad);
+        XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO};
+        end.displayTime=fs.predictedDisplayTime;
+        end.environmentBlendMode=blend;
+        end.layerCount=draw?1:0;
+        end.layers=draw?&layer:nullptr;
+        XR(xrEndFrame(r.session,&end));
+        if (draw) ++layers;
+        if (failed) throw std::runtime_error("frame upload failed");
+    }
+    LOG("END frames=%llu layers=%llu uploads=%llu",
+        static_cast<unsigned long long>(frames),static_cast<unsigned long long>(layers),
+        static_cast<unsigned long long>(uploads));
+    return 0;
+}
+} // namespace
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_io_github_superl3_aurahud_renderer_NativeBridge_begin(JNIEnv*, jobject) {
+    return mailbox.begin();
+}
+extern "C" JNIEXPORT void JNICALL
+Java_io_github_superl3_aurahud_renderer_NativeBridge_cancel(JNIEnv*, jobject, jlong token) {
+    mailbox.cancel(token);
+}
+extern "C" JNIEXPORT void JNICALL
+Java_io_github_superl3_aurahud_renderer_NativeBridge_abandon(JNIEnv*, jobject, jlong token) {
+    // Only for thread-start failure before run() is entered.
+    if (mailbox.enter(token)) mailbox.finish(token);
+}
+extern "C" JNIEXPORT jboolean JNICALL
+Java_io_github_superl3_aurahud_renderer_NativeBridge_publish(JNIEnv* env, jobject, jlong token, jbyteArray rgba) {
+    try {
+        if (!rgba) return mailbox.publish(token,nullptr);
+        if (env->GetArrayLength(rgba) != static_cast<jsize>(hud::byteCount)) return JNI_FALSE;
+        if (!mailbox.active(token)) return JNI_FALSE;
+        auto data=std::make_shared<hud::Pixels>(hud::byteCount);
+        env->GetByteArrayRegion(rgba,0,static_cast<jsize>(data->size()),
+                                reinterpret_cast<jbyte*>(data->data()));
+        if (env->ExceptionCheck()) return JNI_FALSE;
+        return mailbox.publish(token,std::move(data));
+    } catch (...) { return JNI_FALSE; }
+}
+extern "C" JNIEXPORT jboolean JNICALL
+Java_io_github_superl3_aurahud_renderer_NativeBridge_place(JNIEnv*, jobject, jlong token, jfloat y, jfloat scale) {
+    return mailbox.place(token,y,scale);
+}
+extern "C" JNIEXPORT jint JNICALL
+Java_io_github_superl3_aurahud_renderer_NativeBridge_run(JNIEnv* env, jobject, jobject activity, jlong token) {
+    if (!mailbox.enter(token)) return 1;
+    Run guard{token}; // releases reservation only after render() destroys resources
+    try { return render(env,activity,token); }
+    catch (const std::exception& e) { LOG("ABORT %s",e.what()); return 2; }
+    catch (...) { LOG("ABORT unknown"); return 3; }
+}
