@@ -45,3 +45,6 @@ END frames=1 visible=0
 ACTIVITY_PAUSE
 ```
 System mWakefulness=Awake at subsequent observation. Native full-device compilation, APK installation, layer submission and visual retest of this source revision are NOT_TESTED. The local patch/build/install command was rejected by the tool safety check; no assumption that it executed. Host regression source added; test execution status must be recorded separately. Do not ask the user to repeat the unchanged installed APK.
+
+## S5.2 — successful visual retest (latest)
+Corrected source built, host regression passed, standard debug APK installed as a separate package. User confirmed satisfactory HUD behavior. Awake same-process relaunch submitted 1158 VIEW-relative layers in 1160 frames and stopped normally. Earlier no-frame and stale-stop failures are superseded for this build. See S52_VISUAL_EVIDENCE.md for exact scope, remaining tests and M integration request.

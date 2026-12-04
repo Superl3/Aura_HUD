@@ -33,3 +33,6 @@ VIEW_SPACE OK
 SWAPCHAIN OK
 STATE 1
 ```
+
+## Awake visual retest (latest)
+DEVICE_VERIFIED: successful same-process awake relaunch (token=3), texture upload, 1158 VIEW layers / 1160 frames, user confirmed satisfactory HUD behavior, STOPPING and loop exit. Earlier asleep-only observation superseded. Full hide timer and long-run/concurrent feature integration NOT_TESTED. See ../S52_VISUAL_EVIDENCE.md.

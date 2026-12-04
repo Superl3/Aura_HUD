@@ -12,3 +12,6 @@ Supersedes earlier NOT_TESTED statements for Jetpack XR session, ArDevice SPATIA
 
 ## S4.1 visual retest / VIEW probe
 Supersedes S4.1 pending visual follow status: DEVICE_VERIFIED HUD visible and head-following per user; visible shaking/non-smoothness in dark environment remains BLOCKED for smoothness requirement, cause not isolated. Visual hide and optical transparency not explicitly confirmed. Separate native OpenXR VIEW-space probe compiled and installed; instance/session/VIEW space/additive blend/swapchain creation succeeded, but no frame submission while device was asleep. See xr-view/VIEW_EVIDENCE.md. No production architecture change.
+
+## S5.2 visual result (latest)
+DEVICE_VERIFIED native Android XR OpenXR 1.0.0 session, VIEW-relative additive quad, first layer submission in VISIBLE state before FOCUSED, 1158 layers / 1160 frames, roughly 72 layer submissions/s in stable interval, user-confirmed satisfactory visual behavior. Same-process relaunch succeeded after the previous idle run; STOPPING reached. Supersedes earlier VIEW rendering BLOCKED status. Timed hide, explicit optical transparency, long-run stability and concurrent production feature integration NOT_TESTED. See xr-view/S52_VISUAL_EVIDENCE.md. Architecture changes remain M-owned.
