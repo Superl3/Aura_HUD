@@ -1,5 +1,8 @@
 plugins { alias(libs.plugins.android.application) }
 android {
+    sourceSets.named("main") {
+        kotlin.directories += "../companion-transport/src/main/kotlin/io/github/superl3/aurahud/transport/wire"
+    }
     namespace = "io.github.superl3.aurahud.phone"
     compileSdk = libs.versions.compileSdk.get().toInt()
     compileOptions {
@@ -11,7 +14,7 @@ android {
         minSdk = libs.versions.phoneMinSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
         versionCode = 1
-        versionName = "0.1.0-bootstrap"
+        versionName = "0.1.0-companion"
     }
 }
 dependencies {
