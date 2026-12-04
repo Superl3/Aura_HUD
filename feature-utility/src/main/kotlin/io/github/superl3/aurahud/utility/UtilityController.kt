@@ -249,6 +249,10 @@ class UtilityController(
         val selected = menuFeatures.getOrNull(menuIndex)
         menuFeatures = items.distinct()
         menuIndex = selected?.let(menuFeatures::indexOf)?.coerceAtLeast(0) ?: 0
+        if (canPresent() && currentMode() != HudMode.HIDDEN && idleExpired()) {
+            hide()
+            return
+        }
         if (active != null && active?.let { it !in menuFeatures } == true) {
             pauseScript()
             active = null
@@ -329,7 +333,20 @@ class UtilityController(
         }
         if (currentMode() == HudMode.HIDDEN) return null
         touch()
+        val wasNotification = active(FeatureId.NOTIFICATIONS)
+        val beforeGeneration = observed?.generation
+        val beforeSelected = selectedNotification?.let(notifications::get)
+        val wasDetail = notificationDetail
         syncCompanion()
+        // If the visible selection was invalidated while input waited, a stale SELECT
+        // must not open a different private item, and BACK must not skip the list.
+        if (wasNotification && (kind == InputKind.SELECT || (kind == InputKind.BACK && wasDetail)) &&
+            (beforeGeneration !== observed?.generation ||
+                beforeSelected != selectedNotification?.let(notifications::get) ||
+                (wasDetail && !notificationDetail))) {
+            renderActive()
+            return null
+        }
         when (currentMode()) {
             HudMode.HIDDEN -> Unit
             HudMode.DASHBOARD -> when (kind) {
@@ -404,7 +421,6 @@ class UtilityController(
         if (playing && active(FeatureId.TELEPROMPTER) && elapsed >= nextAdvance) {
             // Advance at most one page per tick: no unread catch-up burst after suspension.
             moveScript(1)
-            if (!playing && elapsed - lastInput >= idleMillis) hide()
         }
         if (currentMode() == HudMode.DASHBOARD || active(FeatureId.NOTIFICATIONS)) refresh()
     }
@@ -690,7 +706,7 @@ class UtilityController(
     fun importTeleprompter(delivery: CompanionDelivery<String>, approved: Boolean,
                            origin: DataOrigin = DataOrigin.COMPANION): Boolean {
         if (!approved || !validOrigin(origin) || companion?.state?.value?.accepts(delivery) != true) return false
-        return setTeleprompter(delivery.value, origin)
+        return installTeleprompter(delivery.value, origin)
     }
 
     /** Full untruncated memo for explicit user editing. Null until a successful load/save. */
@@ -703,8 +719,13 @@ class UtilityController(
         refresh()
     }
 
-    /** Script is user-provided; no mock text is generated on the live path. */
+    /** Local text entry only. Remote scripts must pass the explicit import approval gate. */
     fun setTeleprompter(text: String, origin: DataOrigin = DataOrigin.DEVICE): Boolean {
+        if (origin != DataOrigin.DEVICE && origin != DataOrigin.MOCK) return false
+        return installTeleprompter(text, origin)
+    }
+
+    private fun installTeleprompter(text: String, origin: DataOrigin): Boolean {
         if (text.length > UtilityText.MAX_TEXT_LENGTH) return false
         pauseScript()
         script = text
@@ -784,9 +805,11 @@ class UtilityController(
         }
     }
 
+    private fun idleExpired() = now() - lastInput >= (if (playing) autoIdleMillis else idleMillis)
+
     private fun refresh() {
         if (!canPresent() || currentMode() == HudMode.HIDDEN) return
-        if (now() - lastInput >= (if (playing) autoIdleMillis else idleMillis)) hide()
+        if (idleExpired()) hide()
         else updatePresentation(currentMode())
     }
 

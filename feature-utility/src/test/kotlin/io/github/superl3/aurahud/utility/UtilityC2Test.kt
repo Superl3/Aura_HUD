@@ -1,6 +1,7 @@
 package io.github.superl3.aurahud.utility
 
 import io.github.superl3.aurahud.contract.*
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
@@ -23,7 +24,8 @@ class UtilityC2Test {
         var elapsedReads = 0
         override fun elapsedMillis(): Long { elapsedReads++; return elapsed }
         override fun wallMillis() = 1_800_000_000_000L + elapsed
-        override fun batteryPercent() = 76
+        var onBatteryRead: (() -> Unit)? = null
+        override fun batteryPercent(): Int { onBatteryRead?.invoke(); return 76 }
     }
     private class FakeV2 : AuthenticatedCompanionTransport {
         val snapshots = CompanionSnapshotStore()
@@ -353,5 +355,85 @@ class UtilityC2Test {
         assertNull(f.dashboard().notificationCount)
         f.c.select(FeatureId.NOTIFICATIONS)
         assertTrue(f.message().text.contains("unavailable"))
+    }
+
+    @Test fun staleSelectOrBackCannotOpenReplacementDetailOrSkipList() {
+        val f = Fixture()
+        val c = f.c
+        val g = f.generation()
+        f.replace(g, alert("old"))
+        c.select(FeatureId.NOTIFICATIONS)
+        // The old list is still displayed while an auth update is queued.
+        val second = f.generation()
+        f.transport.snapshots.replaceNotifications(second, listOf(alert("new")))
+        c.input(InputKind.SELECT)
+        assertEquals("new", f.items().single().id)
+        c.input(InputKind.SELECT)
+        assertTrue(f.message().text.contains("private new"))
+        f.transport.snapshots.replaceNotifications(second, listOf(alert("third")))
+        c.input(InputKind.BACK)
+        assertEquals("third", f.items().single().id)
+        c.input(InputKind.BACK)
+        assertEquals(HudMode.MENU, c.state.value.mode)
+    }
+
+    @Test fun authChangesDuringDashboardConstructionRebuildBeforePublish() {
+        val f = Fixture()
+        val g = f.generation()
+        f.replace(g, alert("old"), alert("old2"))
+        f.clock.onBatteryRead = {
+            f.clock.onBatteryRead = null
+            val new = f.generation()
+            f.transport.snapshots.replaceNotifications(new, emptyList())
+        }
+        f.c.showDashboard()
+        assertEquals(0, f.dashboard().notificationCount)
+        assertTrue(f.c.publishCurrent(f.lease))
+        assertEquals(0, (f.owners.state.value.content as HudContent.Dashboard).data.notificationCount)
+    }
+
+    @Test fun passiveMenuConfigurationDoesNotKeepExpiredHudVisible() {
+        val f = Fixture()
+        f.c.openMenu()
+        f.clock.elapsed = 15_000
+        f.c.setMenuFeatures(listOf(FeatureId.MEMO))
+        assertEquals(HudState(), f.c.state.value)
+        f.c.setFeatureCapabilities(mapOf(FeatureId.MEMO to
+            FeatureCapability(Availability.AVAILABLE, DataOrigin.DEVICE)))
+        assertEquals(HudState(), f.c.state.value)
+    }
+
+    @Test fun importApprovalRechecksGenerationAfterWaitingForMemoWriter() = runTest {
+        val clock = Clock()
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var saved = ""
+        val store = object : MemoStore {
+            override val origin = DataOrigin.DEVICE
+            override suspend fun load() = saved
+            override suspend fun save(text: String) {
+                if (text == "local") { entered.complete(Unit); release.await() }
+                saved = text
+            }
+        }
+        val owners = HudFeatureOwnership()
+        val c = UtilityController(clock, store, Locale.US, ownership = owners)
+        c.attachPresentation(owners.currentLease)
+        val transport = FakeV2()
+        c.bindCompanion(transport)
+        val g = transport.snapshots.beginAuthenticated()
+        assertFalse(c.setTeleprompter("unapproved remote", DataOrigin.COMPANION))
+        val writer = launch { assertTrue(c.saveMemo("local")) }
+        entered.await()
+        val importer = launch {
+            assertFalse(c.importMemo(CompanionDelivery(g, "old private import"), true))
+        }
+        runCurrent()
+        transport.snapshots.beginAuthenticated()
+        release.complete(Unit)
+        writer.join()
+        importer.join()
+        assertEquals("local", c.memoForEdit())
+        assertEquals("local", saved)
     }
 }
