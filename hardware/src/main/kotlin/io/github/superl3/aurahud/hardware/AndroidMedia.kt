@@ -193,13 +193,14 @@ internal class AndroidMedia(
                         val config=SessionConfiguration(SessionConfiguration.SESSION_REGULAR,
                             listOf(OutputConfiguration(images.surface)),executor,
                             object: CameraCaptureSession.StateCallback() {
-                                override fun onConfigured(value: CameraCaptureSession) = synchronized(lock) {
+                                override fun onConfigured(value: CameraCaptureSession): Unit = synchronized(lock) {
                                     if(!allowed()) { value.close(); return@synchronized }
                                     session=value
                                     try {
                                         val request=camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
                                         request.addTarget(images.surface)
                                         value.setRepeatingRequest(request.build(),null,null)
+                                        Unit
                                     } catch (_: SecurityException) { fail(Availability.PERMISSION_REQUIRED) }
                                     catch (_: Exception) { fail(Availability.ERROR) }
                                 }
