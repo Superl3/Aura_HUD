@@ -8,6 +8,8 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.KeyEvent
+import android.view.MotionEvent
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
@@ -49,6 +51,7 @@ abstract class HudActivity : ComponentActivity() {
     protected var hardware: LiveHardware? = null
         private set
     private var hardwareInput: Job? = null
+    private var s6ProbeJob: Job? = null
     private var phone: PuckCompanionTransport? = null
     private val phoneOwner = Any()
     private var speechConsent: HudOwnerLease? = null
@@ -165,6 +168,16 @@ abstract class HudActivity : ComponentActivity() {
         companionJob = bindings.companion?.let { transport ->
             uiScope.launch { transport.authenticatedState.collect { composition.companionChanged() } }
         }
+        s6ProbeJob?.cancel()
+        if (BuildConfig.S6_PROBE) s6ProbeJob = hardware?.let { hw ->
+            uiScope.launch {
+                val probe = S6InputProbe()
+                while (foreground && ready && !switching) {
+                    probe.snapshot(hw, composition.state.mode)
+                    delay(2000)
+                }
+            }
+        }
         hardwareInput?.cancel()
         hardwareInput = hardware?.let { hw ->
             uiScope.launch {
@@ -185,6 +198,7 @@ abstract class HudActivity : ComponentActivity() {
             errorCode = code
             failed = true
             ready = false
+            s6ProbeJob?.cancel(); s6ProbeJob = null
             hardwareInput?.cancel(); hardwareInput = null
             hardware?.stop()
             composition.failure()
@@ -218,6 +232,15 @@ abstract class HudActivity : ComponentActivity() {
     private fun route(kind: InputKind) {
         if (!foreground || !ready || switching) return
         composition.input(InputEvent(InputSource.KEYBOARD, kind, SystemClock.elapsedRealtimeNanos()))
+    }
+    // B owns device/source matching. No mapping is installed by default.
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (foreground && ready && !switching && hardware?.onMotionEvent(event) == true) return true
+        return super.dispatchTouchEvent(event)
+    }
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (foreground && ready && !switching && hardware?.onMotionEvent(event) == true) return true
+        return super.dispatchGenericMotionEvent(event)
     }
     // Deliberate Android keyboard/DPAD fallback only. Never infer Aura touchpad or pinch mappings.
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -402,6 +425,7 @@ abstract class HudActivity : ComponentActivity() {
         companionJob?.cancel(); companionJob = null
         utilityPresentationJob?.cancel(); utilityPresentationJob = null
         ticker?.cancel(); ticker = null
+        s6ProbeJob?.cancel(); s6ProbeJob = null
         hardwareInput?.cancel(); hardwareInput = null
         hardware?.stop()
         pauseBackend()
