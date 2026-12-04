@@ -14,9 +14,16 @@ internal object RelayPolicy {
             it.getBoolean("body", false), it.getBoolean("battery", false), it.getBoolean("dismiss", false))
     }
     fun save(context: Context, value: Filter) {
-        check(prefs(context).edit().putStringSet("apps", value.allowed.toSet())
-            .putBoolean("body", value.body).putBoolean("battery", value.battery)
-            .putBoolean("dismiss", value.dismiss).commit())
+        if (read(context) == value) return
+        // Fail closed before changing policy; no old snapshot may enter a new socket.
         PhoneLink.policyChanged()
+        try {
+            check(prefs(context).edit().putStringSet("apps", value.allowed.toSet())
+                .putBoolean("body", value.body).putBoolean("battery", value.battery)
+                .putBoolean("dismiss", value.dismiss).commit())
+        } finally {
+            // SharedPreferences may update its in-memory state even if disk commit fails.
+            PhoneLink.policyChanged()
+        }
     }
 }

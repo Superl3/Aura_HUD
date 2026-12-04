@@ -86,26 +86,34 @@ class ReconnectSecurityTest {
             km.init(ks, password)
             val context = SSLContext.getInstance("TLS").apply { init(km.keyManagers, null, null) }
             fun handshake(expectedPin: ByteArray, accept: Boolean) {
+                val code = PairCode.generate(expectedPin)
+                val applicationAuthCount = java.util.concurrent.atomic.AtomicInteger()
                 val server = context.serverSocketFactory.createServerSocket(0, 1, InetAddress.getLoopbackAddress()) as SSLServerSocket
                 server.use {
                     server.soTimeout = 5000
                     val task = FutureTask {
                         runCatching {
                             (server.accept() as SSLSocket).use { socket ->
-                                Tls.configure(socket); socket.startHandshake()
+                                Tls.configure(socket)
+                                socket.startHandshake()
+                                Wire.authenticateServer(DataInputStream(socket.inputStream),
+                                    DataOutputStream(socket.outputStream), snapshotProtocol = true) {
+                                    applicationAuthCount.incrementAndGet()
+                                    Wire.same(code.secret, it)
+                                }
                             }
                         }.isSuccess
                     }
                     Thread(task).apply { isDaemon = true; start() }
                     val socket = Tls.client(expectedPin).socketFactory.createSocket(InetAddress.getLoopbackAddress(), server.localPort) as SSLSocket
                     socket.use {
-                        Tls.configure(socket)
-                        if (accept) socket.startHandshake()
-                        else assertThrows(SSLException::class.java) { socket.startHandshake() }
+                        if (accept) Tls.authenticatePhone(socket, code)
+                        else assertThrows(SSLException::class.java) { Tls.authenticatePhone(socket, code) }
                     }
-                    if (accept) assertTrue(task.get(10, TimeUnit.SECONDS))
-                    else task.get(10, TimeUnit.SECONDS)
+                    assertEquals(accept, task.get(10, TimeUnit.SECONDS))
+                    assertEquals(if (accept) 1 else 0, applicationAuthCount.get())
                 }
+                code.secret.fill(0)
             }
             handshake(pin, true)
             val wrong = pin.copyOf().apply { this[0] = (this[0].toInt() xor 1).toByte() }

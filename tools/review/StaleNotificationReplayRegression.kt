@@ -30,7 +30,8 @@ class StaleNotificationReplayRegression {
             listener.soTimeout = 3000
             val task = FutureTask {
                 listener.accept().use { socket ->
-                    socket.soTimeout = 3000
+                    // Production idle heartbeat is 8 s; keep the original replay assertions.
+                    socket.soTimeout = 12000
                     val input = DataInputStream(socket.inputStream)
                     val output = DataOutputStream(socket.outputStream)
                     Wire.authenticateServer(input, output) { Wire.same(secret, it) }
@@ -39,14 +40,14 @@ class StaleNotificationReplayRegression {
             }
             val thread = Thread(task, "synthetic-puck").apply { isDaemon = true; start() }
             Socket(InetAddress.getLoopbackAddress(), listener.localPort).use { socket ->
-                socket.soTimeout = 3000
+                socket.soTimeout = 12000
                 val input = DataInputStream(socket.inputStream)
                 val output = DataOutputStream(socket.outputStream)
                 Wire.authenticateClient(input, output, secret)
                 // Receiver closes each bounded fixture session; production session observes EOF.
                 runCatching { WireSession(socket, input, output, sender) { false }.run() }
             }
-            task.get(5, TimeUnit.SECONDS)
+            task.get(15, TimeUnit.SECONDS)
             thread.join(1000)
             assertFalse("Fixture server thread leaked", thread.isAlive)
         }

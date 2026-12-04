@@ -13,16 +13,21 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLServerSocket
 import javax.net.ssl.SSLSocket
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** Display only in an explicitly opened, secure local pairing UI; never log or persist the offer. */
-class PairingOffer internal constructor(val serviceName: String, val code: String) {
+/** The AH1 value is also the QR payload. Only display in secure, explicitly opened local UI. */
+class PairingOffer internal constructor(
+    val serviceName: String,
+    val code: String,
+    val expiresAtElapsedRealtimeMillis: Long
+) {
     override fun toString() = "PairingOffer(redacted)"
 }
 enum class CompanionTextKind { MEMO, TELEPROMPTER }
@@ -31,75 +36,101 @@ class CompanionText(val kind: CompanionTextKind, val text: String) {
     override fun toString() = "CompanionText(redacted)"
 }
 
-/** A single phone, one listener, no XR session and no global app-side lifecycle assumptions. */
-class PuckCompanionTransport(context: Context) : CompanionTransport, AutoCloseable {
+/** Owns one listener lifetime, but a distinct authenticated generation for every socket. */
+class PuckCompanionTransport(context: Context) : AuthenticatedCompanionTransport, AutoCloseable {
     private val context = context.applicationContext
     private val vault = SecretVault(this.context, "aurahud.puck.credentials.v1")
-    private val state = MutableStateFlow(ConnectionState.DISCONNECTED)
-    override val connection = state.asStateFlow()
-    private val messages = Channel<CompanionMessage>(64)
-    override val incoming = messages.receiveAsFlow()
-    private val texts = Channel<CompanionText>(16)
-    val incomingText = texts.receiveAsFlow()
-    private val mailbox = Mailbox()
+    private val inbox = AuthenticatedInbox()
+    override val authenticatedState = inbox.state
+    private val status = MutableStateFlow(ConnectionState.DISCONNECTED)
+    override val connection = status.asStateFlow()
+    // Legacy notification flow intentionally empty: only authenticatedState is authoritative.
+    override val incoming: Flow<CompanionMessage> = emptyFlow()
+    val incomingText: Flow<CompanionDelivery<CompanionText>> = inbox.imports
+
+    private val paired = MutableStateFlow(vault.hasSaved())
+    val hasPairing = paired.asStateFlow()
+    private val offer = MutableStateFlow<PairingOffer?>(null)
+    val pairingOffer = offer.asStateFlow()
+    private val actualName = MutableStateFlow<String?>(null)
+    val registeredServiceName = actualName.asStateFlow()
+
+    private class Session(val generation: CompanionGeneration, val socket: Socket, val mailbox: Mailbox)
+    private var session: Session? = null
     private var worker: Thread? = null
     private var server: SSLServerSocket? = null
     private var active: Socket? = null
-    @Volatile private var generation = 0L
-    private val paired = MutableStateFlow(vault.hasSaved())
-    val hasPairing = paired.asStateFlow()
+    @Volatile private var lifetime = 0L
 
-    // Call from explicit user pairing action. Existing trust must be revoked first.
+    fun acceptsImport(delivery: CompanionDelivery<CompanionText>): Boolean = inbox.acceptsImport(delivery)
+    /** Does not persist. Approval is single-use, and M rechecks generation before committing. */
+    fun approveImport(delivery: CompanionDelivery<CompanionText>): Boolean = inbox.approve(delivery)
+    fun discardImport(delivery: CompanionDelivery<CompanionText>) = inbox.discard(delivery)
+
     suspend fun beginPairing(): ProviderResult<PairingOffer> = withContext(Dispatchers.IO) {
         try {
             synchronized(this@PuckCompanionTransport) {
-                if (vault.load() != null) return@withContext ProviderResult.Failure("Forget existing phone first")
+                if (vault.hasSaved()) return@withContext ProviderResult.Failure("Forget existing phone first")
                 stopLocked()
                 paired.value = false
                 val (tls, pin) = Tls.identity()
                 val code = PairCode.generate(pin)
-                val name = name(pin)
                 val deadline = SystemClock.elapsedRealtime() + 180_000L
+                val pending = PairingOffer(name(pin), code.encode(), deadline)
+                offer.value = pending
                 startLocked(tls, code, deadline)
-                ProviderResult.Success(PairingOffer(name, code.encode()), DataOrigin.DEVICE)
+                ProviderResult.Success(pending, DataOrigin.DEVICE)
             }
-        } catch (_: Exception) { ProviderResult.Failure("Pairing unavailable") }
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { ProviderResult.Failure("Pairing unavailable") }
     }
-
-    /** Start listening for the already approved phone; M calls only when user enables companion. */
+    /** Cancel only the enrollment window, not an already accepted credential. */
+    suspend fun cancelPairing(): ProviderResult<Unit> = withContext(Dispatchers.IO) {
+        synchronized(this@PuckCompanionTransport) {
+            if (paired.value || offer.value == null) return@synchronized ProviderResult.Unavailable("No pending pairing")
+            stopLocked()
+            ProviderResult.Success(Unit, DataOrigin.DEVICE)
+        }
+    }
     suspend fun startPaired(): ProviderResult<Unit> = withContext(Dispatchers.IO) {
         try {
             synchronized(this@PuckCompanionTransport) {
                 val stored = vault.load() ?: return@withContext ProviderResult.Unavailable("Not paired")
-                if (worker?.isAlive == true) return@withContext ProviderResult.Success(Unit, DataOrigin.DEVICE)
+                if (worker?.isAlive == true && paired.value) return@withContext ProviderResult.Success(Unit, DataOrigin.DEVICE)
                 stopLocked()
                 val code = PairCode.parse(stored)
                 val (tls, pin) = Tls.identity()
-                if (!Wire.same(pin, code.pin)) return@withContext ProviderResult.Failure("Identity changed; pair again")
+                if (!Wire.same(pin, code.pin)) {
+                    code.secret.fill(0)
+                    return@withContext ProviderResult.Failure("Identity changed; pair again")
+                }
                 paired.value = true
                 startLocked(tls, code, Long.MAX_VALUE)
                 ProviderResult.Success(Unit, DataOrigin.DEVICE)
             }
-        } catch (_: Exception) { ProviderResult.Failure("Credentials or network unavailable") }
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { ProviderResult.Failure("Credentials or network unavailable") }
     }
-
     override suspend fun connect(peer: CompanionPeer): ProviderResult<Unit> {
         if (peer.id != "phone") return ProviderResult.Failure("Unknown peer")
         val start = startPaired()
         if (start !is ProviderResult.Success) return start
-        val connected = withTimeoutOrNull(15_000) { connection.first { it == ConnectionState.CONNECTED } }
+        val connected = withTimeoutOrNull(15_000) { authenticatedState.first { it.connection == ConnectionState.CONNECTED } }
         return if (connected != null) ProviderResult.Success(Unit, DataOrigin.COMPANION)
         else ProviderResult.Unavailable("Waiting for approved phone")
     }
 
     private fun name(pin: ByteArray) = "AuraHUD-" + pin.take(6).joinToString("") { "%02x".format(it.toInt() and 255) }
+    private fun current(token: Long) = lifetime == token
+    private fun allowed(deadline: Long) = paired.value || SystemClock.elapsedRealtime() < deadline
+    private fun reset(next: ConnectionState) { inbox.reset(next); status.value = next }
 
     private fun startLocked(tls: javax.net.ssl.SSLContext, code: PairCode, deadline: Long) {
-        val token = ++generation
-        state.value = ConnectionState.CONNECTING
+        val token = ++lifetime
+        reset(ConnectionState.CONNECTING)
         worker = Thread {
             try {
-                while (current(token) && (paired.value || SystemClock.elapsedRealtime() < deadline)) {
+                while (current(token) && allowed(deadline)) {
                     val address = Lan.wifi(context)?.second
                     if (address == null) { Thread.sleep(2000); continue }
                     val listener = tls.serverSocketFactory.createServerSocket() as SSLServerSocket
@@ -113,9 +144,12 @@ class PuckCompanionTransport(context: Context) : CompanionTransport, AutoCloseab
                         }
                         val nsd = context.getSystemService(NsdManager::class.java) ?: throw IOException("Discovery unavailable")
                         val ready = CountDownLatch(1)
-                        var registered = false
+                        val registered = AtomicReference<String?>()
                         val registration = object : NsdManager.RegistrationListener {
-                            override fun onServiceRegistered(info: NsdServiceInfo) { registered = true; ready.countDown() }
+                            override fun onServiceRegistered(info: NsdServiceInfo) {
+                                registered.set(info.serviceName)
+                                ready.countDown()
+                            }
                             override fun onRegistrationFailed(info: NsdServiceInfo, error: Int) { ready.countDown() }
                             override fun onServiceUnregistered(info: NsdServiceInfo) = Unit
                             override fun onUnregistrationFailed(info: NsdServiceInfo, error: Int) = Unit
@@ -124,10 +158,16 @@ class PuckCompanionTransport(context: Context) : CompanionTransport, AutoCloseab
                             nsd.registerService(NsdServiceInfo().apply {
                                 serviceName = name(code.pin); serviceType = Wire.SERVICE_TYPE; port = listener.localPort
                             }, NsdManager.PROTOCOL_DNS_SD, registration)
-                            if (!ready.await(4, TimeUnit.SECONDS) || !registered) throw IOException("Discovery unavailable")
-                            while (current(token) && (paired.value || SystemClock.elapsedRealtime() < deadline)
-                                && Lan.wifi(context)?.second == address) {
+                            if (!ready.await(4, TimeUnit.SECONDS)) throw IOException("Discovery unavailable")
+                            val registeredName = registered.get() ?: throw IOException("Discovery unavailable")
+                            synchronized(this) {
+                                if (!current(token)) return@Thread
+                                actualName.value = registeredName
+                                offer.value?.let { offer.value = PairingOffer(registeredName, it.code, it.expiresAtElapsedRealtimeMillis) }
+                            }
+                            while (current(token) && allowed(deadline) && Lan.wifi(context)?.second == address) {
                                 val socket = try { listener.accept() as SSLSocket } catch (_: java.net.SocketTimeoutException) { continue }
+                                var accepted: Session? = null
                                 try {
                                     synchronized(this) {
                                         if (!current(token)) return@Thread
@@ -137,29 +177,42 @@ class PuckCompanionTransport(context: Context) : CompanionTransport, AutoCloseab
                                     socket.startHandshake()
                                     val input = DataInputStream(socket.inputStream)
                                     val output = DataOutputStream(socket.outputStream)
-                                    Wire.authenticateServer(input, output) { candidate ->
+                                    Wire.authenticateServer(input, output, snapshotProtocol = true) { candidate ->
                                         synchronized(this) {
-                                            if (!current(token) || !Wire.same(candidate, code.secret) ||
-                                                (!paired.value && SystemClock.elapsedRealtime() >= deadline)) false
+                                            if (!current(token) || !Wire.same(candidate, code.secret) || !allowed(deadline)) false
                                             else {
                                                 if (!paired.value) { vault.save(code.encode()); paired.value = true }
+                                                offer.value = null
                                                 true
                                             }
                                         }
                                     }
-                                    synchronized(this) {
-                                        if (!current(token)) return@Thread
-                                        state.value = ConnectionState.CONNECTED
+                                    val live = synchronized(this) {
+                                        if (!current(token) || active !== socket) return@Thread
+                                        Session(inbox.begin(), socket, Mailbox()).also {
+                                            session = it
+                                            status.value = ConnectionState.CONNECTED
+                                        }
                                     }
-                                    WireSession(socket, input, output, mailbox) { payload ->
-                                        current(token) && receive(payload)
+                                    accepted = live
+                                    // Callback uses captured authenticated identity, never the current generation.
+                                    WireSession(socket, input, output, live.mailbox) { payload ->
+                                        current(token) && inbox.receive(live.generation, payload)
                                     }.run()
                                 } catch (_: Exception) {
-                                    // No peer address, secrets, or payloads in logs.
+                                    // No peer address, keys, or payload logging.
                                 } finally {
                                     runCatching { socket.close() }
                                     synchronized(this) {
-                                        if (current(token)) { active = null; state.value = ConnectionState.CONNECTING }
+                                        accepted?.let {
+                                            it.mailbox.discardPending()
+                                            if (session === it) {
+                                                inbox.end(it.generation, ConnectionState.CONNECTING)
+                                                session = null
+                                                status.value = ConnectionState.CONNECTING
+                                            }
+                                        }
+                                        if (current(token) && active === socket) active = null
                                     }
                                 }
                                 if (current(token)) Thread.sleep(750)
@@ -169,34 +222,34 @@ class PuckCompanionTransport(context: Context) : CompanionTransport, AutoCloseab
                         if (current(token)) Thread.sleep(2000)
                     } finally {
                         runCatching { listener.close() }
-                        synchronized(this) { if (current(token)) server = null }
+                        synchronized(this) {
+                            if (current(token) && server === listener) { server = null; actualName.value = null }
+                        }
                     }
                 }
             } catch (_: InterruptedException) {
             } catch (_: Exception) {
-                synchronized(this) { if (current(token)) state.value = ConnectionState.FAILED }
+                synchronized(this) { if (current(token)) reset(ConnectionState.FAILED) }
             } finally {
                 code.secret.fill(0)
                 synchronized(this) {
-                    if (current(token) && state.value != ConnectionState.FAILED) state.value = ConnectionState.DISCONNECTED
+                    if (current(token)) {
+                        offer.value = null
+                        actualName.value = null
+                        if (status.value != ConnectionState.FAILED) reset(ConnectionState.DISCONNECTED)
+                    }
                 }
             }
         }.apply { isDaemon = true; start() }
     }
-
-    private fun current(token: Long) = generation == token
-
-    private fun receive(payload: Payload): Boolean = when (payload) {
-        is Payload.Core -> messages.trySend(payload.message).isSuccess
-        is Payload.Text -> texts.trySend(CompanionText(
-            if (payload.kind == TextKind.MEMO) CompanionTextKind.MEMO else CompanionTextKind.TELEPROMPTER,
-            payload.text)).isSuccess
-    }
     override suspend fun send(message: CompanionMessage): ProviderResult<Unit> = synchronized(this) {
-        if (state.value != ConnectionState.CONNECTED) return@synchronized ProviderResult.Unavailable("Disconnected")
+        val live = session ?: return@synchronized ProviderResult.Unavailable("Disconnected")
         if (message !is CompanionMessage.DismissNotification) return@synchronized ProviderResult.Failure("Unsupported direction")
+        val observed = authenticatedState.value
+        if (observed.generation !== live.generation || observed.notifications?.none { it.id == message.id } != false)
+            return@synchronized ProviderResult.Unavailable("Notification unavailable")
         try {
-            if (mailbox.enqueue(Payload.Core(message))) ProviderResult.Success(Unit, DataOrigin.COMPANION)
+            if (live.mailbox.enqueue(Payload.Core(message))) ProviderResult.Success(Unit, DataOrigin.COMPANION)
             else ProviderResult.Unavailable("Queue full")
         } catch (_: Exception) { ProviderResult.Failure("Invalid message") }
     }
@@ -205,19 +258,24 @@ class PuckCompanionTransport(context: Context) : CompanionTransport, AutoCloseab
         synchronized(this@PuckCompanionTransport) {
             stopLocked()
             paired.value = false
-            try { vault.clear(); Tls.clearIdentity(); ProviderResult.Success(Unit, DataOrigin.DEVICE) }
-            catch (_: Exception) { ProviderResult.Failure("Could not delete credentials") }
+            // Both credentials and server identity must be invalidated; attempt both even on failure.
+            val cleared = runCatching { vault.clear() }.isSuccess
+            val identityCleared = runCatching { Tls.clearIdentity() }.isSuccess
+            if (cleared && identityCleared) ProviderResult.Success(Unit, DataOrigin.DEVICE)
+            else ProviderResult.Failure("Could not delete credentials")
         }
     }
     @Synchronized override fun close() { stopLocked() }
     private fun stopLocked() {
-        ++generation
-        state.value = ConnectionState.DISCONNECTED
+        ++lifetime
+        // Invalidate before socket close, queue drain, and worker interruption.
+        reset(ConnectionState.DISCONNECTED)
+        offer.value = null
+        actualName.value = null
+        session?.mailbox?.discardPending()
+        session = null
         runCatching { active?.close() }; active = null
         runCatching { server?.close() }; server = null
         worker?.interrupt(); worker = null
-        mailbox.clear()
-        while (messages.tryReceive().isSuccess) Unit
-        while (texts.tryReceive().isSuccess) Unit
     }
 }

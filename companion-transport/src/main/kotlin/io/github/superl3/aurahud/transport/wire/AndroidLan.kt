@@ -11,6 +11,9 @@ import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import java.io.IOException
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.net.Socket
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -105,6 +108,17 @@ internal object Tls {
         }
         return SSLContext.getInstance("TLS").apply { init(null, arrayOf<TrustManager>(trust), null) }
     }
+    /** The production phone path must complete pinned TLS before it can write the secret. */
+    fun authenticatePhone(socket: SSLSocket, code: PairCode): Pair<DataInputStream, DataOutputStream> {
+        configure(socket)
+        socket.startHandshake()
+        val cert = socket.session.peerCertificates.firstOrNull() ?: throw CertificateException("No certificate")
+        if (!Wire.same(code.pin, Wire.fingerprint(cert.encoded))) throw CertificateException("Pin mismatch")
+        val input = DataInputStream(socket.inputStream)
+        val output = DataOutputStream(socket.outputStream)
+        Wire.authenticateClient(input, output, code.secret, snapshotProtocol = true)
+        return input to output
+    }
     fun configure(socket: SSLSocket) {
         socket.enabledProtocols = socket.supportedProtocols.filter { it == "TLSv1.2" || it == "TLSv1.3" }.toTypedArray()
         socket.soTimeout = 8000
@@ -112,6 +126,9 @@ internal object Tls {
 }
 
 internal data class LanEndpoint(val name: String, val address: Inet4Address, val port: Int)
+internal fun orderCandidates(candidates: List<LanEndpoint>, hint: String?): List<LanEndpoint> =
+    candidates.distinctBy { it.address to it.port }.sortedBy { if (it.name == hint) 0 else 1 }
+
 internal object Lan {
     fun wifi(context: Context): Pair<Network, Inet4Address>? {
         val manager = context.getSystemService(ConnectivityManager::class.java) ?: return null
@@ -125,16 +142,17 @@ internal object Lan {
     }
     fun local(address: InetAddress): Boolean = address is Inet4Address &&
         (address.isSiteLocalAddress || address.isLinkLocalAddress) && !address.isLoopbackAddress
-    fun connect(context: Context, endpoint: LanEndpoint, code: PairCode): SSLSocket {
+    fun connect(context: Context, endpoint: LanEndpoint, code: PairCode,
+        opening: (Socket) -> Boolean): SSLSocket {
         require(local(endpoint.address) && endpoint.port in 1..65535)
         val network = wifi(context)?.first ?: throw IOException("Wi-Fi unavailable")
         val plain = network.socketFactory.createSocket()
         try {
+            if (!opening(plain)) throw IOException("Connection cancelled")
             plain.connect(InetSocketAddress(endpoint.address, endpoint.port), 4000)
             val socket = Tls.client(code.pin).socketFactory.createSocket(
                 plain, endpoint.address.hostAddress, endpoint.port, true) as SSLSocket
-            Tls.configure(socket)
-            socket.startHandshake() // pin validation completes before the secret is sent
+            // Caller registers the layered socket then uses Tls.authenticatePhone.
             return socket
         } catch (e: Exception) {
             runCatching { plain.close() }
@@ -153,7 +171,8 @@ internal object Lan {
             override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) { start.countDown() }
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
             override fun onServiceFound(info: NsdServiceInfo) {
-                if (name == null || name == info.serviceName) queue.offer(info)
+                // Discovery name is only a hint. Android may rename a registered instance.
+                queue.offer(info)
             }
             override fun onServiceLost(info: NsdServiceInfo) = Unit
         }
@@ -168,7 +187,6 @@ internal object Lan {
             while (System.nanoTime() < deadline && results.size < 16) {
                 val remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime()).coerceAtLeast(1)
                 val info = queue.poll(remaining, TimeUnit.MILLISECONDS) ?: break
-                if (info.serviceName in results) continue
                 val resolved = LinkedBlockingQueue<NsdServiceInfo>(1)
                 val done = CountDownLatch(1)
                 nsd.resolveService(info, object : NsdManager.ResolveListener {
@@ -179,13 +197,12 @@ internal object Lan {
                 val service = resolved.poll() ?: continue
                 val address = service.host as? Inet4Address ?: continue
                 if (!local(address) || service.port !in 1..65535) continue
-                results[service.serviceName] = LanEndpoint(service.serviceName, address, service.port)
-                if (name != null) break
+                results["${address.hostAddress}:${service.port}"] = LanEndpoint(service.serviceName, address, service.port)
             }
         } finally {
             runCatching { nsd.stopServiceDiscovery(listener) }
             runCatching { if (lock?.isHeld == true) lock.release() }
         }
-        return results.values.toList()
+        return orderCandidates(results.values.toList(), name)
     }
 }

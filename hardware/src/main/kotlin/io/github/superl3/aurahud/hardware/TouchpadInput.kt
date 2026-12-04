@@ -21,20 +21,21 @@ internal class TouchpadInput {
     private var gesture: PadGesture? = null
     private var scroll = 0f
     private var lastScrollMs: Long? = null
+    private var lastMotion: Pair<Long,Int>? = null
     private var descriptor: String? = null
     private val stats = linkedMapOf<List<Int>,Long>()
     fun configure(value: PadMapping?) {
         mapping=value
         descriptor=value?.let { InputDevice.getDevice(it.deviceId)?.descriptor }
         gesture=value?.let { PadGesture(it.slopPixels,it.swipePixels,it.longPressMs) }
-        scroll=0f; lastScrollMs=null
+        scroll=0f; lastScrollMs=null; lastMotion=null
     }
     fun mappedDevicePresent(): Boolean = mapping?.let {
         descriptor != null && InputDevice.getDevice(it.deviceId)?.descriptor == descriptor
     } ?: false
     fun hasMapping() = mapping != null
     fun disconnect() { configure(null) }
-    fun reset() { gesture?.reset(); scroll=0f; lastScrollMs=null; stats.clear() }
+    fun reset() { gesture?.reset(); scroll=0f; lastScrollMs=null; lastMotion=null; stats.clear() }
     fun diagnostics(): List<PadDiagnostic> = stats.map { (k,v) ->
         PadDiagnostic(k[0],k[1],k[2],k[3],k[4],k[5],v)
     }
@@ -44,6 +45,9 @@ internal class TouchpadInput {
         if(k in stats || stats.size<128) stats[k]=(stats[k]?:0L)+1
         val m=mapping ?: return null
         if(e.deviceId!=m.deviceId || e.source!=m.source || !mappedDevicePresent()) return null
+        val stamp=e.eventTime to e.actionMasked
+        if(lastMotion?.let { stamp.first<it.first || stamp==it }==true) return null
+        lastMotion=stamp
         if(e.actionMasked==MotionEvent.ACTION_CANCEL) { gesture?.reset(); scroll=0f; lastScrollMs=null; return null }
         if(e.pointerCount!=1) { gesture?.reset(); scroll=0f; return null }
         if(!e.x.isFinite() || !e.y.isFinite()) { gesture?.reset(); return null }

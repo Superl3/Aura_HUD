@@ -10,7 +10,7 @@ import java.util.UUID
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 
-// Wire v1 is shared verbatim by both E modules until M approves a common dependency.
+// Shared wire: AH1 credential format retained; authenticated snapshot sessions use AUH2 magic.
 // TLS performs encryption and server pinning; the 256-bit random secret authenticates the phone.
 internal class PairCode private constructor(val pin: ByteArray, val secret: ByteArray) {
     fun encode(): String = "AH1-" + Base64.getUrlEncoder().withoutPadding().encodeToString(pin + secret)
@@ -34,28 +34,37 @@ internal enum class TextKind { MEMO, TELEPROMPTER }
 internal sealed interface Payload {
     class Core(val message: CompanionMessage) : Payload
     class Text(val kind: TextKind, val text: String) : Payload
+    /** Whole filtered notification set, including empty; revision is local to one socket. */
+    class Snapshot(val revision: Long, val items: List<NotificationData>) : Payload
 }
 
 internal object Wire {
     const val SERVICE_TYPE = "_aurahud._tcp."
     private const val MAGIC = 0x41554831 // AUH1
-    private const val MAX = 32 * 1024
+    private const val SNAPSHOT_MAGIC = 0x41554832 // AUH2
+    const val MAX_NOTIFICATIONS = 24
+    private const val MAX = 256 * 1024 // bounded full snapshot (24 * max modified-UTF record)
+    private const val LEGACY_MAX = 32 * 1024
     fun same(a: ByteArray, b: ByteArray): Boolean = MessageDigest.isEqual(a, b)
     fun fingerprint(cert: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(cert)
-    fun authenticateClient(input: DataInputStream, output: DataOutputStream, secret: ByteArray) {
+    fun authenticateClient(input: DataInputStream, output: DataOutputStream, secret: ByteArray,
+        snapshotProtocol: Boolean = false) {
         require(secret.size == 32)
-        output.writeInt(MAGIC)
+        val magic = if (snapshotProtocol) SNAPSHOT_MAGIC else MAGIC
+        output.writeInt(magic)
         output.write(secret)
         output.flush()
-        if (input.readInt() != MAGIC) throw IOException("Authentication rejected")
+        if (input.readInt() != magic) throw IOException("Authentication rejected")
     }
-    fun authenticateServer(input: DataInputStream, output: DataOutputStream, approve: (ByteArray) -> Boolean) {
-        if (input.readInt() != MAGIC) throw IOException("Protocol mismatch")
+    fun authenticateServer(input: DataInputStream, output: DataOutputStream,
+        snapshotProtocol: Boolean = false, approve: (ByteArray) -> Boolean) {
+        val magic = if (snapshotProtocol) SNAPSHOT_MAGIC else MAGIC
+        if (input.readInt() != magic) throw IOException("Protocol mismatch")
         val candidate = ByteArray(32)
         input.readFully(candidate)
         val accepted = try { approve(candidate) } finally { candidate.fill(0) }
         if (!accepted) throw IOException("Authentication rejected")
-        output.writeInt(MAGIC)
+        output.writeInt(magic)
         output.flush()
     }
     fun encode(payload: Payload): ByteArray {
@@ -64,14 +73,8 @@ internal object Wire {
             when (payload) {
                 is Payload.Core -> when (val m = payload.message) {
                     is CompanionMessage.Notification -> {
-                        require(m.data.origin != DataOrigin.MOCK)
                         out.writeByte(1)
-                        out.field(m.data.id, 128)
-                        out.field(m.data.appLabel, 256)
-                        out.field(m.data.title, 512)
-                        out.writeBoolean(m.data.body != null)
-                        m.data.body?.let { out.field(it, 2048) }
-                        out.writeLong(m.data.postedAtEpochMillis)
+                        out.notification(m.data)
                     }
                     is CompanionMessage.Dashboard -> {
                         require(m.data.origin != DataOrigin.MOCK)
@@ -87,20 +90,28 @@ internal object Wire {
                 }
                 is Payload.Text -> {
                     out.writeByte(if (payload.kind == TextKind.MEMO) 4 else 5)
+                    require(payload.text.isNotBlank())
                     out.field(payload.text, 4096)
+                }
+                is Payload.Snapshot -> {
+                    require(payload.revision > 0 && payload.items.size <= MAX_NOTIFICATIONS)
+                    require(payload.items.map { it.id }.distinct().size == payload.items.size)
+                    out.writeByte(6)
+                    out.writeLong(payload.revision)
+                    out.writeInt(payload.items.size)
+                    payload.items.forEach { out.notification(it) }
                 }
             }
         }
-        return buffer.toByteArray().also { require(it.size in 1..MAX) }
+        return buffer.toByteArray().also { require(it.size in 1..(if (payload is Payload.Snapshot) MAX else LEGACY_MAX)) }
     }
     fun decode(bytes: ByteArray): Payload {
         require(bytes.size in 1..MAX)
         val input = DataInputStream(ByteArrayInputStream(bytes))
-        val result = when (input.readUnsignedByte()) {
-            1 -> Payload.Core(CompanionMessage.Notification(NotificationData(
-                input.field(128), input.field(256), input.field(512),
-                if (input.readBoolean()) input.field(2048) else null,
-                input.readLong(), DataOrigin.COMPANION)))
+        val type = input.readUnsignedByte()
+        require(type == 6 || bytes.size <= LEGACY_MAX)
+        val result = when (type) {
+            1 -> Payload.Core(CompanionMessage.Notification(input.notification()))
             2 -> {
                 val time = input.readLong()
                 val battery = input.readInt()
@@ -110,13 +121,33 @@ internal object Wire {
                     battery.takeUnless { it == -1 }, count.takeUnless { it == -1 }, DataOrigin.COMPANION)))
             }
             3 -> Payload.Core(CompanionMessage.DismissNotification(input.field(128)))
-            4 -> Payload.Text(TextKind.MEMO, input.field(4096))
-            5 -> Payload.Text(TextKind.TELEPROMPTER, input.field(4096))
+            4 -> Payload.Text(TextKind.MEMO, input.field(4096).also { require(it.isNotBlank()) })
+            5 -> Payload.Text(TextKind.TELEPROMPTER, input.field(4096).also { require(it.isNotBlank()) })
+            6 -> {
+                val revision = input.readLong()
+                val count = input.readInt()
+                require(revision > 0 && count in 0..MAX_NOTIFICATIONS)
+                val items = List(count) { input.notification() }
+                require(items.map { it.id }.distinct().size == items.size)
+                Payload.Snapshot(revision, items)
+            }
             else -> throw IOException("Unsupported payload")
         }
         require(input.available() == 0)
         return result
     }
+    private fun DataOutputStream.notification(value: NotificationData) {
+        require(value.origin != DataOrigin.MOCK && value.id.isNotBlank())
+        field(value.id, 128)
+        field(value.appLabel, 256)
+        field(value.title, 512)
+        writeBoolean(value.body != null)
+        value.body?.let { field(it, 2048) }
+        writeLong(value.postedAtEpochMillis)
+    }
+    private fun DataInputStream.notification() = NotificationData(
+        field(128).also { require(it.isNotBlank()) }, field(256), field(512),
+        if (readBoolean()) field(2048) else null, readLong(), DataOrigin.COMPANION)
     private fun DataOutputStream.field(value: String, limit: Int) {
         require(value.length <= limit)
         writeUTF(value)
@@ -154,12 +185,34 @@ internal object Wire {
     private fun DataInputStream.id() = UUID(readLong(), readLong())
 }
 
-// In-memory only: at-least-once delivery across reconnect, duplicate suppression within
-// a bounded process-lifetime window. Acknowledgement means accepted by receiving mailbox.
+// Production creates a new mailbox for EVERY authenticated socket. Explicit text and
+// replaceable snapshot/dashboard slots are independent. Legacy fixture mailbox reuse
+// can retry text but never notification/dismiss/dashboard data across sockets.
 internal class Mailbox(private val capacity: Int = 64, private val history: Int = 1024) {
     private val pending = LinkedHashMap<UUID, Pair<Long, Wire.Frame.Data>>()
     private val seen = LinkedHashSet<UUID>()
+    private val seenTexts = HashSet<UUID>()
+    private val receiveLock = Any()
+    private var opened = false
+    private var latestSnapshot: Wire.Frame.Data? = null
+    private var latestDashboard: Wire.Frame.Data? = null
     val wake = Semaphore(0)
+    @Synchronized fun beginSession() {
+        if (opened) {
+            pending.entries.removeAll { it.value.second.bytes[0].toInt() !in 4..5 }
+            latestSnapshot = null
+            latestDashboard = null
+        }
+        opened = true
+    }
+    @Synchronized fun replaceSnapshot(payload: Payload.Snapshot) {
+        latestSnapshot = Wire.Frame.Data(UUID.randomUUID(), Wire.encode(payload))
+        signal()
+    }
+    @Synchronized fun replaceDashboard(payload: CompanionMessage.Dashboard) {
+        latestDashboard = Wire.Frame.Data(UUID.randomUUID(), Wire.encode(Payload.Core(payload)))
+        signal()
+    }
     @Synchronized fun enqueue(payload: Payload): Boolean {
         expire()
         if (pending.size >= capacity) return false
@@ -170,22 +223,37 @@ internal class Mailbox(private val capacity: Int = 64, private val history: Int 
     }
     @Synchronized fun snapshot(): List<Wire.Frame.Data> {
         expire()
-        return pending.values.map { it.second }
+        return listOfNotNull(latestSnapshot, latestDashboard) + pending.values.map { it.second }
     }
     private fun expire() {
         val now = System.nanoTime()
         pending.entries.removeAll { now - it.value.first > TimeUnit.MINUTES.toNanos(2) }
     }
-    @Synchronized fun discardPending() { pending.clear(); signal() }
-    @Synchronized fun acknowledge(id: UUID) { pending.remove(id) }
-    @Synchronized fun accept(frame: Wire.Frame.Data, receive: (Payload) -> Boolean): Boolean {
-        if (frame.id in seen) return true
-        if (!receive(Wire.decode(frame.bytes))) return false
-        seen.add(frame.id)
-        if (seen.size > history) seen.remove(seen.first())
-        return true
+    @Synchronized fun discardPending() {
+        pending.clear(); latestSnapshot = null; latestDashboard = null; signal()
     }
-    @Synchronized fun clear() { pending.clear(); seen.clear(); signal() }
+    @Synchronized fun acknowledge(id: UUID) {
+        pending.remove(id)
+        if (latestSnapshot?.id == id) latestSnapshot = null
+        if (latestDashboard?.id == id) latestDashboard = null
+    }
+    // Never hold the sender queue monitor while invoking a transport callback.
+    fun accept(frame: Wire.Frame.Data, receive: (Payload) -> Boolean): Boolean = synchronized(receiveLock) {
+        if (frame.id in seen || frame.id in seenTexts) return@synchronized true
+        val payload = Wire.decode(frame.bytes)
+        if (payload is Payload.Text && seenTexts.size >= history) return@synchronized false
+        if (!receive(payload)) return@synchronized false
+        if (payload is Payload.Text) seenTexts.add(frame.id)
+        else {
+            seen.add(frame.id)
+            if (seen.size > history) seen.remove(seen.first())
+        }
+        true
+    }
+    fun clear() {
+        discardPending()
+        synchronized(receiveLock) { seen.clear(); seenTexts.clear() }
+    }
     @Synchronized private fun signal() { if (wake.availablePermits() == 0) wake.release() }
 }
 
@@ -196,16 +264,31 @@ internal class WireSession(
 ) {
     private fun write(frame: Wire.Frame) = synchronized(output) { Wire.write(output, frame) }
     fun run() {
-        socket.soTimeout = 45_000
+        mailbox.beginSession()
+        socket.soTimeout = 25_000
         val writer = Thread {
             val sent = HashSet<UUID>()
+            val heartbeat = TimeUnit.SECONDS.toNanos(8)
+            var lastWrite = System.nanoTime()
             try {
                 while (!socket.isClosed && !Thread.currentThread().isInterrupted) {
+                    // Old enqueue signals are not heartbeat deadlines. New work is
+                    // either in this snapshot or wakes the next iteration.
+                    mailbox.wake.drainPermits()
                     val frames = mailbox.snapshot()
                     sent.retainAll(frames.map { it.id }.toSet())
-                    frames.filter { sent.add(it.id) }.forEach { write(it) }
-                    write(Wire.Frame.Ping)
-                    mailbox.wake.tryAcquire(15, TimeUnit.SECONDS)
+                    frames.filter { sent.add(it.id) }.forEach {
+                        write(it)
+                        lastWrite = System.nanoTime()
+                    }
+                    if (System.nanoTime() - lastWrite >= heartbeat) {
+                        write(Wire.Frame.Ping)
+                        lastWrite = System.nanoTime()
+                    }
+                    // No trailing ping after DATA: a peer closing after its ACK
+                    // may reset TCP on unread bytes, losing the ACK.
+                    val remaining = (heartbeat - (System.nanoTime() - lastWrite)).coerceAtLeast(1)
+                    mailbox.wake.tryAcquire(remaining, TimeUnit.NANOSECONDS)
                 }
             } catch (_: Exception) {
                 runCatching { socket.close() }

@@ -33,9 +33,12 @@ internal class PinchDetector(private val config: PinchConfig) {
     private var last: Long? = null
     fun reset() { armed = false; openSince = null; closeSince = null; last = null }
     fun sample(distance: Float?, time: Long): Boolean {
-        if (distance == null || !distance.isFinite() || distance < 0f) { reset(); return false }
         val previous = last
-        if (previous != null && (time <= previous || time - previous > MAX_SAMPLE_GAP)) reset()
+        if (time < 0 || previous?.let { time <= it } == true) return false
+        if (distance == null || !distance.isFinite() || distance < 0f) {
+            reset(); last = time; return false
+        }
+        if (previous?.let { time - it > MAX_SAMPLE_GAP } == true) reset()
         last = time
         val dwell = config.dwellMs * 1_000_000
         if (!armed) {
@@ -61,12 +64,17 @@ internal class HeadGestureDetector(private val config: GestureConfig) {
     private var upSince: Long? = null
     private var downSince: Long? = null
     private var nodStart: Long? = null
+    private var neutralOffset = 0f
     fun reset() { last = null; neutralSince = null; armed = false; upSince = null; downSince = null; nodStart = null }
-    fun sample(pitch: Float?, time: Long): InputKind? {
-        if (pitch == null || !pitch.isFinite()) { reset(); return null }
+    fun clearCalibration() { neutralOffset = 0f; reset() }
+    fun calibrate(pitch: Float) { require(pitch.isFinite()); neutralOffset = pitch; reset() }
+    fun sample(rawPitch: Float?, time: Long): InputKind? {
         val prev = last
-        if (prev != null && (time <= prev || time - prev > MAX_SAMPLE_GAP)) reset()
+        if (time < 0 || prev?.let { time <= it } == true) return null
+        if (rawPitch == null || !rawPitch.isFinite()) { reset(); last = time; return null }
+        if (prev?.let { time - it > MAX_SAMPLE_GAP } == true) reset()
         last = time
+        val pitch = rawPitch - neutralOffset
         val dwell = config.dwellMs * 1_000_000
         val neutral = abs(pitch) <= config.neutralDegrees
         if (!armed) {
@@ -80,12 +88,12 @@ internal class HeadGestureDetector(private val config: GestureConfig) {
             if (time - start > config.nodWindowMs * 1_000_000 || pitch >= config.lookUpDegrees) {
                 reset(); return null
             }
-            if (neutral) { reset(); return if (config.nod) InputKind.SELECT else null }
+            if (neutral) { reset(); last=time; return if (config.nod) InputKind.SELECT else null }
             return null
         }
         if (config.lookUp && pitch >= config.lookUpDegrees) {
             val since = upSince ?: time.also { upSince = it }
-            if (time - since >= dwell) { reset(); return InputKind.TOGGLE }
+            if (time - since >= dwell) { reset(); last=time; return InputKind.TOGGLE }
         } else upSince = null
         if (config.nod && pitch <= -config.nodDownDegrees) {
             val since = downSince ?: time.also { downSince = it }
@@ -101,8 +109,9 @@ internal fun normalizedPose(p: JointPose, time: Long): HeadPose? {
     if (!n.isFinite() || n < 0.001f) return null
     return HeadPose(p.x,p.y,p.z,p.qx/n,p.qy/n,p.qz/n,p.qw/n,time,DataOrigin.DEVICE)
 }
-internal fun pitchDegrees(p: HeadPose): Float =
-    Math.toDegrees(asin((2f*(p.qw*p.qx-p.qy*p.qz)).coerceIn(-1f,1f)).toDouble()).toFloat()
+internal fun pitchDegrees(p: HeadPose): Float = pitchDegrees(p.qx,p.qy,p.qz,p.qw)
+internal fun pitchDegrees(qx: Float,qy: Float,qz: Float,qw: Float): Float =
+    Math.toDegrees(asin((2f*(qw*qx-qy*qz)).coerceIn(-1f,1f)).toDouble()).toFloat()
 internal fun pinchDistance(sample: HandSample?): Float? {
     val a = sample?.joints?.get("THUMB_TIP") ?: return null
     val b = sample.joints["INDEX_TIP"] ?: return null
@@ -111,11 +120,14 @@ internal fun pinchDistance(sample: HandSample?): Float? {
 
 internal class InputGate(private val minimumMs: Long = 180, private val duplicateMs: Long = 450) {
     private var last: InputEvent? = null
+    private var lastSeen: Long? = null
     private val perKind = mutableMapOf<InputKind, Long>()
-    fun reset() { last = null; perKind.clear() }
+    fun reset() { last = null; lastSeen = null; perKind.clear() }
     fun accept(event: InputEvent): Boolean {
         val t = event.monotonicNanos
-        if (last?.let { t <= it.monotonicNanos || t-it.monotonicNanos < minimumMs*1_000_000 } == true) return false
+        if (t < 0 || lastSeen?.let { t <= it } == true) return false
+        lastSeen = t
+        if (last?.let { t-it.monotonicNanos < minimumMs*1_000_000 } == true) return false
         if (perKind[event.kind]?.let { t-it < duplicateMs*1_000_000 } == true) return false
         last = event; perKind[event.kind] = t; return true
     }

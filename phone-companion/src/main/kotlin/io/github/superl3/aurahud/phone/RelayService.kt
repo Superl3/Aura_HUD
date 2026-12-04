@@ -3,13 +3,11 @@ package io.github.superl3.aurahud.phone
 import android.app.*
 import android.content.Context
 import android.content.Intent
-import android.os.BatteryManager
-import android.os.Build
-import android.os.Handler
 import android.os.IBinder
-import android.os.Looper
 import io.github.superl3.aurahud.contract.*
 import io.github.superl3.aurahud.transport.wire.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.collect
 
 class RelayService : Service() {
     companion object {
@@ -27,29 +25,32 @@ class RelayService : Service() {
         @Synchronized private fun consume(): PairCode? = pending.also { pending = null }
         @Synchronized internal fun cancelPending() { pending?.secret?.fill(0); pending = null }
     }
-    private val handler = Handler(Looper.getMainLooper())
-    private var last = ConnectionState.DISCONNECTED
-    private val tick = object : Runnable {
-        private var batteryTick = 0
-        override fun run() {
-            val current = PhoneLink.state
-            if (current != last) {
-                last = current
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var watch: Job? = null
+    private var refresh: Job? = null
+
+    private fun watchConnection() {
+        watch?.cancel()
+        refresh?.cancel()
+        watch = scope.launch {
+            PhoneLink.connection.collect { observed ->
+                val current = observed.connection
                 updateNotification()
-                batteryTick = 0
-            }
-            if (current == ConnectionState.CONNECTED && batteryTick++ % 30 == 0) {
-                val filter = RelayPolicy.read(this@RelayService)
-                val battery = if (filter.battery) getSystemService(BatteryManager::class.java)
-                    ?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf { it in 0..100 } else null
-                val count = RelayListener.instance?.eligibleCount()
-                if (filter.battery || count != null) {
-                    PhoneLink.send(Payload.Core(CompanionMessage.Dashboard(
-                        DashboardData(System.currentTimeMillis(), battery, count, DataOrigin.DEVICE))))
+                refresh?.cancel()
+                refresh = null
+                if (current == ConnectionState.FAILED) { stopSelf() }
+                else if (current == ConnectionState.CONNECTED) {
+                    val generation = observed.generation ?: return@collect
+                    refresh = scope.launch {
+                        // Notification callbacks are event-driven. Reconcile permissions/system
+                        // snapshots at a bounded cadence only while this socket is active.
+                        while (isActive && PhoneLink.isCurrent(generation)) {
+                            PhoneLink.refreshSnapshot(this@RelayService, generation)
+                            delay(5000)
+                        }
+                    }
                 }
             }
-            if (current == ConnectionState.FAILED) { stopSelf(); return }
-            handler.postDelayed(this, 2000)
         }
     }
     override fun onCreate() {
@@ -60,12 +61,12 @@ class RelayService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "stop") { stopSelf(); return START_NOT_STICKY }
         val code = consume()
-        if (code == null && !PhoneLink.saved(this)) { stopSelf(); return START_NOT_STICKY }
         try {
+            // Always satisfy the foreground start contract before an early stop.
             startForeground(ID, notification())
+            if (code == null && !PhoneLink.saved(this)) { stopSelf(); return START_NOT_STICKY }
             PhoneLink.start(this, code)
-            handler.removeCallbacks(tick)
-            handler.post(tick)
+            watchConnection()
         } catch (_: Exception) {
             code?.secret?.fill(0)
             PhoneLink.stop()
@@ -88,7 +89,7 @@ class RelayService : Service() {
         runCatching { getSystemService(NotificationManager::class.java).notify(ID, notification()) }
     }
     override fun onDestroy() {
-        handler.removeCallbacks(tick)
+        scope.cancel()
         PhoneLink.stop(keepFailure = true)
         cancelPending()
         stopForeground(STOP_FOREGROUND_REMOVE)

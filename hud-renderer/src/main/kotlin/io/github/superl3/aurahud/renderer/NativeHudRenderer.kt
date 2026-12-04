@@ -1,131 +1,201 @@
 package io.github.superl3.aurahud.renderer
-
 import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import androidx.activity.ComponentActivity
+import io.github.superl3.aurahud.contract.NativeTrackingSink
 
-/** UI-thread-only control; all OpenXR/EGL access is confined to one native worker. */
+/** Main controls presentation; one worker owns XR/EGL and ordered tracking.
+ * Lease outlives actual native resource teardown. */
 internal class NativeHudRenderer(
     private val activity: ComponentActivity,
-    private val onFailure: () -> Unit,
-    private val onEnded: () -> Unit
+    private val sinkProvider: () -> NativeTrackingSink?,
+    private val onInterruption: (HudRendererInterruption) -> Unit
 ) {
-    private val main = Handler(Looper.getMainLooper())
-    private var token = 0L
-    private var lease: XrSessionOwnership.Lease? = null
-    private var stopping = false
-    private var wanted = false
-    private var closed = false
-    private var page: HudPage? = null
-    private var placement = HudPlacement()
-    private val cache = PageCache()
+    private val main=Handler(Looper.getMainLooper())
+    private val ownership=NativeOwnerRetry()
+    @Volatile private var foreground=false
+    @Volatile private var resumeSerial=0L
+    private data class EpochSink(val epoch: Long, val sink: NativeTrackingSink?)
+    @Volatile private var epochSink: EpochSink? = null
+    private fun sinkAt(epoch: Long): NativeTrackingSink? =
+        epochSink?.takeIf { it.epoch == epoch }?.sink
+    private var token=0L
+    private val runControl=NativeRunControl()
+    private var currentRun: NativeRunControl.Run?=null
+    private var stopping=false
+    private var terminal=false
+    private var closed=false
+    private var page: HudPage?=null
+    private var placement=HudPlacement()
+    private val cache=PageCache()
+    private val retry=Runnable { attemptStart() }
 
     private fun unmanagedDeclared(): Boolean {
-        val pm = activity.packageManager
-        val name = "android.window.PROPERTY_XR_ACTIVITY_START_MODE"
-        val property = try { pm.getProperty(name, activity.componentName) }
+        val pm=activity.packageManager
+        val name="android.window.PROPERTY_XR_ACTIVITY_START_MODE"
+        val property=try { pm.getProperty(name,activity.componentName) }
         catch (_: PackageManager.NameNotFoundException) {
-            try { pm.getProperty(name, activity.packageName) }
+            try { pm.getProperty(name,activity.packageName) }
             catch (_: PackageManager.NameNotFoundException) { null }
         }
-        return property?.string == "XR_ACTIVITY_START_MODE_FULL_SPACE_UNMANAGED"
+        return property?.string=="XR_ACTIVITY_START_MODE_FULL_SPACE_UNMANAGED"
     }
-    fun start() {
-        if (closed) return
-        wanted = true
-        if (token != 0L) return
-        if (!unmanagedDeclared()) {
-            wanted = false
-            Log.w("AuraHudNative", "UNMANAGED_MANIFEST_REQUIRED")
-            onFailure()
-            return
+    fun resume() {
+        if (closed || terminal) return
+        if (!foreground) {
+            ++resumeSerial
+            // Called on Main before the new foreground epoch becomes visible to JNI.
+            val sink = try { sinkProvider() } catch (_: Exception) {
+                fail(HudRendererInterruption.RUNTIME_FAILURE)
+                return
+            }
+            epochSink = EpochSink(resumeSerial, sink)
         }
-        val acquired = XrSessionOwnership.acquire(XrBackend.NATIVE)
-        if (acquired == null) {
-            wanted = false
-            Log.w("AuraHudNative", "XR_OWNER_BUSY")
-            onFailure()
-            return
+        foreground=true
+        ownership.resume()
+        attemptStart()
+    }
+    private fun attemptStart() {
+        main.removeCallbacks(retry)
+        if (closed || terminal || !foreground || token!=0L) return
+        val declared=try { unmanagedDeclared() } catch (_: Exception) { false }
+        if (!declared) { fail(HudRendererInterruption.MANIFEST_MISMATCH); return }
+        when (val attempt=ownership.attempt(SystemClock.elapsedRealtime())) {
+            OwnerAttempt.Disabled -> return
+            OwnerAttempt.TimedOut -> fail(HudRendererInterruption.OWNER_BUSY_TIMEOUT)
+            OwnerAttempt.Retry -> main.postDelayed(retry,100)
+            is OwnerAttempt.Acquired -> launch(attempt.lease)
         }
-        lease = acquired
-        var next = 0L
+    }
+    private fun launch(lease: XrSessionOwnership.Lease) {
+        var next=0L
         try {
-            next = NativeBridge.begin()
-            check(next != 0L)
-            token = next
-            stopping = false
+            next=NativeBridge.begin()
+            check(next!=0L)
+            token=next
+            stopping=false
             cache.reset()
-            val runToken = next
-            val worker = Thread({
-                val result = try { NativeBridge.run(activity, runToken) }
-                catch (_: Throwable) { -1 }
-                main.post {
-                    // Native returns only after resource destruction and reservation release.
-                    acquired.close()
-                    if (token == runToken) {
-                        val wasStopping = stopping
-                        token = 0L
-                        lease = null
-                        stopping = false
-                        cache.reset()
-                        if (!closed) {
-                            if (wasStopping && wanted) start()
-                            else if (!wasStopping) {
-                                wanted = false
-                                page = null
-                                if (result != 0) onFailure() else onEnded()
-                            }
-                        }
+            val runToken=next
+            val serial=resumeSerial
+            val run=runControl.begin(runToken)
+            currentRun=run
+            val callbacks=NativeTrackingCallbacks(activity,::sinkAt) {
+                if (foreground && runControl.current(run)) resumeSerial else -1L
+            }
+            val worker=Thread({
+                var result=try { NativeBridge.run(activity,runToken,callbacks) }
+                    catch (_: Throwable) {
+                        // If JNI did not enter, abandon releases the reservation;
+                        // if ownership is still reserved, never guess teardown succeeded.
+                        try { NativeBridge.abandon(runToken) } catch (_: Throwable) { }
+                        if (runCatching { NativeBridge.owns(runToken) }.getOrDefault(true))
+                            NATIVE_TEARDOWN_UNCONFIRMED else -1
                     }
+                runControl.invalidate(run)
+                try { callbacks.finish() }
+                catch (_: Throwable) {
+                    if (result!=NATIVE_TEARDOWN_UNCONFIRMED) result=-1
+                } finally {
+                    // Do not release on a runtime that failed to confirm destruction.
+                    // Recovery then requires process exit, not a second XR Session.
+                    if (result!=NATIVE_TEARDOWN_UNCONFIRMED) lease.close()
                 }
-            }, "AuraHUD-OpenXR")
+                val completed=result
+                main.post { finished(runToken,serial,completed) }
+            },"AuraHUD-OpenXR")
             worker.start()
         } catch (_: Throwable) {
-            if (next != 0L) NativeBridge.abandon(next)
-            acquired.close()
-            token = 0L
-            lease = null
-            wanted = false
-            Log.w("AuraHudNative", "START_FAILED")
-            onFailure()
+            currentRun?.let(runControl::invalidate)
+            currentRun=null
+            if (next!=0L) NativeBridge.abandon(next)
+            lease.close()
+            token=0L
+            fail(HudRendererInterruption.RUNTIME_FAILURE)
             return
         }
         updatePlacement(placement)
         publishPage()
     }
+    private fun finished(runToken: Long,serial: Long,result: Int) {
+        if (token!=runToken) return
+        val expectedStop=stopping || !foreground || serial!=resumeSerial
+        token=0L
+        currentRun=null
+        stopping=false
+        cache.reset()
+        if (closed || terminal) return
+        if (result!=0) {
+            fail(if (result==NATIVE_TEARDOWN_UNCONFIRMED)
+                HudRendererInterruption.TEARDOWN_UNCONFIRMED else HudRendererInterruption.RUNTIME_FAILURE)
+            return
+        }
+        if (expectedStop) {
+            if (foreground) attemptStart()
+        } else fail(HudRendererInterruption.SESSION_ENDED)
+    }
     fun render(next: HudPage?) {
-        page = next
+        page=if (foreground && !terminal && !closed) next else null
         publishPage()
     }
     private fun publishPage() {
-        if (token == 0L || stopping || !cache.changed(page)) return
+        if (token==0L || stopping || terminal || !cache.changed(page)) return
         try {
-            if (!NativeBridge.publish(token, page?.let(HudRaster::rgba))) {
-                throw IllegalStateException("publish")
-            }
-        } catch (_: Throwable) {
-            Log.w("AuraHudNative", "PUBLISH_FAILED")
-            stop()
-            onFailure()
-        }
+            if (!NativeBridge.active(token)) return
+            if (!NativeBridge.publish(token,page?.let(HudRaster::rgba)) && NativeBridge.active(token))
+                fail(HudRendererInterruption.RUNTIME_FAILURE)
+            // Token may finish while rasterizing. Let finished() classify the worker exit,
+            // rather than turning a normal teardown race into a terminal publish failure.
+        } catch (_: Throwable) { fail(HudRendererInterruption.RUNTIME_FAILURE) }
     }
     fun updatePlacement(next: HudPlacement) {
-        placement = next
-        if (token != 0L && !stopping) NativeBridge.place(token,next.position.yMeters,next.scale)
+        placement=next
+        if (token!=0L && !stopping && !terminal) {
+            try {
+                if (NativeBridge.active(token) &&
+                    !NativeBridge.place(token,next.position.yMeters,next.scale) && NativeBridge.active(token))
+                    fail(HudRendererInterruption.RUNTIME_FAILURE)
+            }
+            catch (_: Throwable) { fail(HudRendererInterruption.RUNTIME_FAILURE) }
+        }
+    }
+    fun pause() {
+        foreground=false
+        epochSink=null
+        ownership.pause()
+        main.removeCallbacks(retry)
+        page=null
+        publishPage() // S5.2 transient pause must not prematurely requestExit.
     }
     fun stop() {
-        wanted = false
-        page = null
+        pause()
         cache.reset()
-        if (token != 0L && !stopping) {
-            stopping = true
+        cancelWorker()
+    }
+    private fun cancelWorker() {
+        currentRun?.let(runControl::invalidate)
+        if (token!=0L && !stopping) {
+            stopping=true
             NativeBridge.cancel(token)
         }
     }
+    private fun fail(reason: HudRendererInterruption) {
+        if (terminal || closed) return
+        terminal=true
+        foreground=false
+        ownership.fail()
+        main.removeCallbacks(retry)
+        page=null
+        cache.reset()
+        cancelWorker()
+        Log.w("AuraHudNative",reason.name)
+        onInterruption(reason)
+    }
     fun close() {
-        closed = true
-        stop() // Never join/block the UI thread; lease retained until worker exits.
+        if (closed) return
+        closed=true
+        stop() // Never join or force-release on Main.
     }
 }

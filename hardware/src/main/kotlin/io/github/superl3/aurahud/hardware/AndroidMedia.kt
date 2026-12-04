@@ -36,10 +36,11 @@ internal class AndroidMedia(
     private val active: StateFlow<Long?>,
     private val permitted: (String) -> Boolean,
     private val status: (Long, Boolean, Availability) -> Unit,
-    private val idle: (Long, Boolean) -> Unit
+    private val idle: (Long, Boolean) -> Unit,
+    private val microphone: MicrophoneLeaseProvider
 ) {
-    val audioBusy = AtomicBoolean()
-    private val cameraBusy = AtomicBoolean()
+    // Camera remains independent of the shared process microphone arbiter.
+    private companion object { val cameraBusy = AtomicBoolean() }
     private val cameraManager get() = context.getSystemService(CameraManager::class.java)
     private val microphonePermission = android.Manifest.permission.RECORD_AUDIO
     private val cameraPermission = android.Manifest.permission.CAMERA
@@ -75,18 +76,19 @@ internal class AndroidMedia(
     }
 
     val audio = object : AudioSource {
-        override fun frames(): Flow<AudioFrame> = gatedCapture(active,audioBusy,
+        override fun frames(): Flow<AudioFrame> = pcmCapture(active,microphone,
             { permitted(microphonePermission) }, { g,s -> status(g,false,s) },
             { g -> idle(g,false) }, ::audioFrames)
     }
     val camera = object : CameraSource {
-        override fun frames(): Flow<CameraFrame> = gatedCapture(active,cameraBusy,
-            { permitted(cameraPermission) }, { g,s -> status(g,true,s) },
+        override fun frames(): Flow<CameraFrame> = leasedCapture(active, {
+            if (cameraBusy.compareAndSet(false,true)) AutoCloseable { cameraBusy.set(false) } else null
+        }, { permitted(cameraPermission) }, { g,s -> status(g,true,s) },
             { g -> idle(g,true) }, ::cameraFrames)
     }
 
     @SuppressLint("MissingPermission")
-    private fun audioFrames(generation: Long): Flow<AudioFrame> = flow {
+    private fun audioFrames(generation: Long, cleanup: CaptureCleanup): Flow<AudioFrame> = flow {
         if (active.value != generation || !permitted(microphonePermission)) return@flow
         val min = AudioRecord.getMinBufferSize(SAMPLE_RATE, CHANNEL, ENCODING)
         if (min <= 0) { status(generation,false,Availability.UNAVAILABLE); return@flow }
@@ -98,6 +100,7 @@ internal class AndroidMedia(
             if (r.state != AudioRecord.STATE_INITIALIZED || r.sampleRate != SAMPLE_RATE || r.channelCount != 1) {
                 status(generation,false,Availability.ERROR); return@flow
             }
+            if (active.value != generation || !permitted(microphonePermission)) return@flow
             r.startRecording()
             if (r.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
                 status(generation,false,Availability.ERROR); return@flow
@@ -130,14 +133,14 @@ internal class AndroidMedia(
         } finally {
             record?.let { r ->
                 runCatching { if(r.recordingState==AudioRecord.RECORDSTATE_RECORDING) r.stop() }
-                runCatching { r.release() }
+                runCatching { r.release() }.onFailure { cleanup.unconfirmed() }
             }
         }
     }.flowOn(Dispatchers.IO).buffer(0)
 
     /** Camera callback cleanup uses stable main executor so late open/config callbacks can close their handles. */
     @SuppressLint("MissingPermission")
-    private fun cameraFrames(generation: Long): Flow<CameraFrame> = callbackFlow {
+    private fun cameraFrames(generation: Long, confirmation: CaptureCleanup): Flow<CameraFrame> = callbackFlow {
         if (active.value != generation || !permitted(cameraPermission)) { close(); return@callbackFlow }
         val manager=cameraManager
         if(manager==null) { status(generation,true,Availability.UNAVAILABLE); close(); return@callbackFlow }
@@ -152,15 +155,24 @@ internal class AndroidMedia(
         var device: CameraDevice?=null
         var session: CameraCaptureSession?=null
         var thread: HandlerThread?=null
+        var openRequested=false
+        val deviceClosed=CompletableDeferred<Unit>()
         val lastFrame=java.util.concurrent.atomic.AtomicLong(SystemClock.elapsedRealtimeNanos())
         fun allowed()=running && active.value==generation && permitted(cameraPermission)
         fun fail(s: Availability) { status(generation,true,s); close() }
+        fun closeDevice(value: CameraDevice) {
+            runCatching { value.close() }.onFailure {
+                confirmation.unconfirmed()
+                deviceClosed.complete(Unit)
+            }
+        }
         fun cleanup() = synchronized(lock) {
+            if (!running) return@synchronized
             running=false
-            runCatching { session?.close() }; session=null
-            runCatching { device?.close() }; device=null
-            runCatching { reader?.close() }; reader=null
-            thread?.quitSafely(); thread=null
+            runCatching { session?.close() }.onFailure { confirmation.unconfirmed() }; session=null
+            device?.let(::closeDevice); device=null
+            runCatching { reader?.close() }.onFailure { confirmation.unconfirmed() }; reader=null
+            runCatching { thread?.quitSafely() }.onFailure { confirmation.unconfirmed() }
         }
         var watchdog: Job?=null
         try {
@@ -185,9 +197,12 @@ internal class AndroidMedia(
                 }
             },Handler(worker.looper))
             val executor=context.mainExecutor
+            if (active.value != generation || !permitted(cameraPermission)) {
+                close(); return@callbackFlow
+            }
             manager.openCamera(candidate.cameraId,executor,object: CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) = synchronized(lock) {
-                    if(!allowed()) { camera.close(); return@synchronized }
+                    if(!allowed()) { closeDevice(camera); close(); return@synchronized }
                     device=camera
                     try {
                         val config=SessionConfiguration(SessionConfiguration.SESSION_REGULAR,
@@ -213,12 +228,14 @@ internal class AndroidMedia(
                     catch (_: Exception) { fail(Availability.ERROR) }
                 }
                 override fun onDisconnected(camera: CameraDevice) {
-                    camera.close(); synchronized(lock) { if(running) fail(Availability.UNAVAILABLE) }
+                    synchronized(lock) { closeDevice(camera); if(running) fail(Availability.UNAVAILABLE) }
                 }
                 override fun onError(camera: CameraDevice,error: Int) {
-                    camera.close(); synchronized(lock) { if(running) fail(Availability.ERROR) }
+                    synchronized(lock) { closeDevice(camera); if(running) fail(Availability.ERROR) }
                 }
+                override fun onClosed(camera: CameraDevice) { deviceClosed.complete(Unit) }
             })
+            openRequested=true
             watchdog=launch {
                 while(isActive) {
                     delay(250)
@@ -230,8 +247,16 @@ internal class AndroidMedia(
             }
             awaitClose { cleanup() }
         } finally {
-            watchdog?.cancel()
-            cleanup()
+            withContext(NonCancellable) {
+                watchdog?.cancelAndJoin()
+                cleanup()
+                // A late onOpened closes its handle; retain camera ownership until onClosed.
+                // Missing callback leaves this gate busy rather than allowing overlapping opens.
+                if(openRequested) deviceClosed.await()
+                thread?.let { worker ->
+                    runCatching { worker.join() }.onFailure { confirmation.unconfirmed() }
+                }
+            }
         }
     }.flowOn(Dispatchers.IO).buffer(1,BufferOverflow.DROP_OLDEST)
 
