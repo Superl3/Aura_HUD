@@ -11,6 +11,8 @@ android {
 dependencies {
     implementation(project(":core-contract"))
     implementation(libs.coroutines.android)
+    // Module-local pin pending M's version-catalog review.
+    implementation("com.google.mlkit:translate:17.0.3")
     testImplementation(libs.junit)
     testImplementation(libs.coroutines.test)
 }
