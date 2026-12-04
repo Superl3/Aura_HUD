@@ -99,4 +99,4 @@ verify(set("android.permission." + p for p in ["HEAD_TRACKING", "HAND_TRACKING",
        "Missing reviewed permission declaration")
 verify(any(s["module"] == "app" and s["tests"] > 0 for s in suites), "Missing app composition tests")
 (OUT / "integration-evidence.json").write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
-print(json.dumps({"source_sha": evidence["source_sha"], "totals": evidence["totals"]}))
+print("AURAHUD_BUILD_EVIDENCE " + json.dumps(evidence, sort_keys=True))

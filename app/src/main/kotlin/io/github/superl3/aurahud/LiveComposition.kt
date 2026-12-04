@@ -39,6 +39,7 @@ internal class CompanionBoundary(private val current: () -> AuthenticatedCompani
 
     fun safeState(next: HudState, observed: AuthenticatedCompanionState?): HudState {
         val content = next.content
+        val snapshotItems = observed?.notifications
         if (containsMock(next)) return HudState()
         return when (content) {
             is HudContent.Dashboard -> {
@@ -48,8 +49,8 @@ internal class CompanionBoundary(private val current: () -> AuthenticatedCompani
                 next.copy(content = HudContent.Dashboard(data.copy(notificationCount = count,
                     origin = if (count != null) DataOrigin.COMPANION else DataOrigin.DEVICE)))
             }
-            is HudContent.Notifications -> if (accepts(observed) && observed?.notifications != null &&
-                content.items.all { it.origin == DataOrigin.COMPANION && observed.notifications.any { n -> n.id == it.id } })
+            is HudContent.Notifications -> if (accepts(observed) && snapshotItems != null &&
+                content.items.all { it.origin == DataOrigin.COMPANION && snapshotItems.any { n -> n.id == it.id } })
                 next else unavailable()
             is HudContent.Message -> if (content.origin == DataOrigin.COMPANION && !accepts(observed))
                 unavailable() else next

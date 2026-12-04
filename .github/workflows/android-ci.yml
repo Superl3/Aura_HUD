@@ -39,6 +39,8 @@ jobs:
         run: |
           python3 tools/ci/collect_integration_evidence.py
           gradle --no-daemon :app:dependencies --configuration debugRuntimeClasspath :phone-companion:dependencies --configuration debugRuntimeClasspath > ci-output/runtime-dependencies.txt
+          cat ci-output/build-info.txt
+          grep -E "androidx.xr.(runtime|scenecore|arcore):|openxr_loader_for_android|kotlinx-coroutines-(core|android)|kotlin-stdlib:" ci-output/runtime-dependencies.txt || true
       - name: Upload integration evidence
         uses: actions/upload-artifact@v4
         with:
