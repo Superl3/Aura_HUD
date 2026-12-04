@@ -72,6 +72,62 @@ class LiveCompositionTest {
         assertEquals(HudMode.DASHBOARD, f.m.state.mode)
     }
 
+    @Test fun s6RightPinchWakesWithoutHeadCalibrationThenEntersMenu() {
+        val f = Fixture(); f.start()
+        fun pinch() {
+            val event = InputEvent(InputSource.HAND_TRACKING, InputKind.SELECT, 1_000_000_000)
+            val routed = S6GestureNavigation.route(event, f.m.state.mode, f.m.lease.owner,
+                true, false, true, 1_001_000_000)
+            assertNotNull(routed)
+            f.m.input(routed!!)
+        }
+        pinch()
+        assertEquals(HudMode.DASHBOARD, f.m.state.mode)
+        pinch()
+        assertEquals(HudMode.MENU, f.m.state.mode)
+        f.advance(15_001)
+        assertEquals(HudMode.HIDDEN, f.m.state.mode)
+        pinch()
+        assertEquals(HudMode.DASHBOARD, f.m.state.mode)
+    }
+    @Test fun s6RejectsStaleLostOrUncalibratedHeadAndAssistantSelect() {
+        val hand = InputEvent(InputSource.HAND_TRACKING, InputKind.SELECT, 1_000_000_000)
+        val head = hand.copy(source=InputSource.HEAD_GESTURE,kind=InputKind.TOGGLE)
+        val left = hand.copy(kind=InputKind.NEXT)
+        fun route(e: InputEvent, mode: HudMode = HudMode.HIDDEN, owner: HudOwner = HudOwner.UTILITY,
+                  active: Boolean = true, headReady: Boolean = false, handReady: Boolean = true,
+                  now: Long = 1_001_000_000) =
+            S6GestureNavigation.route(e,mode,owner,active,headReady,handReady,now)
+        assertNull(route(hand,active=false))
+        assertNull(route(hand,handReady=false))
+        assertNull(route(hand,now=1_301_000_000))
+        assertNull(route(left))
+        assertNull(route(head))
+        assertEquals(InputKind.TOGGLE, route(head,headReady=true)?.kind)
+        assertNull(route(hand,HudMode.ACTIVE,HudOwner.ASSISTANT))
+        assertEquals(InputKind.BACK, route(head.copy(kind=InputKind.BACK),
+            HudMode.ACTIVE,HudOwner.ASSISTANT,headReady=true)?.kind)
+    }
+
+    @Test fun feedbackRefreshDoesNotWakeOrExtendIdleAndRechecksPrivateData() {
+        val f=Fixture(); f.start()
+        val count=f.rendered.size
+        f.m.redrawForFeedback()
+        assertEquals(count,f.rendered.size)
+        f.m.showDashboard()
+        f.clock.time=14_999
+        repeat(5) { f.m.redrawForFeedback() }
+        f.advance(1)
+        assertEquals(HudMode.HIDDEN,f.m.state.mode)
+        val g=f.store.beginAuthenticated()
+        f.store.replaceNotifications(g,listOf(f.notify()))
+        f.m.openFeature(FeatureId.NOTIFICATIONS)
+        assertTrue(f.m.state.content is HudContent.Notifications)
+        f.store.end(g)
+        f.m.redrawForFeedback()
+        assertFalse(f.m.state.content is HudContent.Notifications)
+    }
+
     @Test fun dashboardUsesActualControllerAndUnknownPhoneCount() {
         val f = Fixture()
         f.start(); f.m.showDashboard()

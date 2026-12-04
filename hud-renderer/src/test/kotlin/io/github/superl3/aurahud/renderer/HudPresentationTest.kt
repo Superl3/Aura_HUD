@@ -113,4 +113,20 @@ class HudPresentationTest {
         assertThrows(IllegalArgumentException::class.java) { HudPlacement(scale=Float.NaN) }
         assertThrows(IllegalArgumentException::class.java) { HudPlacement(scale=2f) }
     }
+    @Test fun gestureFeedbackDoesNotWakeOrChangeContentRows() {
+        val live = LivePresentation(HudPresentation(java.util.Locale.US))
+        val feedback = HudGestureFeedback("Right pinch","Recognized",HudFeedbackTone.RECOGNIZED)
+        live.resume()
+        assertNull(live.page(HudState(),feedback))
+        val state = HudState(HudMode.MENU,HudContent.Menu(FeatureId.entries.toList()))
+        val plain = live.page(state)!!
+        val marked = live.page(state,feedback)!!
+        assertEquals(plain.title,marked.title)
+        assertEquals(plain.rows,marked.rows)
+        assertEquals(feedback,marked.gestureFeedback)
+        assertNotEquals(plain,marked)
+        live.interrupt()
+        assertNull(live.page(state,feedback))
+    }
+
 }

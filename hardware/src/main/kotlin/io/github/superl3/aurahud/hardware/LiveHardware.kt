@@ -112,7 +112,9 @@ class LiveHardware internal constructor(private val context: Context,
     }
 
     /** User-initiated neutral calibration; no calibration without a current usable orientation. */
-    fun calibrateNeutral(): Boolean = synchronized(lock) { tracker.calibrateNeutral() }
+    fun calibrateNeutral(expected: TrackingGeneration? = null): Boolean = synchronized(lock) {
+        tracker.calibrateNeutral(expected)
+    }
 
     fun configureTouchpad(mapping: PadMapping?) = synchronized(lock) {
         if(active.value==null) return@synchronized

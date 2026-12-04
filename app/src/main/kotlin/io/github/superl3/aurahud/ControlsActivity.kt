@@ -91,8 +91,11 @@ class ControlsActivity : ComponentActivity() {
             AppSettings.languages.indexOf(prefs.translationLanguage)) { prefs.translationLanguage = AppSettings.languages[it] }
 
         title(t("Input and permissions", "입력 및 권한"))
-        label(t("Native tracking is connected; physical gestures remain disabled until S6 calibration.",
-            "Native 추적 연결됨. 실제 제스처는 S6 검증 전 비활성화."))
+        if (BuildConfig.DEBUG && BuildConfig.S6_GESTURES && !request.managed) {
+            label(t("S6 trial: look straight and hold still. Ready dashboard appears once. Right pinch: wake/select. Left pinch: next. Look up: toggle. Nod down and return: back.",
+                "S6 시험: 정면 자세 유지. 준비되면 HUD 한 번 표시. 오른손 핀치: 표시/선택. 왼손: 다음. 고개 들기: HUD. 고개 숙였다 들기: 뒤로."))
+        } else label(t("Native tracking is connected; physical gestures remain disabled outside the S6 trial.",
+            "Native 추적 연결됨. S6 시험 이외에는 제스처 비활성화."))
         button(t("Grant head tracking", "머리 추적 권한 부여")) {
             if (checkSelfPermission(headPermission) != PackageManager.PERMISSION_GRANTED)
                 requestPermissions(arrayOf(headPermission), 20)

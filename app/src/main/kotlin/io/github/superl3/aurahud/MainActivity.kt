@@ -61,7 +61,7 @@ class MainActivity : HudActivity() {
             } catch (_: RuntimeException) { switchFailed() }
         }
     }
-    override fun drawBackend(state: HudState) { host?.render(state) }
+    override fun drawBackend(state: HudState) { host?.render(state, s6GestureFeedback) }
     override fun applyPlacement(value: HudPlacement) { host?.setPlacement(value) }
     override fun pauseBackend() { retry?.cancel(); retry = null; host?.render(HudState()) }
     override fun failBackend() = destroyBackend()
