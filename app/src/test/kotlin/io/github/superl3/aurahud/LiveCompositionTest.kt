@@ -109,6 +109,25 @@ class LiveCompositionTest {
             HudMode.ACTIVE,HudOwner.ASSISTANT,headReady=true)?.kind)
     }
 
+    @Test fun feedbackRefreshDoesNotWakeOrExtendIdleAndRechecksPrivateData() {
+        val f=Fixture(); f.start()
+        val count=f.rendered.size
+        f.m.redrawForFeedback()
+        assertEquals(count,f.rendered.size)
+        f.m.showDashboard()
+        f.clock.time=14_999
+        repeat(5) { f.m.redrawForFeedback() }
+        f.advance(1)
+        assertEquals(HudMode.HIDDEN,f.m.state.mode)
+        val g=f.store.beginAuthenticated()
+        f.store.replaceNotifications(g,listOf(f.notify()))
+        f.m.openFeature(FeatureId.NOTIFICATIONS)
+        assertTrue(f.m.state.content is HudContent.Notifications)
+        f.store.end(g)
+        f.m.redrawForFeedback()
+        assertFalse(f.m.state.content is HudContent.Notifications)
+    }
+
     @Test fun dashboardUsesActualControllerAndUnknownPhoneCount() {
         val f = Fixture()
         f.start(); f.m.showDashboard()

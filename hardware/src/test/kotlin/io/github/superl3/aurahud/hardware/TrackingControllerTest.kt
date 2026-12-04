@@ -247,4 +247,34 @@ class TrackingControllerTest {
         assertEquals(listOf(InputKind.NEXT,InputKind.SELECT),r.events)
     }
 
+    @Test fun feedbackUsesActualDwellRearmAndLossPhases() {
+        val r=Rig(GestureConfig(lookUp=true,nod=true,dwellMs=100,requireCalibration=true))
+        r.tracker.start(); val g=r.start()
+        r.send(g,1,left=hand(.06f),right=hand(.06f))
+        assertEquals(HeadGesturePhase.CALIBRATING,r.snapshot.headGesturePhase)
+        assertTrue(r.tracker.calibrateNeutral(g))
+        r.send(g,10,left=hand(.06f),right=hand(.06f))
+        assertEquals(HeadGesturePhase.REARM,r.snapshot.headGesturePhase)
+        assertEquals(PinchPhase.OPEN_HAND,r.snapshot.leftPinchPhase)
+        r.send(g,110,left=hand(.06f),right=hand(.06f))
+        assertEquals(HeadGesturePhase.READY,r.snapshot.headGesturePhase)
+        assertEquals(PinchPhase.READY,r.snapshot.rightPinchPhase)
+        r.send(g,120,head(35f),left=hand(.01f),right=hand(.06f))
+        assertEquals(HeadGesturePhase.LOOK_UP,r.snapshot.headGesturePhase)
+        assertEquals(PinchPhase.CLOSING,r.snapshot.leftPinchPhase)
+        r.send(g,200,head(35f),left=hand(.01f),right=hand(.06f))
+        assertEquals(PinchPhase.OPEN_HAND,r.snapshot.leftPinchPhase)
+        r.send(g,220,head(35f))
+        assertEquals(HeadGesturePhase.REARM,r.snapshot.headGesturePhase)
+        assertEquals(PinchPhase.UNAVAILABLE,r.snapshot.leftPinchPhase)
+        r.send(g,230); r.send(g,330)
+        r.send(g,340,head(-30f))
+        assertEquals(HeadGesturePhase.NOD_DOWN,r.snapshot.headGesturePhase)
+        r.send(g,440,head(-30f))
+        assertEquals(HeadGesturePhase.NOD_RETURN,r.snapshot.headGesturePhase)
+        r.tracker.onTrackingEnded(g)
+        assertEquals(HeadGesturePhase.UNAVAILABLE,r.snapshot.headGesturePhase)
+        assertEquals(PinchPhase.UNAVAILABLE,r.snapshot.rightPinchPhase)
+    }
+
 }

@@ -110,6 +110,12 @@ internal class LiveComposition(
         if (lease.owner == HudOwner.ASSISTANT) hide()
         utility.showDashboard(); syncUtility(allowWake = true)
     }
+    /** Presentation-only refresh; never wakes, touches input, or extends idle. */
+    fun redrawForFeedback() {
+        if (!foreground || state.mode == HudMode.HIDDEN) return
+        if (lease.owner == HudOwner.UTILITY) syncUtility(captured=lease)
+        else if (expired()) hide() else render(state)
+    }
     fun tick() {
         if (!foreground || state.mode == HudMode.HIDDEN) return
         if (lease.owner == HudOwner.ASSISTANT) {

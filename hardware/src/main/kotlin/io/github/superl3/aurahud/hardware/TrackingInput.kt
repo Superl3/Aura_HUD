@@ -28,12 +28,23 @@ data class PinchConfig(val closeMeters: Float = 0.025f, val openMeters: Float = 
     init { require(closeMeters > 0f && openMeters > closeMeters && openMeters <= 0.15f && dwellMs in 20..500) }
 }
 
+/** Read-only phases of the actual detectors, not a second gesture classifier. */
+enum class HeadGesturePhase { OFF, UNAVAILABLE, CALIBRATING, REARM, READY, LOOK_UP, NOD_DOWN, NOD_RETURN }
+enum class PinchPhase { OFF, UNAVAILABLE, OPEN_HAND, READY, CLOSING }
+
 internal const val MAX_SAMPLE_GAP = 300_000_000L
 internal class PinchDetector(private val config: PinchConfig) {
     private var armed = false
     private var openSince: Long? = null
     private var closeSince: Long? = null
     private var last: Long? = null
+    fun phase(usable: Boolean): PinchPhase = when {
+        !config.enabled -> PinchPhase.OFF
+        !usable -> PinchPhase.UNAVAILABLE
+        closeSince != null && armed -> PinchPhase.CLOSING
+        armed -> PinchPhase.READY
+        else -> PinchPhase.OPEN_HAND
+    }
     fun reset() { armed = false; openSince = null; closeSince = null; last = null }
     fun sample(distance: Float?, time: Long): Boolean {
         val previous = last
@@ -70,6 +81,16 @@ internal class HeadGestureDetector(private val config: GestureConfig) {
     private var neutralOffset = 0f
     var calibrated = false
         private set
+    fun phase(usable: Boolean): HeadGesturePhase = when {
+        !config.lookUp && !config.nod -> HeadGesturePhase.OFF
+        !usable -> HeadGesturePhase.UNAVAILABLE
+        config.requireCalibration && !calibrated -> HeadGesturePhase.CALIBRATING
+        nodStart != null -> HeadGesturePhase.NOD_RETURN
+        upSince != null -> HeadGesturePhase.LOOK_UP
+        downSince != null -> HeadGesturePhase.NOD_DOWN
+        armed -> HeadGesturePhase.READY
+        else -> HeadGesturePhase.REARM
+    }
     fun reset() { last = null; neutralSince = null; armed = false; upSince = null; downSince = null; nodStart = null }
     fun clearCalibration() { calibrated = false; neutralOffset = 0f; reset() }
     fun calibrate(pitch: Float) { require(pitch.isFinite()); neutralOffset = pitch; calibrated = true; reset() }

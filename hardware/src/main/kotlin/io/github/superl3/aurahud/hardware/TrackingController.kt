@@ -14,7 +14,10 @@ data class TrackingSnapshot(
     val headAvailability: Availability = Availability.UNKNOWN,
     val handAvailability: Availability = Availability.UNKNOWN,
     val handSamples: Map<HandSide, HandSample> = emptyMap(),
-    val headCalibrated: Boolean = false
+    val headCalibrated: Boolean = false,
+    val headGesturePhase: HeadGesturePhase = HeadGesturePhase.OFF,
+    val leftPinchPhase: PinchPhase = PinchPhase.OFF,
+    val rightPinchPhase: PinchPhase = PinchPhase.OFF
 )
 
 /** Serialized by LiveHardware; synthetic JVM tests exercise the exact same sink. */
@@ -140,7 +143,10 @@ internal class TrackingController(
             handAt.keys.toSet(),
             availability(headSupported, headGranted, headSeen, headPose != null, headError),
             availability(handSupported, handGranted, handSeen, handAt.isNotEmpty(),
-                handAt.isEmpty() && handErrors.isNotEmpty()), handSamples.toMap(), headDetector.calibrated)
+                handAt.isEmpty() && handErrors.isNotEmpty()), handSamples.toMap(), headDetector.calibrated,
+            headDetector.phase(currentPitch != null),
+            pinchDetectors.getValue(HandSide.LEFT).phase(HandSide.LEFT in handAt),
+            pinchDetectors.getValue(HandSide.RIGHT).phase(HandSide.RIGHT in handAt))
         publish(snapshot)
     }
 

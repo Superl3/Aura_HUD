@@ -25,6 +25,6 @@ internal class LivePresentation(private val projection: HudPresentation) {
         foreground=false
         return true
     }
-    fun page(state: HudState): HudPage? =
-        if (foreground && !terminal) projection.page(state) else null
+    fun page(state: HudState, feedback: HudGestureFeedback? = null): HudPage? =
+        if (foreground && !terminal) projection.page(state)?.copy(gestureFeedback = feedback) else null
 }

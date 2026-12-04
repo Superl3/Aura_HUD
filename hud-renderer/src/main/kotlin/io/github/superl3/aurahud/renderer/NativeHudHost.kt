@@ -29,8 +29,8 @@ class NativeHudHost(
         activity.setContentView(View(activity).apply { setBackgroundColor(Color.TRANSPARENT) })
         activity.lifecycle.addObserver(this)
     }
-    fun render(state: HudState) {
-        if (!closed) native.render(presentation.page(state))
+    fun render(state: HudState, feedback: HudGestureFeedback? = null) {
+        if (!closed) native.render(presentation.page(state, feedback))
     }
     fun setPlacement(placement: HudPlacement) {
         if (!closed && !presentation.terminal) native.updatePlacement(placement)

@@ -21,6 +21,7 @@ import io.github.superl3.aurahud.assistant.AssistantModule
 import io.github.superl3.aurahud.assistant.SessionGeminiSettings
 import io.github.superl3.aurahud.contract.*
 import io.github.superl3.aurahud.renderer.HudPlacement
+import io.github.superl3.aurahud.renderer.HudGestureFeedback
 import io.github.superl3.aurahud.hardware.HardwareModule
 import io.github.superl3.aurahud.hardware.LiveHardware
 import io.github.superl3.aurahud.hardware.GestureConfig
@@ -56,6 +57,9 @@ abstract class HudActivity : ComponentActivity() {
     private var s6ProbeJob: Job? = null
     private var s6CalibrationJob: Job? = null
     private var s6FeedbackShown = false
+    private val s6Indicator = S6GestureIndicator()
+    protected var s6GestureFeedback: HudGestureFeedback? = null
+        private set
     private val gestureTrial get() = BuildConfig.DEBUG && BuildConfig.S6_GESTURES && !managed
     private var phone: PuckCompanionTransport? = null
     private val phoneOwner = Any()
@@ -198,7 +202,8 @@ abstract class HudActivity : ComponentActivity() {
                     if (s.headCalibrated && s.generation != null) {
                         neutral.reset()
                         waiting = false
-                        delay(500)
+                        refreshS6Indicator()
+                        delay(if (composition.state.mode == HudMode.HIDDEN) 500 else 80)
                         continue
                     }
                     if (!waiting) { Log.i("AuraHudS6", "CALIBRATION_WAIT upright-still"); waiting = true }
@@ -216,6 +221,7 @@ abstract class HudActivity : ComponentActivity() {
                             }
                         }
                     }
+                    refreshS6Indicator()
                     delay(125)
                 }
             }
@@ -230,14 +236,21 @@ abstract class HudActivity : ComponentActivity() {
                     val s = hw.tracking.value
                     val routed = if (gesture) {
                         if (!gestureTrial) return@collect
-                        S6GestureNavigation.route(event, before, composition.lease.owner,
+                        val now=SystemClock.elapsedRealtimeNanos()
+                        val action=S6GestureNavigation.route(event, before, composition.lease.owner,
                             s.generation != null, s.headCalibrated && s.headOrientationUsable,
-                            s.handAvailability == Availability.AVAILABLE && s.pinchHands.isNotEmpty(),
-                            SystemClock.elapsedRealtimeNanos()) ?: return@collect
+                            s6Indicator.handReady(event,s), now)
+                        s6Indicator.record(event,action?.kind,s,now)
+                        if(action==null) {
+                            refreshS6Indicator()
+                            return@collect
+                        }
+                        action
                     } else event
                     if (gesture && before == HudMode.HIDDEN && routed.kind == InputKind.TOGGLE)
                         s6FeedbackShown = true
                     composition.input(routed)
+                    if (gesture) refreshS6Indicator()
                     if (BuildConfig.DEBUG && BuildConfig.S6_PROBE)
                         Log.i("AuraHudS6", "INPUT source=" + event.source.name + " kind=" + event.kind.name +
                             " routed=" + routed.kind.name + " before=" + before.name +
@@ -273,7 +286,26 @@ abstract class HudActivity : ComponentActivity() {
         if (::composition.isInitialized && composition.state.mode != HudMode.HIDDEN) composition.hide()
     }
 
+    private fun feedbackFor(state: HudState): HudGestureFeedback? =
+        if (gestureTrial && foreground && ready && !switching && state.mode != HudMode.HIDDEN)
+            hardware?.let { s6Indicator.current(it.tracking.value,
+                SystemClock.elapsedRealtimeNanos(), settings.language == "ko-KR") }
+        else null
+
+    private fun refreshS6Indicator() {
+        if (!gestureTrial || !foreground || !ready || switching || composition.state.mode == HudMode.HIDDEN) return
+        val next=feedbackFor(composition.state)
+        if(next != s6GestureFeedback) {
+            s6GestureFeedback=next
+            // Revalidate utility notification generation/revision at presentation.
+            // Feedback itself never acts as input, changes ownership, or extends idle.
+            composition.redrawForFeedback()
+        }
+    }
+
     private fun present(state: HudState) {
+        s6GestureFeedback=feedbackFor(state)
+        if (state.mode == HudMode.HIDDEN) s6Indicator.reset()
         if (ready) drawBackend(state)
         if (!foreground || !ready || state.mode == HudMode.HIDDEN) {
             ticker?.cancel()
@@ -478,6 +510,7 @@ abstract class HudActivity : ComponentActivity() {
     }
     override fun onPause() {
         foreground = false
+        s6Indicator.reset(); s6GestureFeedback = null
         switching = false // cancel an interrupted preflight; resume may reacquire normally
         pending = null
         composition.pause()

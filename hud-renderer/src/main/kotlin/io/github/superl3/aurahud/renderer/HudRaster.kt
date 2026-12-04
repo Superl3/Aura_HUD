@@ -44,7 +44,44 @@ internal object HudRaster {
         }
         // Compact menu and notification rows fit; active body gets larger glyphs.
         val dense = page.rows.size >= 5
-        var y = block(page.title, 10, 1)
+        // Keep the original vertical content budget. Split only the existing title
+        // header horizontally when M supplies gesture feedback. No extra layer,
+        // background panel or loss of menu/teleprompter rows.
+        val feedback = page.gestureFeedback
+        var y = if (feedback == null) block(page.title, 10, 1) else {
+            val titleLayout = StaticLayout.Builder.obtain(page.title, 0, page.title.length,
+                paint, WIDTH - 2*MARGIN).setIncludePad(false)
+                .setEllipsize(TextUtils.TruncateAt.END).setMaxLines(1).build()
+            val headerHeight = titleLayout.height
+            fun headerLine(text: String, left: Float, top: Float, width: Float,
+                           height: Float, maxSize: Float, color: Int) {
+                paint.color = color
+                paint.textSize = maxSize
+                val measure = paint.measureText(text)
+                val fm = paint.fontMetrics
+                val fit = minOf(1f, width / measure.coerceAtLeast(1f),
+                    height / (fm.descent-fm.ascent).coerceAtLeast(1f))
+                paint.textSize *= fit
+                val metrics = paint.fontMetrics
+                val x = left + (width-paint.measureText(text))/2f
+                val baseline = top + (height-(metrics.descent-metrics.ascent))/2f - metrics.ascent
+                canvas.drawText(text, x, baseline, paint)
+            }
+            val top=10f
+            val leftWidth=438f
+            val rightLeft=MARGIN+leftWidth+24f
+            val rightWidth=WIDTH-MARGIN-rightLeft
+            val color=when(feedback.tone) {
+                HudFeedbackTone.NEUTRAL -> Color.rgb(170,255,180)
+                HudFeedbackTone.CANDIDATE -> Color.rgb(255,220,100)
+                HudFeedbackTone.RECOGNIZED -> Color.WHITE
+                HudFeedbackTone.UNAVAILABLE -> Color.rgb(255,180,140)
+            }
+            headerLine(page.title,MARGIN.toFloat(),top,leftWidth,headerHeight.toFloat(),53f,Color.rgb(170,255,180))
+            headerLine(feedback.label,rightLeft,top,rightWidth,headerHeight*.54f,38f,color)
+            headerLine(feedback.detail,rightLeft,top+headerHeight*.54f,rightWidth,headerHeight*.46f,32f,color)
+            10+headerHeight+8
+        }
         for (row in page.rows) {
             paint.textSize = if (dense) 43f else 53f
             paint.typeface = Typeface.create("sans-serif", if (row.selected) Typeface.BOLD else Typeface.NORMAL)

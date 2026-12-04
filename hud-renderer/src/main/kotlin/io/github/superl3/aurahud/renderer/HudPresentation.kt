@@ -11,7 +11,11 @@ data class HudPlacement(val position: HudPosition = HudPosition.TOP, val scale: 
     init { require(scale.isFinite() && scale in .65f..1.25f) }
 }
 internal data class HudRow(val text: String, val selected: Boolean = false, val maxLines: Int = 1)
-internal data class HudPage(val title: String, val rows: List<HudRow>)
+/** Optional presentation-only status, supplied by M. Does not change HUD mode. */
+enum class HudFeedbackTone { NEUTRAL, CANDIDATE, RECOGNIZED, UNAVAILABLE }
+data class HudGestureFeedback(val label: String, val detail: String, val tone: HudFeedbackTone)
+internal data class HudPage(val title: String, val rows: List<HudRow>,
+                            val gestureFeedback: HudGestureFeedback? = null)
 
 /** Pure display projection. Equality of pages, not time ticks or pose, invalidates pixels. */
 internal class HudPresentation(private val locale: Locale, private val zone: TimeZone = TimeZone.getDefault()) {

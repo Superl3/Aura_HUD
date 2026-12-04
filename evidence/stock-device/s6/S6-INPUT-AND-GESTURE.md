@@ -79,3 +79,19 @@ Local debug trial: 156/156 tests, both APKs built; CI push 47437031493 and PR
 47437043221 passed on 3ffe8d9. S6-only build profile; normal production gesture
 defaults have not been enabled. No installation or source-code changes in this
 evidence-only follow-up.
+
+## Gesture feedback trial
+User requested feedback showing which gesture is being recognized; reported
+the preceding navigation trial roughly worked. The S6-only build now exposes
+read-only head/pinch detector phases from B, not another gesture detector.
+M displays hold, return-forward, ready/rearm, routed action recognition
+(1.3 s maximum), and blocked-input/tracking-loss status in the original HUD
+header. A uses the existing quad/texture with the original vertical row budget.
+Feedback does not wake a hidden HUD, extend idle, start media, bypass C/M state
+ownership, or reuse a previous generation receipt. Current per-hand validity
+is checked when routing a pinch. A presentation-only refresh revalidates C2
+companion state. Status refresh is bounded and page equality prevents identical
+texture uploads. No additional pose/coordinate persistence or logging.
+Full local opt-in build: 162/162 unit tests, both debug APKs, six new tests.
+Physical header legibility, timing and user-perceived feedback are NOT_TESTED
+until the new APK is exercised on the stock device.
