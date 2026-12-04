@@ -37,3 +37,19 @@ diagnostic logging. Native only; Managed fallback remains unchanged.
   New tests: calibration freshness/continuity, explicit calibration/generation
   reset, nod BACK, left/right mapping and pinch reset.
 - Actual gesture recognition and navigation remain NOT_TESTED until user trial.
+
+## First gesture trial: user-visible wake failed (8278693)
+The user completed the neutral pose and look-up steps but saw no HUD/menu.
+Logs showed CALIBRATION_ARMED and HAND_TRACKING SELECT with before=HIDDEN
+after=HIDDEN, without an accepted HEAD_GESTURE TOGGLE. OpenXR also changed
+focus and restarted during the trial; its cause is not established.
+Follow-up debug profile maps a valid right pinch SELECT on HIDDEN to TOGGLE
+at the composition boundary once, independent of head calibration.
+First successful calibration displays the dashboard once per activity,
+without extending the normal idle policy or repeated auto-wake on tracking
+recovery. The look-up sensitivity trial uses 16 degrees and 250 ms dwell.
+Reject stale/lost tracking and assistant gesture actions other than BACK/TOGGLE.
+Added two composition regression tests. Local full trial build PASS; new
+physical recognition/visibility remains pending user verification.
+User requested removing previous test apps: four com.aurahud.stock diagnostic
+packages removed, current io.github.superl3.aurahud and unrelated apps retained.

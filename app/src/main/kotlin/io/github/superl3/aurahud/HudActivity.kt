@@ -55,6 +55,7 @@ abstract class HudActivity : ComponentActivity() {
     private var hardwareInput: Job? = null
     private var s6ProbeJob: Job? = null
     private var s6CalibrationJob: Job? = null
+    private var s6FeedbackShown = false
     private val gestureTrial get() = BuildConfig.DEBUG && BuildConfig.S6_GESTURES && !managed
     private var phone: PuckCompanionTransport? = null
     private val phoneOwner = Any()
@@ -90,7 +91,7 @@ abstract class HudActivity : ComponentActivity() {
         // Only the explicitly requested S6 debug profile activates these mappings.
         hardware = HardwareModule.create(this, ProcessResources.microphone,
             if (gestureTrial) GestureConfig(lookUp=true, nod=true, requireCalibration=true,
-                nodAction=InputKind.BACK, dwellMs=350) else GestureConfig(),
+                nodAction=InputKind.BACK, neutralDegrees=8f, lookUpDegrees=16f, dwellMs=250) else GestureConfig(),
             if (gestureTrial) PinchConfig(enabled=true, dwellMs=120,
                 leftAction=InputKind.NEXT, rightAction=InputKind.SELECT) else PinchConfig())
         phone = ProcessPhone.acquire(this, phoneOwner)
@@ -205,6 +206,15 @@ abstract class HudActivity : ComponentActivity() {
                     if (neutral.sample(g, s.headPose, SystemClock.elapsedRealtimeNanos()) &&
                         g != null && hw.calibrateNeutral(g)) {
                         Log.i("AuraHudS6", "CALIBRATION_ARMED")
+                        // Once per explicit S6 launch, let the user SEE that the app is ready.
+                        // Do not auto-wake after subsequent tracking recovery or idle.
+                        if (!s6FeedbackShown) {
+                            s6FeedbackShown = true
+                            if (composition.state.mode == HudMode.HIDDEN && pending == null) {
+                                composition.showDashboard()
+                                Log.i("AuraHudS6", "READY_FEEDBACK mode=" + composition.state.mode.name)
+                            }
+                        }
                     }
                     delay(125)
                 }
@@ -216,16 +226,22 @@ abstract class HudActivity : ComponentActivity() {
                 hw.input.events().collect { event ->
                     if (!foreground || !ready || switching) return@collect
                     val gesture = event.source == InputSource.HEAD_GESTURE || event.source == InputSource.HAND_TRACKING
-                    if (gesture && (!gestureTrial || !hw.tracking.value.headCalibrated ||
-                            hw.tracking.value.generation == null)) return@collect
-                    // Unvalidated gestures must never start/restart microphone or external AI work.
-                    if (gesture && composition.lease.owner == HudOwner.ASSISTANT &&
-                        event.kind != InputKind.BACK && event.kind != InputKind.TOGGLE) return@collect
                     val before = composition.state.mode
-                    composition.input(event)
+                    val s = hw.tracking.value
+                    val routed = if (gesture) {
+                        if (!gestureTrial) return@collect
+                        S6GestureNavigation.route(event, before, composition.lease.owner,
+                            s.generation != null, s.headCalibrated && s.headOrientationUsable,
+                            s.handAvailability == Availability.AVAILABLE && s.pinchHands.isNotEmpty(),
+                            SystemClock.elapsedRealtimeNanos()) ?: return@collect
+                    } else event
+                    if (gesture && before == HudMode.HIDDEN && routed.kind == InputKind.TOGGLE)
+                        s6FeedbackShown = true
+                    composition.input(routed)
                     if (BuildConfig.DEBUG && BuildConfig.S6_PROBE)
                         Log.i("AuraHudS6", "INPUT source=" + event.source.name + " kind=" + event.kind.name +
-                            " before=" + before.name + " after=" + composition.state.mode.name)
+                            " routed=" + routed.kind.name + " before=" + before.name +
+                            " after=" + composition.state.mode.name)
                 }
             }
         }

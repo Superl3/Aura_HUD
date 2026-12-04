@@ -92,8 +92,8 @@ class ControlsActivity : ComponentActivity() {
 
         title(t("Input and permissions", "입력 및 권한"))
         if (BuildConfig.DEBUG && BuildConfig.S6_GESTURES && !request.managed) {
-            label(t("S6 trial: look straight and hold still. Look up: toggle. Right pinch: select. Left pinch: next. Nod down and return: back.",
-                "S6 시험: 정면을 보고 잠시 정지. 고개 들기: HUD. 오른손 핀치: 선택. 왼손 핀치: 다음. 고개 숙였다 들기: 뒤로."))
+            label(t("S6 trial: look straight and hold still. Ready dashboard appears once. Right pinch: wake/select. Left pinch: next. Look up: toggle. Nod down and return: back.",
+                "S6 시험: 정면 자세 유지. 준비되면 HUD 한 번 표시. 오른손 핀치: 표시/선택. 왼손: 다음. 고개 들기: HUD. 고개 숙였다 들기: 뒤로."))
         } else label(t("Native tracking is connected; physical gestures remain disabled outside the S6 trial.",
             "Native 추적 연결됨. S6 시험 이외에는 제스처 비활성화."))
         button(t("Grant head tracking", "머리 추적 권한 부여")) {
