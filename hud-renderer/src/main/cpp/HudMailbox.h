@@ -39,6 +39,10 @@ public:
         entered_ = true;
         return true;
     }
+    bool owns(std::int64_t token) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return token && owner_==token;
+    }
     bool active(std::int64_t token) {
         std::lock_guard<std::mutex> lock(mutex_);
         return token && owner_ == token && !cancelled_;

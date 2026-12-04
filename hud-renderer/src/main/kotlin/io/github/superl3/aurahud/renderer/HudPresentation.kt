@@ -10,31 +10,6 @@ enum class HudPosition(val yMeters: Float) { TOP(.13f), CENTER(0f), BOTTOM(-.13f
 data class HudPlacement(val position: HudPosition = HudPosition.TOP, val scale: Float = 1f) {
     init { require(scale.isFinite() && scale in .65f..1.25f) }
 }
-data class HudTimeouts(val dashboardMs: Long = 12_000, val menuMs: Long = 20_000,
-                       val activeMs: Long = 60_000) {
-    init { require(dashboardMs > 0 && menuMs > 0 && activeMs > 0) }
-    fun forMode(mode: HudMode): Long? = when (mode) {
-        HudMode.HIDDEN -> null
-        HudMode.DASHBOARD -> dashboardMs
-        HudMode.MENU -> menuMs
-        HudMode.ACTIVE -> activeMs
-    }
-}
-
-/** Timeout starts on mode entry or intentional interaction, never on streaming content. */
-internal class VisibilityDeadline(private val timeouts: HudTimeouts) {
-    private var mode = HudMode.HIDDEN
-    var deadline: Long? = null
-        private set
-    fun update(next: HudMode, now: Long, interaction: Boolean = false) {
-        if (next != mode || interaction) {
-            mode = next
-            deadline = timeouts.forMode(next)?.let { now + it }
-        }
-    }
-    fun expired(now: Long) = deadline?.let { now >= it } ?: false
-}
-
 internal data class HudRow(val text: String, val selected: Boolean = false, val maxLines: Int = 1)
 internal data class HudPage(val title: String, val rows: List<HudRow>)
 
@@ -43,7 +18,11 @@ internal class HudPresentation(private val locale: Locale, private val zone: Tim
     private val ko = locale.language == "ko"
     private fun l(en: String, kr: String) = if (ko) kr else en
     private fun mock(origin: DataOrigin) = if (origin == DataOrigin.MOCK) " [MOCK]" else ""
-    private fun bounded(text: String) = text.take(4096)
+    private fun bounded(text: String): String {
+        if (text.length <= 4096) return text
+        val end = if (Character.isHighSurrogate(text[4094])) 4094 else 4095
+        return text.substring(0, end) + "…"
+    }
     fun featureName(id: FeatureId) = when (id) {
         FeatureId.NOTIFICATIONS -> l("Notifications", "알림")
         FeatureId.MEMO -> l("Memo", "메모")
@@ -53,7 +32,7 @@ internal class HudPresentation(private val locale: Locale, private val zone: Tim
         FeatureId.CONVERSATE -> l("Conversate", "대화")
         FeatureId.ASSISTANT -> l("Assistant", "어시스턴트")
     }
-    fun page(state: HudState, selected: Int = 0): HudPage? = when (val c = state.content) {
+    fun page(state: HudState): HudPage? = when (val c = state.content) {
         HudContent.None -> null
         is HudContent.Dashboard -> {
             val time = SimpleDateFormat("HH:mm", locale).apply { timeZone = zone }
@@ -66,10 +45,8 @@ internal class HudPresentation(private val locale: Locale, private val zone: Tim
             ))
         }
         is HudContent.Menu -> {
-            val index = selected.coerceIn(0, (c.items.size - 1).coerceAtLeast(0))
-            val start = (index - 3).coerceIn(0, (c.items.size - 7).coerceAtLeast(0))
-            HudPage(l("Menu", "메뉴"), c.items.drop(start).take(7).mapIndexed { i, id ->
-                HudRow(featureName(id), selected = start + i == index)
+            HudPage(l("Menu", "메뉴"), c.items.take(7).mapIndexed { i, id ->
+                HudRow(featureName(id), selected = i == 0)
             })
         }
         is HudContent.Notifications -> HudPage(l("Notifications", "알림"),
@@ -81,9 +58,9 @@ internal class HudPresentation(private val locale: Locale, private val zone: Tim
             })
         is HudContent.Memo -> HudPage(l("Memo", "메모") + mock(c.origin), listOf(HudRow(bounded(c.text), maxLines = 5)))
         is HudContent.Teleprompter -> {
-            // The utility owns pagination. position is a page index, not a text offset.
+            // Utility owns the page and its footer. Preserve the text even for late pages.
             HudPage(l("Teleprompter", "텔레프롬프터") + mock(c.origin),
-                listOf(HudRow(bounded(c.text), maxLines = 5)))
+                listOf(HudRow(c.text, maxLines = 5)))
         }
         is HudContent.Transcript -> HudPage(l("Voice", "음성") + mock(c.data.origin) +
             if (c.data.isFinal) "" else " …", listOf(HudRow(bounded(c.data.text), maxLines = 5)))

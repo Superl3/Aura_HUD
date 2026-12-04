@@ -14,6 +14,9 @@
 #include <stdexcept>
 #include <thread>
 #include <vector>
+#include <array>
+#include <limits>
+#include "TrackingPolicy.h"
 
 #define LOG(...) __android_log_print(ANDROID_LOG_INFO, "AuraHudNative", __VA_ARGS__)
 namespace {
@@ -31,9 +34,17 @@ void require(bool condition, const char* operation) {
 }
 struct Run {
     std::int64_t token;
-    ~Run() { mailbox.finish(token); }
+    bool release=true;
+    ~Run() {
+        if (release) mailbox.finish(token);
+        else mailbox.cancel(token);
+    }
 };
+struct CleanupStatus { bool confirmed=true; bool error=false; };
 struct Resources {
+    CleanupStatus& cleanup;
+    explicit Resources(CleanupStatus& status):cleanup(status) {}
+    bool eglInitialized=false;
     XrInstance instance = XR_NULL_HANDLE;
     XrSession session = XR_NULL_HANDLE;
     XrSpace view = XR_NULL_HANDLE;
@@ -43,19 +54,39 @@ struct Resources {
     EGLSurface surface = EGL_NO_SURFACE;
     bool running = false;
     ~Resources() {
-        if (swap) xrDestroySwapchain(swap);
-        if (view) xrDestroySpace(view);
-        if (session) xrDestroySession(session);
-        if (instance) xrDestroyInstance(instance);
-        if (display != EGL_NO_DISPLAY) {
-            eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-            if (surface != EGL_NO_SURFACE) eglDestroySurface(display, surface);
-            if (context != EGL_NO_CONTEXT) eglDestroyContext(display, context);
-            eglTerminate(display);
+        auto xrDestroyed=[&](XrResult result,const char* name) {
+            if (result==XR_SUCCESS) return true;
+            LOG("TEARDOWN_FAILURE %s code=%d",name,result);
+            cleanup.error=true;
+            return false;
+        };
+        auto eglDestroyed=[&](EGLBoolean result,const char* name) {
+            if (result==EGL_TRUE) return;
+            LOG("TEARDOWN_FAILURE %s",name);
+            cleanup.error=true;
+        };
+        if (swap) xrDestroyed(xrDestroySwapchain(swap),"swapchain");
+        if (view) xrDestroyed(xrDestroySpace(view),"VIEW");
+        const bool sessionDestroyed=!session || xrDestroyed(xrDestroySession(session),"session");
+        const bool instanceDestroyed=!instance || xrDestroyed(xrDestroyInstance(instance),"instance");
+        cleanup.confirmed=hud::ownerTeardownConfirmed(instance!=XR_NULL_HANDLE,instanceDestroyed,
+                                                      session!=XR_NULL_HANDLE,sessionDestroyed);
+        // If neither session nor its parent was confirmed destroyed, the runtime
+        // could still reference the graphics binding. Keep EGL and quarantine owner.
+        if (!sessionDestroyed && !instanceDestroyed) {
+            LOG("TEARDOWN_UNCONFIRMED_RETAIN_EGL");
+            return;
         }
-        eglReleaseThread();
+        if (eglInitialized) {
+            eglDestroyed(eglMakeCurrent(display,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT),"eglMakeCurrent");
+            if (surface!=EGL_NO_SURFACE) eglDestroyed(eglDestroySurface(display,surface),"eglDestroySurface");
+            if (context!=EGL_NO_CONTEXT) eglDestroyed(eglDestroyContext(display,context),"eglDestroyContext");
+            eglDestroyed(eglTerminate(display),"eglTerminate");
+        }
+        eglDestroyed(eglReleaseThread(),"eglReleaseThread");
     }
 };
+#include "NativeTracking.h"
 // Upload only on content revision. The last released image can be submitted
 // repeatedly until another image is acquired and released.
 void upload(Resources& r, const std::vector<XrSwapchainImageOpenGLESKHR>& images,
@@ -84,8 +115,8 @@ void upload(Resources& r, const std::vector<XrSwapchainImageOpenGLESKHR>& images
     XR(xrReleaseSwapchainImage(r.swap, &release));
     require(error == GL_NO_ERROR, "texture upload");
 }
-int render(JNIEnv* env, jobject activity, std::int64_t token) {
-    Resources r;
+int render(JNIEnv* env, jobject activity, std::int64_t token, jobject callbacks, CleanupStatus& cleanup) {
+    Resources r(cleanup);
     if (!mailbox.active(token)) return 0;
     JavaVM* vm = nullptr;
     require(env->GetJavaVM(&vm) == JNI_OK, "GetJavaVM");
@@ -101,12 +132,16 @@ int render(JNIEnv* env, jobject activity, std::int64_t token) {
     XR(xrEnumerateInstanceExtensionProperties(nullptr, 0, &count, nullptr));
     std::vector<XrExtensionProperties> props(count, {XR_TYPE_EXTENSION_PROPERTIES});
     XR(xrEnumerateInstanceExtensionProperties(nullptr, count, &count, props.data()));
-    const char* extensions[] = {XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME,
-                                XR_KHR_OPENGL_ES_ENABLE_EXTENSION_NAME};
-    for (const auto* ext : extensions)
-        require(std::any_of(props.begin(), props.end(), [&](const auto& p) {
-            return std::strcmp(p.extensionName, ext) == 0;
-        }), "required OpenXR extension");
+    auto hasExtension=[&](const char* ext) {
+        return std::any_of(props.begin(),props.end(),[&](const auto& p) {
+            return std::strcmp(p.extensionName,ext)==0;
+        });
+    };
+    std::vector<const char*> extensions={XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME,
+                                         XR_KHR_OPENGL_ES_ENABLE_EXTENSION_NAME};
+    for (const auto* ext:extensions) require(hasExtension(ext),"required OpenXR extension");
+    const bool handExtension=hasExtension(XR_EXT_HAND_TRACKING_EXTENSION_NAME);
+    if (handExtension) extensions.push_back(XR_EXT_HAND_TRACKING_EXTENSION_NAME);
     XrInstanceCreateInfoAndroidKHR ai{XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR};
     ai.applicationVM = vm; ai.applicationActivity = activity;
     XrInstanceCreateInfo ci{XR_TYPE_INSTANCE_CREATE_INFO};
@@ -114,14 +149,16 @@ int render(JNIEnv* env, jobject activity, std::int64_t token) {
     std::strcpy(ci.applicationInfo.applicationName, "AuraHUD");
     std::strcpy(ci.applicationInfo.engineName, "AuraHUD Native");
     ci.applicationInfo.apiVersion = XR_MAKE_VERSION(1,0,0); // S5.2 runtime
-    ci.enabledExtensionCount = 2;
-    ci.enabledExtensionNames = extensions;
+    ci.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
+    ci.enabledExtensionNames = extensions.data();
     XR(xrCreateInstance(&ci, &r.instance));
     XrSystemGetInfo si{XR_TYPE_SYSTEM_GET_INFO};
     si.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
     XrSystemId sys = XR_NULL_SYSTEM_ID;
     XR(xrGetSystem(r.instance, &si, &sys));
+    XrSystemHandTrackingPropertiesEXT handProperties{XR_TYPE_SYSTEM_HAND_TRACKING_PROPERTIES_EXT};
     XrSystemProperties system{XR_TYPE_SYSTEM_PROPERTIES};
+    if (handExtension) system.next=&handProperties;
     XR(xrGetSystemProperties(r.instance, sys, &system));
     require(system.graphicsProperties.maxLayerCount >= 1 &&
             system.graphicsProperties.maxSwapchainImageWidth >= hud::width &&
@@ -149,7 +186,9 @@ int render(JNIEnv* env, jobject activity, std::int64_t token) {
     XR(req(r.instance, sys, &gr));
     EGLint major = 0, minor = 0;
     r.display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
-    require(r.display != EGL_NO_DISPLAY && eglInitialize(r.display, &major, &minor), "eglInitialize");
+    require(r.display!=EGL_NO_DISPLAY,"eglGetDisplay");
+    r.eglInitialized=eglInitialize(r.display,&major,&minor)==EGL_TRUE;
+    require(r.eglInitialized,"eglInitialize");
     require(eglBindAPI(EGL_OPENGL_ES_API), "eglBindAPI");
     const EGLint config[] = {EGL_SURFACE_TYPE,EGL_PBUFFER_BIT,EGL_RENDERABLE_TYPE,EGL_OPENGL_ES3_BIT,
         EGL_RED_SIZE,8,EGL_GREEN_SIZE,8,EGL_BLUE_SIZE,8,EGL_ALPHA_SIZE,8,EGL_NONE};
@@ -176,6 +215,9 @@ int render(JNIEnv* env, jobject activity, std::int64_t token) {
     ref.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
     ref.poseInReferenceSpace.orientation.w = 1;
     XR(xrCreateReferenceSpace(r.session, &ref, &r.view));
+    // Declared after Resources: LOCAL and hand trackers die before XR session/EGL.
+    TrackingSampler tracking(env,callbacks);
+    tracking.initialize(r.instance,r.session,r.view,handExtension,handProperties.supportsHandTracking==XR_TRUE);
 
     XR(xrEnumerateSwapchainFormats(r.session,0,&count,nullptr));
     std::vector<int64_t> formats(count);
@@ -203,7 +245,7 @@ int render(JNIEnv* env, jobject activity, std::int64_t token) {
     quad.subImage.imageRect.extent={hud::width,hud::height};
     quad.pose.orientation.w=1;
     std::uint64_t uploaded=0, frames=0, layers=0, uploads=0;
-    bool exitSent=false;
+    bool exitSent=false, focused=false, runtimeLost=false;
     auto started=Clock::now(), exitDeadline=started;
     LOG("SESSION_READY_FOR_EVENTS");
     while (true) {
@@ -215,21 +257,33 @@ int render(JNIEnv* env, jobject activity, std::int64_t token) {
                 auto* change = reinterpret_cast<XrEventDataSessionStateChanged*>(&event);
                 if (change->session == r.session) {
                     LOG("STATE %d", change->state);
+                    const bool nowFocused=change->state==XR_SESSION_STATE_FOCUSED;
+                    if (focused && !nowFocused) tracking.suspend();
+                    focused=nowFocused;
                     if (change->state == XR_SESSION_STATE_READY && !r.running) {
                         if (!mailbox.active(token)) { done=true; break; }
                         XrSessionBeginInfo begin{XR_TYPE_SESSION_BEGIN_INFO};
                         begin.primaryViewConfigurationType=viewConfig;
                         XR(xrBeginSession(r.session,&begin)); r.running=true;
                     } else if (change->state == XR_SESSION_STATE_STOPPING) {
+                        tracking.suspend();
                         if (r.running) XR(xrEndSession(r.session));
                         r.running=false; done=true; break;
                     } else if (change->state == XR_SESSION_STATE_EXITING ||
                                change->state == XR_SESSION_STATE_LOSS_PENDING) {
-                        done=true; break;
+                        runtimeLost=change->state==XR_SESSION_STATE_LOSS_PENDING;
+                        tracking.suspend(); done=true; break;
                     }
                 }
+            } else if (event.type==XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING) {
+                const auto* change=reinterpret_cast<const XrEventDataReferenceSpaceChangePending*>(&event);
+                if (change->session==r.session && change->referenceSpaceType==XR_REFERENCE_SPACE_TYPE_LOCAL)
+                    tracking.referenceChange(change->changeTime);
+            } else if (event.type==XR_TYPE_EVENT_DATA_EVENTS_LOST) {
+                // The runtime may have dropped a LOCAL change. Invalidate all prior neutral data.
+                tracking.suspend();
             } else if (event.type == XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING) {
-                done=true; break;
+                runtimeLost=true; done=true; break;
             }
             event={XR_TYPE_EVENT_DATA_BUFFER};
         }
@@ -237,6 +291,7 @@ int render(JNIEnv* env, jobject activity, std::int64_t token) {
         XR(result);
         auto now=Clock::now();
         if (!mailbox.active(token)) {
+            tracking.suspend();
             if (!r.running) break;
             if (!exitSent) {
                 XR(xrRequestExitSession(r.session));
@@ -258,8 +313,9 @@ int render(JNIEnv* env, jobject activity, std::int64_t token) {
         bool draw=false;
         bool failed=false;
         try {
-            // B hook: use fs.predictedDisplayTime and this session for pose/actions.
-            // No tracking or input extension is enabled by A.
+            // Tracking is independent of HUD visibility; hidden still permits B's intentional
+            // reveal gesture while focused. Layer itself remains in VIEW.
+            tracking.sample(fs.predictedDisplayTime,focused,!exitSent && mailbox.active(token));
             auto state=mailbox.read(token);
             if (fs.shouldRender && !exitSent && hud::needsUpload(state,uploaded)) {
                 upload(r,images,*state.pixels);
@@ -288,13 +344,22 @@ int render(JNIEnv* env, jobject activity, std::int64_t token) {
     LOG("END frames=%llu layers=%llu uploads=%llu",
         static_cast<unsigned long long>(frames),static_cast<unsigned long long>(layers),
         static_cast<unsigned long long>(uploads));
-    return 0;
+    tracking.end();
+    return runtimeLost?2:0;
 }
 } // namespace
 
 extern "C" JNIEXPORT jlong JNICALL
 Java_io_github_superl3_aurahud_renderer_NativeBridge_begin(JNIEnv*, jobject) {
     return mailbox.begin();
+}
+extern "C" JNIEXPORT jboolean JNICALL
+Java_io_github_superl3_aurahud_renderer_NativeBridge_active(JNIEnv*, jobject, jlong token) {
+    return mailbox.active(token);
+}
+extern "C" JNIEXPORT jboolean JNICALL
+Java_io_github_superl3_aurahud_renderer_NativeBridge_owns(JNIEnv*, jobject, jlong token) {
+    return mailbox.owns(token);
 }
 extern "C" JNIEXPORT void JNICALL
 Java_io_github_superl3_aurahud_renderer_NativeBridge_cancel(JNIEnv*, jobject, jlong token) {
@@ -323,10 +388,18 @@ Java_io_github_superl3_aurahud_renderer_NativeBridge_place(JNIEnv*, jobject, jlo
     return mailbox.place(token,y,scale);
 }
 extern "C" JNIEXPORT jint JNICALL
-Java_io_github_superl3_aurahud_renderer_NativeBridge_run(JNIEnv* env, jobject, jobject activity, jlong token) {
+Java_io_github_superl3_aurahud_renderer_NativeBridge_run(JNIEnv* env, jobject, jobject activity, jlong token, jobject callbacks) {
     if (!mailbox.enter(token)) return 1;
-    Run guard{token}; // releases reservation only after render() destroys resources
-    try { return render(env,activity,token); }
-    catch (const std::exception& e) { LOG("ABORT %s",e.what()); return 2; }
-    catch (...) { LOG("ABORT unknown"); return 3; }
+    Run guard{token};
+    CleanupStatus cleanup;
+    int result=0;
+    try { result=render(env,activity,token,callbacks,cleanup); }
+    catch (const std::exception& e) { LOG("ABORT %s",e.what()); result=2; }
+    catch (...) { LOG("ABORT unknown"); result=3; }
+    if (!cleanup.confirmed) {
+        guard.release=false;
+        LOG("TEARDOWN_UNCONFIRMED");
+        return 4; // Kotlin retains process lease; no native/managed re-entry.
+    }
+    return cleanup.error?2:result;
 }
