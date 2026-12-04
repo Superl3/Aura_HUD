@@ -6,3 +6,6 @@
 - Official manifest reference: https://developer.android.com/develop/xr/jetpack-xr-sdk/build-immersive
 - XR SDK not linked in this diagnostic. No claims of XR API compilation or runtime compatibility.
 - DEVICE_VERIFIED: user permission grants for HEAD_TRACKING and HAND_TRACKING in ordinary app. Generic SensorManager callbacks now verified; not equivalent to XR poses or joints.
+
+## S4 interactive result
+Supersedes earlier NOT_TESTED statements for Jetpack XR session, ArDevice SPATIAL tracking and hand joint tracking. SessionCreateSuccess, 1899 tracked head states, both hands tracked, pinch distance heuristic. Original panel invisible per user; omitted parent in 1.0.0 PanelEntity factory. S4.1 compiled, installed and launched with explicit ActivitySpace parent. Visual HUD, head-lock and optical transparency still require retest. See xr-s4/S4_SESSION_EVIDENCE.md.

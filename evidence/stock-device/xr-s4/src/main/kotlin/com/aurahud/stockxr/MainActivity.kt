@@ -76,10 +76,10 @@ class MainActivity : ComponentActivity() {
                 } catch(e:Exception) { log("HAND_CONFIG_ERROR "+e.javaClass.simpleName) }
                 val label=TextView(this@MainActivity).apply { text="AURA  |  S4"; textSize=28f; setTextColor(Color.GREEN); gravity=Gravity.CENTER; setBackgroundColor(Color.TRANSPARENT) }
                 try {
-                    panel=PanelEntity.create(s,label,FloatSize2d(0.34f,0.09f),"S4-HUD",Pose(Vector3(0f,0.1f,-1f)))
+                    panel=PanelEntity.create(s,label,FloatSize2d(0.34f,0.09f),"S4-HUD",Pose(Vector3(0f,0.1f,-1f)), parent=s.scene.activitySpace)
                     panel?.cornerRadius=0f
                     panel?.setEnabled(false)
-                    log("PANEL_CREATE OK")
+                    log("PANEL_CREATE OK parentAttached="+(panel?.parent==s.scene.activitySpace)+" pixels="+panel?.sizeInPixels+" size="+panel?.size)
                 } catch(e:Exception) { log("PANEL_CREATE_ERROR "+e.javaClass.simpleName) }
                 if(h) try {
                     val device=ArDevice.getInstance(s)
@@ -126,19 +126,19 @@ class MainActivity : ComponentActivity() {
                 } catch(e:Exception){log("HAND_API_ERROR "+side+" "+e.javaClass.simpleName)}
                 show("Test starts in 5s. Look around, lean left/right and pinch both hands. Green HUD for 30s; then hidden 10s.")
                 delay(5000)
-                if(panel!=null && headTracked>0) {
+                if(panel?.parent==s.scene.activitySpace && headTracked>0) {
                     panel?.setEnabled(true)
                     s.scene.mainPanelEntity.setEnabled(false)
-                    log("HUD_ENABLED mainPanel=false")
+                    log("HUD_ENABLED mainPanel=false attached="+(panel?.parent==s.scene.activitySpace)+" enabled="+panel?.isEnabled()+" alpha="+panel?.getAlpha())
                 } else log("HUD_NOT_ENABLED no tracked pose or panel")
                 repeat(3) { delay(10000); log("PROGRESS head="+headTracked+" left="+leftTracked+" right="+rightTracked+" hud="+hudUpdates) }
                 panel?.setEnabled(false)
-                log("HUD_DISABLED")
+                log("HUD_DISABLED enabled="+panel?.isEnabled())
                 delay(10000)
             } catch(e:CancellationException) { throw e } catch(e:Exception){log("TEST_ERROR "+e.javaClass.simpleName)} finally {
                 jobs.forEach { it.cancel() }
-                runCatching { panel?.dispose(); panel=null; s.scene.mainPanelEntity.setEnabled(true) }
-                show("RESULT head="+headCount+" tracked="+headTracked+" translationMaxM="+maxDelta+" rotationMaxDeg="+maxAngle+" hudUpdates="+hudUpdates+" left="+leftCount+" leftTracked="+leftTracked+" leftPinch="+leftPinch+" right="+rightCount+" rightTracked="+rightTracked+" rightPinch="+rightPinch)
+                runCatching { panel?.setEnabled(false); panel?.parent=null; panel=null; s.scene.mainPanelEntity.setEnabled(true) }
+                runCatching { s.configure(Config.Builder(s.config).setDeviceTracking(DeviceTrackingMode.DISABLED).setHandTracking(HandTrackingMode.DISABLED).build()); log("TRACKING_RESET") }; show("RESULT head="+headCount+" tracked="+headTracked+" translationMaxM="+maxDelta+" rotationMaxDeg="+maxAngle+" hudUpdates="+hudUpdates+" left="+leftCount+" leftTracked="+leftTracked+" leftPinch="+leftPinch+" right="+rightCount+" rightTracked="+rightTracked+" rightPinch="+rightPinch)
             }
         }
     }

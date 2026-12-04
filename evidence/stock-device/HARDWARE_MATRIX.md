@@ -4,9 +4,9 @@ DEVICE_VERIFIED means only the explicitly scoped observation or API test. NOT_TE
 |---|---|---|
 | Full Space managed | DEVICE_VERIFIED | DEVICE_VERIFIED: resumed activity xrDesktopMode=full-space-managed |
 | Optical transparency | NOT_TESTED | NOT_TESTED: user visual confirmation |
-| Head pose / 6DoF | DEVICE_VERIFIED: XR HAL, IMU listed | DEVICE_VERIFIED user head tracking permission grant; actual XR pose NOT_TESTED |
-| Head-locked UI | NOT_TESTED | NOT_TESTED |
-| Hand tracking / pinch | DEVICE_VERIFIED: feature present | DEVICE_VERIFIED user hand tracking permission grant; actual gesture/joints NOT_TESTED |
+| Head pose / 6DoF | DEVICE_VERIFIED: XR HAL, IMU listed | DEVICE_VERIFIED S4 ArDevice SPATIAL tracking: 1899 tracked states and translation/rotation changes; see xr-s4/S4_SESSION_EVIDENCE.md |
+| Head-locked UI | DEVICE_VERIFIED panel creation and pose updates | BLOCKED original S4 visual display (detached panel); S4.1 attachment fixed, visual retest NOT_TESTED |
+| Hand tracking / pinch | DEVICE_VERIFIED: feature present | DEVICE_VERIFIED S4 both hands tracking/joint access; distance-based pinch heuristic detected 10 transitions; accuracy NOT_TESTED |
 | Touchpad | DEVICE_VERIFIED: IQS9150 | DEVICE_VERIFIED: InputDevice enumeration and generic pointer MotionEvent delivery (409 events; exact physical input attribution and gesture mapping NOT_TESTED) |
 | IMU | DEVICE_VERIFIED: accel, gyro, rotation vector | DEVICE_VERIFIED registration and 797 callbacks during interactive retest; initial idle 0 callbacks did not reproduce |
 | Camera | DEVICE_VERIFIED: Aura HAL | DEVICE_VERIFIED Camera2 enumeration and ID0 frame acquisition twice; image content and sustained capture NOT_TESTED |
@@ -17,3 +17,6 @@ DEVICE_VERIFIED means only the explicitly scoped observation or API test. NOT_TE
 | GPS | DEVICE_VERIFIED provider | DEVICE_VERIFIED provider enumeration/enabled; fix NOT_TESTED |
 | Speech recognizer | DEVICE_VERIFIED service | DEVICE_VERIFIED availability and on-device availability; transcription NOT_TESTED |
 | Gemini conflicts | NOT_TESTED | NOT_TESTED |
+
+## S4 interactive result
+See xr-s4/S4_SESSION_EVIDENCE.md. XR pose and hand joint tracking DEVICE_VERIFIED; original HUD visually BLOCKED, diagnostic scene attachment fixed in S4.1 but corrected visual result NOT_TESTED.

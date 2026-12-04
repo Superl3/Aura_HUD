@@ -1,0 +1,25 @@
+SESSION_CREATE SessionCreateSuccess
+SCENE_AVAILABLE Scene
+PASSTHROUGH_OPACITY 1.0
+GRANT android.permission.HEAD_TRACKING=true
+GRANT android.permission.HAND_TRACKING=true
+PERMISSIONS head=true hand=true
+HEAD_CONFIG SessionConfigureSuccess
+HAND_CONFIG SessionConfigureSuccess
+PANEL_CREATE OK
+PINCH right
+HUD_ENABLED mainPanel=false
+PROGRESS head=626 left=626 right=626 hud=626
+PINCH right
+PINCH right
+PINCH right
+PROGRESS head=1049 left=990 right=925 hud=1049
+PINCH right
+PINCH left
+PINCH right
+PROGRESS head=1474 left=1268 right=1140 hud=1474
+HUD_DISABLED
+PINCH right
+PINCH right
+PINCH right
+RESULT head=1900 tracked=1899 translationMaxM=0.9676805 rotationMaxDeg=102.39352 hudUpdates=1899 left=1898 leftTracked=1664 leftPinch=1 right=1898 rightTracked=1518 rightPinch=9
