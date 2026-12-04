@@ -67,8 +67,19 @@ class AndroidSpeechProvider(context: Context, private val gate: MicrophoneGate) 
                 })
                 r.startListening(intent(language))
             }
-            withTimeout(30_000) {
-                for (event in events) emit(event)
+            // Only the channel receive runs under timeout. Flow.emit must stay in the
+            // original collector context (SafeCollector rejects emit inside withTimeout).
+            val deadline = System.nanoTime() + 30_000_000_000L
+            while (true) {
+                val remainingMs = (deadline - System.nanoTime()) / 1_000_000L
+                if (remainingMs <= 0) throw AssistantException(AssistantIssue.TIMEOUT)
+                val event = withTimeoutOrNull(remainingMs) { events.receiveCatching() }
+                    ?: throw AssistantException(AssistantIssue.TIMEOUT)
+                if (event.isClosed) {
+                    event.exceptionOrNull()?.let { throw it }
+                    break
+                }
+                emit(event.getOrThrow())
             }
         } catch (e: SecurityException) {
             throw AssistantException(AssistantIssue.PERMISSION_REQUIRED)
