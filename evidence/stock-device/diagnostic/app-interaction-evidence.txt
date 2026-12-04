@@ -1,0 +1,38 @@
+Sensor register type=1 result=true
+Sensor register type=4 result=true
+Sensor register type=11 result=true
+Sensor register type=15 result=true
+INPUT_WINDOW_BEGIN 10s
+ACTIVITY resumed
+INPUT_WINDOW_END motion=0 keys=0 sensorCounts={}
+ACTIVITY resumed
+PERMISSION_RESULT android.permission.CAMERA=true
+ACTIVITY resumed
+CAMERA0 OPENED
+CAMERA0 FRAME width=320 height=240 format=35 planes=3
+CAMERA0 OPENED
+CAMERA0 FRAME width=320 height=240 format=35 planes=3
+PERMISSION_RESULT android.permission.RECORD_AUDIO=true
+ACTIVITY resumed
+MIC_TEST samples=16000 routeType=15 state=3
+SPEAKER tone started=true
+PERMISSION_RESULT android.permission.HEAD_TRACKING=true
+PERMISSION_RESULT android.permission.HAND_TRACKING=true
+ACTIVITY resumed
+Sensor register type=1 result=true
+Sensor register type=4 result=true
+Sensor register type=11 result=true
+Sensor register type=15 result=true
+INPUT_WINDOW_BEGIN 10s
+MOTION action=7 source=0x1002 pointers=1
+MOTION action=7 source=0x1002 pointers=1
+MOTION action=7 source=0x1002 pointers=1
+MOTION action=7 source=0x1002 pointers=1
+MOTION action=7 source=0x1002 pointers=1
+MOTION action=7 source=0x1002 pointers=1
+MOTION action=7 source=0x1002 pointers=1
+MOTION action=7 source=0x1002 pointers=1
+PERMISSION_RESULT android.permission.BLUETOOTH_CONNECT=true
+Bluetooth adapter=true enabled=true LE scanner=true
+ACTIVITY resumed
+INPUT_WINDOW_END motion=409 keys=0 sensorCounts={1=252, 4=251, 11=147, 15=147}

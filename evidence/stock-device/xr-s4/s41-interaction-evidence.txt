@@ -1,0 +1,24 @@
+SESSION_CREATE SessionCreateSuccess
+SCENE_AVAILABLE Scene
+PASSTHROUGH_OPACITY 1.0
+PERMISSIONS head=true hand=true
+HEAD_CONFIG SessionConfigureSuccess
+HAND_CONFIG SessionConfigureSuccess
+PANEL_CREATE OK parentAttached=true pixels=867x229 physicalSizeM=0.34x0.08980392
+PINCH right
+PINCH left
+HUD_ENABLED mainPanel=false attached=true enabled=true alpha=1.0
+PROGRESS head=620 left=560 right=550 hud=620
+PINCH right
+PINCH left
+PINCH right
+PROGRESS head=1048 left=976 right=944 hud=1048
+PINCH right
+PINCH right
+PROGRESS head=1473 left=1382 right=1368 hud=1473
+HUD_DISABLED enabled=false
+PINCH right
+PINCH right
+PINCH right
+TRACKING_RESET
+RESULT head=1896 tracked=1896 translationMaxM=1.0727812 rotationMaxDeg=47.060646 hudUpdates=1896 left=1894 leftTracked=1781 leftPinch=2 right=1894 rightTracked=1790 rightPinch=8

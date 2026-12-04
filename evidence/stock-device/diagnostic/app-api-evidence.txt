@@ -1,0 +1,44 @@
+FEATURE android.software.xr.api.spatial=true
+FEATURE android.software.xr.api.openxr=true
+FEATURE android.hardware.xr.input.hand_tracking=true
+FEATURE android.hardware.location.gps=true
+FEATURE android.hardware.bluetooth_le=true
+FEATURE android.hardware.camera=true
+PERMISSION android.permission.CAMERA=false
+PERMISSION android.permission.RECORD_AUDIO=false
+PERMISSION android.permission.HEAD_TRACKING=false
+PERMISSION android.permission.HAND_TRACKING=false
+PERMISSION android.permission.BLUETOOTH_CONNECT=false
+PERMISSION android.permission.ACCESS_FINE_LOCATION=false
+Camera2 public ids=[0, 1, 11]
+Camera2 id=0 facing=1 YUV420 sizes=5
+Camera2 id=1 facing=0 YUV420 sizes=4
+Camera2 id=11 facing=1 YUV420 sizes=0
+AudioDevice type=18 source=false sink=true
+AudioDevice type=18 source=true sink=false
+AudioDevice type=25 source=true sink=false
+AudioDevice type=16 source=true sink=false
+AudioDevice type=28 source=true sink=false
+SpeechRecognizer available=true onDevice=true
+Location provider=passive enabled=true
+Location provider=network enabled=true
+Location provider=fused enabled=true
+Location provider=gps enabled=true
+Input name=Virtual source=0x301
+Input name=gpio-keys source=0x101
+Input name=pmic_pwrkey source=0x101
+Input name=pmic_resin source=0x101
+Input name=gf-keys source=0x101
+Input name=IQS9150 source=0x10200a
+Input name=uinput_nav source=0x101
+Sensor type=1 present=true
+Sensor type=4 present=true
+Sensor type=11 present=true
+Sensor type=15 present=true
+Sensor register type=1 result=true
+Sensor register type=4 result=true
+Sensor register type=11 result=true
+Sensor register type=15 result=true
+INPUT_WINDOW_BEGIN 10s
+ACTIVITY resumed
+INPUT_WINDOW_END motion=0 keys=0 sensorCounts={}
