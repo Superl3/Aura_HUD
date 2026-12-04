@@ -37,16 +37,18 @@ jobs:
           sha256sum app/build/outputs/apk/debug/app-debug.apk phone-companion/build/outputs/apk/debug/phone-companion-debug.apk >> ci-output/build-info.txt
       - name: Record integration evidence
         run: |
+          "$ANDROID_HOME/build-tools/36.0.0/aapt2" dump xmltree --file AndroidManifest.xml app/build/outputs/apk/debug/app-debug.apk > ci-output/puck-apk-manifest.txt
           python3 tools/ci/collect_integration_evidence.py
           gradle --no-daemon :app:dependencies --configuration debugRuntimeClasspath :phone-companion:dependencies --configuration debugRuntimeClasspath > ci-output/runtime-dependencies.txt
           cat ci-output/build-info.txt
           grep -E "androidx.xr.(runtime|scenecore|arcore):|openxr_loader_for_android|kotlinx-coroutines-(core|android)|kotlin-stdlib:" ci-output/runtime-dependencies.txt || true
       - name: Upload integration evidence
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: integration-evidence-${{ github.sha }}
           path: ci-output/
-          if-no-files-found: error
+          if-no-files-found: warn
       - name: Upload Puck debug APK
         uses: actions/upload-artifact@v4
         with:

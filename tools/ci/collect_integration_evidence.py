@@ -17,10 +17,14 @@ ANDROID = "{http://schemas.android.com/apk/res/android}"
 
 def artifact(module, name):
     apk = ROOT / module / "build/outputs/apk/debug" / name
-    manifests = sorted((ROOT / module / "build/intermediates/merged_manifests").rglob("AndroidManifest.xml"))
-    if len(manifests) != 1:
-        raise RuntimeError(f"Expected one merged debug manifest for {module}: {len(manifests)}")
-    manifest = manifests[0]
+    if module == "app":
+        # Exact transformed SingleArtifact.MERGED_MANIFEST used for packaging.
+        manifest = ROOT / module / "build/outputs/aurahud/debug/AndroidManifest.xml"
+    else:
+        manifests = sorted((ROOT / module / "build/intermediates/merged_manifests").rglob("AndroidManifest.xml"))
+        if len(manifests) != 1:
+            raise RuntimeError(f"Expected one merged debug manifest for {module}: {len(manifests)}")
+        manifest = manifests[0]
     shutil.copyfile(manifest, OUT / f"{module}-merged-manifest.xml")
     xml = ET.parse(manifest).getroot()
     sdk = xml.find("uses-sdk")
@@ -30,6 +34,10 @@ def artifact(module, name):
     activities = [{"name": e.get(ANDROID + "name"), "exported": e.get(ANDROID + "exported"),
                    "properties": [{"name": p.get(ANDROID + "name"), "value": p.get(ANDROID + "value")}
                                   for p in e.findall("property")]} for e in app.findall("activity")]
+    services = [{"name": e.get(ANDROID + "name"), "exported": e.get(ANDROID + "exported"),
+                 "permission": e.get(ANDROID + "permission"),
+                 "foreground_service_type": e.get(ANDROID + "foregroundServiceType")}
+                for e in app.findall("service")]
     native_declarations = [{"name": e.get(ANDROID + "name"), "required": e.get(ANDROID + "required")}
                            for e in app.findall("uses-native-library")]
     queries = xml.find("queries")
@@ -37,6 +45,7 @@ def artifact(module, name):
     query_providers = [e.get(ANDROID + "authorities") for e in queries.findall("provider")] if queries is not None else []
     return {
         "activities": activities,
+        "services": services,
         "native_declarations": native_declarations,
         "query_actions": query_actions,
         "query_providers": query_providers,
@@ -69,6 +78,9 @@ evidence = {
     "totals": {key: sum(s[key] for s in suites) for key in ("tests", "failures", "errors", "skipped")},
     "apks": [artifact("app", "app-debug.apk"), artifact("phone-companion", "phone-companion-debug.apk")],
 }
+# Retain diagnostic evidence even if a gate fails.
+(OUT / "integration-evidence.json").write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
+print("AURAHUD_BUILD_EVIDENCE " + json.dumps(evidence, sort_keys=True))
 # Check the actual merged output, not just the source manifest.
 puck, phone = evidence["apks"]
 start_mode = "android.window.PROPERTY_XR_ACTIVITY_START_MODE"
@@ -98,5 +110,10 @@ verify(set("android.permission." + p for p in ["HEAD_TRACKING", "HAND_TRACKING",
                                              "INTERNET", "ACCESS_NETWORK_STATE"]).issubset(puck["permissions"]),
        "Missing reviewed permission declaration")
 verify(any(s["module"] == "app" and s["tests"] > 0 for s in suites), "Missing app composition tests")
-(OUT / "integration-evidence.json").write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
-print("AURAHUD_BUILD_EVIDENCE " + json.dumps(evidence, sort_keys=True))
+
+phone_services = {s["name"].rsplit(".", 1)[-1]: s for s in phone["services"]}
+verify(phone_services.get("RelayService", {}).get("foreground_service_type") == "connectedDevice" and
+       phone_services.get("RelayService", {}).get("exported") == "false", "Phone relay manifest drift")
+verify(phone_services.get("RelayListener", {}).get("permission") == "android.permission.BIND_NOTIFICATION_LISTENER_SERVICE",
+       "Phone notification listener permission drift")
+print("AURAHUD_MANIFEST_GATES PASS")

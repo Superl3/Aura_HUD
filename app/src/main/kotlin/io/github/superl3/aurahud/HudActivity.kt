@@ -294,6 +294,7 @@ abstract class HudActivity : ComponentActivity() {
     }
     override fun onPause() {
         foreground = false
+        switching = false // cancel an interrupted preflight; resume may reacquire normally
         pending = null
         composition.pause()
         clearAssistant()
