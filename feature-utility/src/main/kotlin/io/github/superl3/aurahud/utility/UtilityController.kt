@@ -13,7 +13,7 @@ import java.util.Locale
 
 /**
  * Activity-scoped, main-thread-confined state owner. M forwards normalized input and
- * renderer actions, collects state, and cancels runTicker/collectCompanion on stop.
+ * renderer actions, collects lease-tagged presentation, and cancels runTicker/observeCompanion on stop.
  * No XR session, permissions, network or physical gesture assumptions here.
  */
 class UtilityController(
@@ -21,12 +21,22 @@ class UtilityController(
     private val memoStore: MemoStore,
     locale: Locale = Locale.getDefault(),
     private val idleMillis: Long = 15_000,
-    private val autoIdleMillis: Long = 90_000
+    private val autoIdleMillis: Long = 90_000,
+    private val ownership: HudFeatureOwnership? = null
 ) {
     init { require(idleMillis > 0 && autoIdleMillis >= idleMillis) }
 
     private val mutableState = MutableStateFlow(HudState())
+    /** Standalone/bootstrap observation only. M1 must use presentation + publishCurrent. */
     val state: StateFlow<HudState> = mutableState.asStateFlow()
+    private val mutablePresentation = MutableStateFlow(UtilityPresentation(HudState(), null))
+    val presentation: StateFlow<UtilityPresentation> = mutablePresentation.asStateFlow()
+    private var lease: HudOwnerLease? = null
+    private var companion: CompanionBinding? = null
+    private var observed: AuthenticatedCompanionState? = null
+    private var snapshotKnown = false
+    private var menuFeatures = FeatureId.entries.toList()
+    private var capabilities = emptyMap<FeatureId, FeatureCapability>()
     private var locale = locale
     private var active: FeatureId? = null
     private var menuIndex = 0
@@ -59,7 +69,109 @@ class UtilityController(
 
     private fun now() = environment.elapsedMillis()
     private fun touch() { lastInput = now() }
-    private fun publish(action: HudAction) { mutableState.value = state.value.reduce(action) }
+    private fun canPresent(): Boolean = ownership == null ||
+        (lease != null && lease === ownership.currentLease && lease?.owner == HudOwner.UTILITY)
+
+    private fun resetNavigation() {
+        pauseScript()
+        active = null
+        menuIndex = 0
+        selectedNotification = null
+        notificationDetail = false
+        detailPage = 0
+        memoPage = 0
+        scriptPage = 0
+    }
+
+    /** M has already issued this lease. A fresh return never replays the old view. */
+    fun attachPresentation(newLease: HudOwnerLease, initial: HudMode = HudMode.HIDDEN): Boolean {
+        require(initial == HudMode.HIDDEN || initial == HudMode.MENU)
+        if (ownership?.currentLease !== newLease || newLease.owner != HudOwner.UTILITY) return false
+        lease = newLease
+        resetNavigation()
+        lastInput = now()
+        updatePresentation(initial)
+        return true
+    }
+
+    /** Old asynchronous cleanup cannot detach a newly attached lease. */
+    fun detachPresentation(oldLease: HudOwnerLease) {
+        if (lease !== oldLease) return
+        lease = null
+        resetNavigation()
+        commit(HudState(), null, null)
+    }
+
+    private fun commit(next: HudState, binding: CompanionBinding?, stamp: AuthenticatedCompanionState?) {
+        val sensitive = snapshotSensitive(next.mode)
+        val frame = UtilityPresentation(next, lease, if (sensitive) binding else null,
+            if (sensitive) stamp?.copy(notifications = null, dashboard = null) else null)
+        // Envelope equality includes generation/revision, even if visible text is unchanged.
+        mutableState.value = next
+        mutablePresentation.value = frame
+    }
+
+    private fun snapshotSensitive(mode: HudMode) = mode == HudMode.DASHBOARD ||
+        (mode == HudMode.ACTIVE && active == FeatureId.NOTIFICATIONS)
+
+    private fun sameEpoch(current: AuthenticatedCompanionState, previous: AuthenticatedCompanionState): Boolean =
+        if (current.generation != null) current.accepts(previous)
+        else current.connection == previous.connection && previous.generation == null && previous.revision == 0L
+
+    private fun sourceCurrent(binding: CompanionBinding?, stamp: AuthenticatedCompanionState?): Boolean {
+        if (binding !== companion) return false
+        return if (binding == null) stamp == null
+        else stamp != null && sameEpoch(binding.state.value, stamp)
+    }
+
+    /** Call at actual render/arbiter boundary, not just when a Flow value was dequeued.
+     * The M-owned lease is captured when collection starts. Never re-tag a queued frame.
+     * A rejected frame must not be rendered; refresh/re-publish the current frame or hide.
+     */
+    fun isCurrentPresentation(capturedLease: HudOwnerLease, frame: UtilityPresentation): Boolean {
+        if (!canPresent() || capturedLease !== lease || frame.lease !== capturedLease ||
+            frame !== presentation.value) return false
+        return !snapshotSensitive(frame.state.mode) || sourceCurrent(frame.binding, frame.stamp)
+    }
+
+    /** Re-read authoritative state, rebuild if needed, then publish with the original lease.
+     * M still checks again before actual renderer handoff if it queues/delays delivery.
+     */
+    fun currentForRender(capturedLease: HudOwnerLease): UtilityPresentation? {
+        if (capturedLease !== lease || !canPresent()) return null
+        refresh()
+        val frame = presentation.value
+        return frame.takeIf { isCurrentPresentation(capturedLease, it) }
+    }
+
+    fun publishCurrent(capturedLease: HudOwnerLease): Boolean {
+        val frame = currentForRender(capturedLease) ?: return false
+        return isCurrentPresentation(capturedLease, frame) && ownership?.publish(capturedLease, frame.state) == true
+    }
+
+    private fun updatePresentation(mode: HudMode) {
+        if (!canPresent()) return
+        // Bound retries; continuous cross-thread changes fail closed rather than expose stale private text.
+        repeat(2) {
+            val binding = companion
+            syncCompanion()
+            val stamp = observed
+            val next = when (mode) {
+                HudMode.HIDDEN -> HudState()
+                HudMode.DASHBOARD -> HudState(mode, HudContent.Dashboard(dashboardData()))
+                HudMode.MENU -> HudState(mode, menuContent())
+                HudMode.ACTIVE -> HudState(mode, activeContent() ?: return)
+            }
+            if (!canPresent()) return
+            if (!snapshotSensitive(mode) || sourceCurrent(binding, stamp)) {
+                commit(next, binding, stamp)
+                return
+            }
+        }
+        resetNavigation()
+        clearCompanionData()
+        commit(HudState(), null, null)
+    }
     private fun msg(ko: String, en: String) = UtilityText.localized(locale, ko, en)
     private fun mark(text: String, origin: DataOrigin) = UtilityText.markMock(text, origin)
     private fun currentMode() = state.value.mode
@@ -75,7 +187,9 @@ class UtilityController(
         refresh()
     }
 
-    fun dashboard(): DashboardData {
+    fun dashboard(): DashboardData { syncCompanion(); return dashboardData() }
+
+    private fun dashboardData(): DashboardData {
         val elapsed = now()
         if (batteryAt == null || elapsed - batteryAt!! >= 30_000L) {
             battery = environment.batteryPercent()?.takeIf { it in 0..100 }
@@ -92,63 +206,109 @@ class UtilityController(
     }
 
     /** Returns false only for actions/features M (or D) must handle. */
-    fun dispatch(action: HudAction): Boolean = when (action) {
+    fun dispatch(action: HudAction): Boolean {
+        if (!canPresent()) return false
+        return when (action) {
         HudAction.Hide -> { hide(); true }
         is HudAction.Toggle -> { if (currentMode() == HudMode.HIDDEN) showDashboard() else hide(); true }
         is HudAction.ShowDashboard -> { showDashboard(); true } // never trust the renderer's mock payload
         HudAction.OpenMenu -> { openMenu(); true }
         is HudAction.SelectFeature -> select(action.feature)
         is HudAction.ShowContent -> false // other owners' content is composed by M
+        }
     }
 
     fun showDashboard() {
+        if (!canPresent()) return
         touch()
+        enterDashboard()
+    }
+
+    private fun enterDashboard() {
         pauseScript()
         active = null
-        publish(HudAction.ShowDashboard(dashboard()))
+        updatePresentation(HudMode.DASHBOARD)
     }
 
     fun openMenu() {
+        if (!canPresent()) return
         touch()
+        enterMenu()
+    }
+
+    private fun enterMenu() {
         pauseScript()
         active = null
+        notificationDetail = false
+        detailPage = 0
         renderMenu()
     }
 
-    private fun renderMenu() {
-        val items = FeatureId.entries
-        // First item is selected; preserve circular order with no shared ABI changes.
-        val ordered = items.drop(menuIndex) + items.take(menuIndex)
-        mutableState.value = HudState(HudMode.MENU, HudContent.Menu(ordered))
+    /** M may omit unsupported features, or retain them to show capability guidance on SELECT. */
+    fun setMenuFeatures(items: List<FeatureId>) {
+        val selected = menuFeatures.getOrNull(menuIndex)
+        menuFeatures = items.distinct()
+        menuIndex = selected?.let(menuFeatures::indexOf)?.coerceAtLeast(0) ?: 0
+        if (active != null && active?.let { it !in menuFeatures } == true) {
+            pauseScript()
+            active = null
+            if (canPresent() && currentMode() == HudMode.ACTIVE) enterMenu()
+        }
+        if (currentMode() == HudMode.MENU) renderMenu()
     }
+
+    fun setFeatureCapabilities(values: Map<FeatureId, FeatureCapability>) {
+        capabilities = values.toMap()
+        if (active == FeatureId.TELEPROMPTER && blocked(active)) pauseScript()
+        refresh()
+    }
+
+    private fun blocked(feature: FeatureId?): Boolean =
+        feature?.let(capabilities::get)?.availability in setOf(Availability.UNAVAILABLE, Availability.ERROR)
+
+    private fun menuContent(): HudContent.Menu {
+        val ordered = menuFeatures.drop(menuIndex) + menuFeatures.take(menuIndex)
+        return HudContent.Menu(ordered)
+    }
+
+    private fun renderMenu() = updatePresentation(HudMode.MENU)
 
     fun hide() {
-        pauseScript()
-        active = null
-        notificationDetail = false
-        detailPage = 0
-        publish(HudAction.Hide)
+        if (!canPresent()) return
+        resetNavigation()
+        updatePresentation(HudMode.HIDDEN)
     }
 
-    /** Caller must cancel collection jobs first. No private companion data retained across stop. */
+    /** M revokes its lease first and cancels lifecycle jobs; C never releases or replaces it. */
     fun onStop() {
-        hide()
-        connectionChanged(ConnectionState.DISCONNECTED)
+        lease = null
+        resetNavigation()
+        companion = null
+        clearCompanionData()
         batteryAt = null
+        commit(HudState(), null, null)
     }
 
     fun select(feature: FeatureId): Boolean {
-        if (feature !in utilityFeatures) {
-            // Release C's view without exposing stale content while M dispatches to D.
-            hide()
+        if (!canPresent()) return false
+        touch()
+        return selectInternal(feature)
+    }
+
+    private fun selectInternal(feature: FeatureId): Boolean {
+        if (feature !in menuFeatures) return true // no delegation for a removed feature
+        if (feature !in utilityFeatures && !blocked(feature)) {
+            // The next owner is chosen only by M. Stop C immediately, including queued tick work.
+            val old = lease
+            if (old != null) detachPresentation(old) else hide()
             return false
         }
-        touch()
         pauseScript()
         active = feature
-        menuIndex = FeatureId.entries.indexOf(feature)
+        menuIndex = menuFeatures.indexOf(feature)
         notificationDetail = false
         detailPage = 0
+        syncCompanion()
         if (feature == FeatureId.NOTIFICATIONS) selectedNotification = sorted().firstOrNull()?.id
         renderActive()
         return true
@@ -162,33 +322,35 @@ class UtilityController(
     fun input(event: InputEvent): HudAction? = input(event.kind)
 
     fun input(kind: InputKind): HudAction? {
+        if (!canPresent()) return null
         if (kind == InputKind.TOGGLE) {
             if (currentMode() == HudMode.HIDDEN) showDashboard() else hide()
             return null
         }
         if (currentMode() == HudMode.HIDDEN) return null
         touch()
+        syncCompanion()
         when (currentMode()) {
             HudMode.HIDDEN -> Unit
             HudMode.DASHBOARD -> when (kind) {
-                InputKind.SELECT, InputKind.NEXT, InputKind.LONG_PRESS -> openMenu()
+                InputKind.SELECT, InputKind.NEXT, InputKind.LONG_PRESS -> enterMenu()
                 InputKind.BACK -> hide()
                 else -> Unit
             }
             HudMode.MENU -> when (kind) {
                 InputKind.NEXT, InputKind.SWIPE_DOWN -> {
-                    menuIndex = (menuIndex + 1) % FeatureId.entries.size
+                    if (menuFeatures.isNotEmpty()) menuIndex = (menuIndex + 1) % menuFeatures.size
                     renderMenu()
                 }
                 InputKind.PREVIOUS, InputKind.SWIPE_UP -> {
-                    menuIndex = Math.floorMod(menuIndex - 1, FeatureId.entries.size)
+                    if (menuFeatures.isNotEmpty()) menuIndex = Math.floorMod(menuIndex - 1, menuFeatures.size)
                     renderMenu()
                 }
                 InputKind.SELECT -> {
-                    val feature = FeatureId.entries[menuIndex]
-                    if (!select(feature)) return HudAction.SelectFeature(feature)
+                    val feature = menuFeatures.getOrNull(menuIndex) ?: return null
+                    if (!selectInternal(feature)) return HudAction.SelectFeature(feature)
                 }
-                InputKind.BACK -> showDashboard()
+                InputKind.BACK -> enterDashboard()
                 else -> Unit
             }
             HudMode.ACTIVE -> {
@@ -197,8 +359,8 @@ class UtilityController(
                         notificationDetail = false
                         detailPage = 0
                         renderActive()
-                    } else openMenu()
-                } else when (active) {
+                    } else enterMenu()
+                } else if (!blocked(active)) when (active) {
                     FeatureId.NOTIFICATIONS -> notificationInput(kind)
                     FeatureId.MEMO -> {
                         memoPage = when (kind) {
@@ -218,19 +380,22 @@ class UtilityController(
 
     /** Lifecycle-scoped ticker, no periodic work while hidden. */
     suspend fun runTicker() {
-        state.map { it.mode != HudMode.HIDDEN }.distinctUntilChanged().collectLatest { visible ->
-            if (visible) {
-                while (currentMode() != HudMode.HIDDEN) {
-                    delay(if (playing) 200L else 1_000L)
-                    tick()
+        // A single lifecycle job can survive re-entry. Capture the lease of each visible period,
+        // so a queued delay from an old period cannot tick the new view.
+        presentation.map { it.lease to (it.state.mode != HudMode.HIDDEN) }
+            .distinctUntilChanged().collectLatest { (captured, visible) ->
+                if (visible) {
+                    while (canPresent() && lease === captured && currentMode() != HudMode.HIDDEN) {
+                        delay(if (playing) 200L else 1_000L)
+                        if (lease === captured && canPresent()) tick()
+                    }
                 }
             }
-        }
     }
 
     /** Also usable by deterministic tests or M's own scheduler (do not run both). */
     fun tick() {
-        if (currentMode() == HudMode.HIDDEN) return
+        if (!canPresent() || currentMode() == HudMode.HIDDEN) return
         val elapsed = now()
         if (elapsed - lastInput >= (if (playing) autoIdleMillis else idleMillis)) {
             hide()
@@ -239,11 +404,108 @@ class UtilityController(
         if (playing && active(FeatureId.TELEPROMPTER) && elapsed >= nextAdvance) {
             // Advance at most one page per tick: no unread catch-up burst after suspension.
             moveScript(1)
+            if (!playing && elapsed - lastInput >= idleMillis) hide()
         }
-        if (currentMode() == HudMode.DASHBOARD) publish(HudAction.ShowDashboard(dashboard()))
+        if (currentMode() == HudMode.DASHBOARD || active(FeatureId.NOTIFICATIONS)) refresh()
     }
 
-    fun connectionChanged(value: ConnectionState) {
+    /** Bind synchronously before starting the collector, including replacement/forget. */
+    fun bindCompanion(transport: AuthenticatedCompanionTransport?) {
+        bindAuthenticatedState(transport?.authenticatedState)
+    }
+
+    internal fun bindAuthenticatedState(source: StateFlow<AuthenticatedCompanionState>?) {
+        companion = source?.let { CompanionBinding(it) }
+        clearCompanionData()
+        refreshCompanion()
+    }
+
+    /** A late collector reads CURRENT state, never the delivered/queued argument. */
+    fun refreshCompanion() {
+        syncCompanion()
+        refresh()
+    }
+
+    suspend fun observeCompanion() {
+        val captured = companion ?: return
+        try {
+            captured.state.collect {
+                if (companion === captured) refreshCompanion()
+            }
+        } finally {
+            // Cancelling old collection must not clear a replacement transport.
+            if (companion === captured) {
+                companion = null
+                clearCompanionData()
+                refresh()
+            }
+        }
+    }
+
+    private fun clearCompanionData() {
+        observed = null
+        connection = ConnectionState.DISCONNECTED
+        snapshotKnown = false
+        notifications.clear()
+        count = null
+        lastCountTimestamp = null
+        selectedNotification = null
+        notificationDetail = false
+        detailPage = 0
+    }
+
+    private fun syncCompanion() {
+        val binding = companion ?: return
+        val current = binding.state.value
+        if (observed?.let { sameEpoch(current, it) } == true) return
+        val previous = observed
+        if (previous?.generation !== current.generation || current.generation == null) clearCompanionData()
+        val selected = selectedNotification?.let(notifications::get)
+        observed = current.copy(notifications = null, dashboard = null)
+        connection = current.connection
+        val all = current.notifications
+        snapshotKnown = all != null
+        // Fail closed on malformed producer data; store normally enforces origin/unique IDs.
+        if (all == null || all.any { !validOrigin(it.origin) || it.id.isBlank() || it.id.length > 256 } ||
+            all.map { it.id }.distinct().size != all.size) {
+            notifications.clear()
+            count = null
+            snapshotKnown = false
+            selectedNotification = null
+            notificationDetail = false
+            detailPage = 0
+            return
+        }
+        count = all.size to if (all.any { it.origin == DataOrigin.MOCK } ||
+            current.dashboard?.origin == DataOrigin.MOCK) DataOrigin.MOCK else DataOrigin.COMPANION
+        notifications.clear()
+        all.sortedWith(compareByDescending<NotificationData> { it.postedAtEpochMillis }.thenBy { it.id })
+            .take(50).forEach { notifications[it.id] = safeNotification(it) }
+        // Removed/replaced detail is closed, not silently switched to another item's private body.
+        if (selectedNotification != null && selectedNotification?.let(notifications::get) != selected) {
+            notificationDetail = false
+            detailPage = 0
+        }
+        ensureSelection()
+    }
+
+    private fun safeNotification(item: NotificationData): NotificationData = item.copy(
+        appLabel = sanitizeNotificationText(item.appLabel, 128),
+        title = sanitizeNotificationText(item.title, 256),
+        body = item.body?.let { sanitizeNotificationText(it, 4_096) }
+    )
+
+    /** Preserve legitimate text and newlines; remove control/bidi override injection in notification data. */
+    private fun sanitizeNotificationText(text: String, limit: Int): String =
+        UtilityText.bounded(text, limit).filter { ch ->
+            (ch == '\n' || ch == '\r' || ch == '\t' || !Character.isISOControl(ch)) &&
+                ch !in '\u202A'..'\u202E' && ch !in '\u2066'..'\u2069'
+        }
+
+    // v1 fixtures kept INTERNAL to preserve historical fake regression coverage only.
+    // Live factory with M ownership cannot enter this route.
+    internal fun connectionChanged(value: ConnectionState) {
+        if (ownership != null || companion != null) return
         if (connection == value) return
         connection = value
         notifications.clear()
@@ -256,7 +518,8 @@ class UtilityController(
     }
 
     /** Explicitly bind one already-consented transport. Never connects or sends on its own. */
-    suspend fun collectCompanion(transport: CompanionTransport) {
+    internal suspend fun collectCompanion(transport: FakeCompanionTransport) {
+        if (ownership != null || companion != null) return
         try {
             coroutineScope {
                 val states = launch(start = CoroutineStart.UNDISPATCHED) {
@@ -283,7 +546,8 @@ class UtilityController(
 
     private fun validOrigin(origin: DataOrigin) = origin == DataOrigin.COMPANION || origin == DataOrigin.MOCK
 
-    fun accept(message: CompanionMessage) {
+    internal fun accept(message: CompanionMessage) {
+        if (ownership != null || companion != null) return
         if (connection != ConnectionState.CONNECTED) return
         when (message) {
             is CompanionMessage.Dashboard -> {
@@ -299,11 +563,7 @@ class UtilityController(
                 if (!validOrigin(item.origin) || item.id.isBlank() || item.id.length > 256) return
                 val previous = notifications[item.id]
                 if (previous != null && item.postedAtEpochMillis < previous.postedAtEpochMillis) return
-                val copy = item.copy(
-                    appLabel = UtilityText.bounded(item.appLabel, 128),
-                    title = UtilityText.bounded(item.title, 256),
-                    body = item.body?.let { UtilityText.bounded(it, 4_096) }
-                )
+                val copy = safeNotification(item)
                 if (previous == copy) return
                 notifications[item.id] = copy
                 if (previous == null) count = null // no snapshot/delta revision in v0.1
@@ -338,7 +598,7 @@ class UtilityController(
 
     private fun notificationInput(kind: InputKind) {
         val items = sorted()
-        if (items.isEmpty()) return
+        if (items.isEmpty()) { renderActive(); return }
         val index = items.indexOfFirst { it.id == selectedNotification }.coerceAtLeast(0)
         when (kind) {
             InputKind.SELECT -> { notificationDetail = !notificationDetail; detailPage = 0 }
@@ -361,8 +621,10 @@ class UtilityController(
         val items = sorted()
         if (connection != ConnectionState.CONNECTED)
             return HudContent.Message(msg("휴대폰 알림 연결 안 됨", "Phone alerts unavailable"), DataOrigin.DEVICE)
+        if (companion != null && !snapshotKnown)
+            return HudContent.Message(msg("알림 동기화 안 됨", "Alerts unavailable"), DataOrigin.DEVICE)
         if (items.isEmpty())
-            return HudContent.Message(msg("수신된 알림 없음", "No alerts received"), DataOrigin.DEVICE)
+            return HudContent.Message(mark(msg("수신된 알림 없음", "No alerts received"), count?.second ?: DataOrigin.DEVICE), count?.second ?: DataOrigin.DEVICE)
         val index = items.indexOfFirst { it.id == selectedNotification }.coerceAtLeast(0)
         val item = items[index]
         if (!notificationDetail) {
@@ -407,6 +669,30 @@ class UtilityController(
         }
     }
 
+    /** Explicit approval only; the captured delivery generation must still be current after the mutex wait.
+     * Once approved this is a local user-owned copy, not a live notification cache. */
+    suspend fun importMemo(delivery: CompanionDelivery<String>, approved: Boolean,
+                           origin: DataOrigin = DataOrigin.COMPANION): Boolean = memoLock.withLock {
+        if (!approved || !validOrigin(origin) || (origin == DataOrigin.MOCK && memoStore.origin != DataOrigin.MOCK) ||
+            delivery.value.length > UtilityText.MAX_TEXT_LENGTH ||
+            companion?.state?.value?.accepts(delivery) != true) return@withLock false
+        try {
+            memoStore.save(delivery.value)
+            installMemo(delivery.value)
+            true
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun importTeleprompter(delivery: CompanionDelivery<String>, approved: Boolean,
+                           origin: DataOrigin = DataOrigin.COMPANION): Boolean {
+        if (!approved || !validOrigin(origin) || companion?.state?.value?.accepts(delivery) != true) return false
+        return setTeleprompter(delivery.value, origin)
+    }
+
     /** Full untruncated memo for explicit user editing. Null until a successful load/save. */
     fun memoForEdit(): String? = memo
 
@@ -430,8 +716,12 @@ class UtilityController(
     }
 
     fun setTeleprompterIntervalMillis(value: Long) {
+        if (canPresent() && active(FeatureId.TELEPROMPTER)) touch()
+        updateInterval(value)
+    }
+
+    private fun updateInterval(value: Long) {
         interval = value.coerceIn(750L, 6_000L)
-        if (active(FeatureId.TELEPROMPTER)) touch()
         if (playing) nextAdvance = now() + interval
         if (active(FeatureId.TELEPROMPTER)) renderActive()
     }
@@ -441,6 +731,7 @@ class UtilityController(
     private fun moveScript(delta: Int) {
         scriptPage = (scriptPage + delta).coerceIn(scriptPages.indices)
         if (scriptPage == scriptPages.lastIndex) pauseScript()
+        if (!playing && now() - lastInput >= idleMillis) { hide(); return }
         if (playing) nextAdvance = now() + interval
         renderActive()
     }
@@ -458,14 +749,21 @@ class UtilityController(
             }
             InputKind.NEXT -> moveScript(1)
             InputKind.PREVIOUS -> moveScript(-1)
-            InputKind.SWIPE_UP -> setTeleprompterIntervalMillis(interval - 500L)
-            InputKind.SWIPE_DOWN -> setTeleprompterIntervalMillis(interval + 500L)
+            InputKind.SWIPE_UP -> updateInterval(interval - 500L)
+            InputKind.SWIPE_DOWN -> updateInterval(interval + 500L)
             else -> Unit
         }
     }
 
-    private fun renderActive() {
-        val content = when (active) {
+    private fun renderActive() = updatePresentation(HudMode.ACTIVE)
+
+    private fun activeContent(): HudContent.Active? {
+        val feature = active ?: return null
+        if (blocked(feature)) {
+            val capability = capabilities.getValue(feature)
+            return HudContent.Message(mark(msg("기능 사용 불가", "Feature unavailable"), capability.origin), capability.origin)
+        }
+        return when (feature) {
             FeatureId.NOTIFICATIONS -> notificationContent()
             FeatureId.MEMO -> {
                 val text = when {
@@ -482,18 +780,14 @@ class UtilityController(
                 val footer = "${scriptPage + 1}/${scriptPages.size} · $status · ${speed}s"
                 HudContent.Teleprompter(mark(text, scriptOrigin) + "\n" + footer, scriptPage, scriptOrigin)
             }
-            else -> return
+            else -> null
         }
-        publish(HudAction.ShowContent(content))
     }
 
     private fun refresh() {
-        when (currentMode()) {
-            HudMode.DASHBOARD -> publish(HudAction.ShowDashboard(dashboard()))
-            HudMode.MENU -> renderMenu()
-            HudMode.ACTIVE -> renderActive()
-            HudMode.HIDDEN -> Unit
-        }
+        if (!canPresent() || currentMode() == HudMode.HIDDEN) return
+        if (now() - lastInput >= (if (playing) autoIdleMillis else idleMillis)) hide()
+        else updatePresentation(currentMode())
     }
 
     companion object {
