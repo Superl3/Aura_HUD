@@ -25,7 +25,10 @@ internal object HudRaster {
             textSize = 67f
         }
         fun block(text: String, y: Int, maxLines: Int, selected: Boolean = false): Int {
-            val display = if (selected) "›  $text" else text
+            // Preserve ordinary page/footer; guard pathological external payloads.
+            val limited=if (text.length<=4096) text else
+                text.substring(0,if (Character.isHighSurrogate(text[4094])) 4094 else 4095)+"…"
+            val display = if (selected) "›  $limited" else limited
             val layout = StaticLayout.Builder.obtain(display, 0, display.length, paint, WIDTH - 2*MARGIN)
                 .setAlignment(Layout.Alignment.ALIGN_CENTER)
                 .setIncludePad(false)
