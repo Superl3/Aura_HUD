@@ -20,3 +20,6 @@ DEVICE_VERIFIED means only the explicitly scoped observation or API test. NOT_TE
 
 ## S4 interactive result
 See xr-s4/S4_SESSION_EVIDENCE.md. XR pose and hand joint tracking DEVICE_VERIFIED; original HUD visually BLOCKED, diagnostic scene attachment fixed in S4.1 but corrected visual result NOT_TESTED.
+
+## S4.1 visual retest / VIEW probe
+Supersedes S4.1 pending visual follow status: DEVICE_VERIFIED HUD visible and head-following per user; visible shaking/non-smoothness in dark environment remains BLOCKED for smoothness requirement, cause not isolated. Visual hide and optical transparency not explicitly confirmed. Separate native OpenXR VIEW-space probe compiled and installed; instance/session/VIEW space/additive blend/swapchain creation succeeded, but no frame submission while device was asleep. See xr-view/VIEW_EVIDENCE.md. No production architecture change.

@@ -9,3 +9,6 @@
 
 ## S4 interactive result
 Supersedes earlier NOT_TESTED statements for Jetpack XR session, ArDevice SPATIAL tracking and hand joint tracking. SessionCreateSuccess, 1899 tracked head states, both hands tracked, pinch distance heuristic. Original panel invisible per user; omitted parent in 1.0.0 PanelEntity factory. S4.1 compiled, installed and launched with explicit ActivitySpace parent. Visual HUD, head-lock and optical transparency still require retest. See xr-s4/S4_SESSION_EVIDENCE.md.
+
+## S4.1 visual retest / VIEW probe
+Supersedes S4.1 pending visual follow status: DEVICE_VERIFIED HUD visible and head-following per user; visible shaking/non-smoothness in dark environment remains BLOCKED for smoothness requirement, cause not isolated. Visual hide and optical transparency not explicitly confirmed. Separate native OpenXR VIEW-space probe compiled and installed; instance/session/VIEW space/additive blend/swapchain creation succeeded, but no frame submission while device was asleep. See xr-view/VIEW_EVIDENCE.md. No production architecture change.
