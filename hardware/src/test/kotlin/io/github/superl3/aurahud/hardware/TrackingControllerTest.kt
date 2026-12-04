@@ -20,15 +20,17 @@ class TrackingControllerTest {
             positionValid=true,orientationValid=false,positionTracked=tracked,orientationTracked=false)
         return NativeHandSample(active,tip(0f),tip(distance))
     }
-    private inner class Rig {
+    private inner class Rig(
+        gestures: GestureConfig = GestureConfig(lookUp=true,nod=true,dwellMs=100),
+        pinch: PinchConfig = PinchConfig(enabled=true)
+    ) {
         var now = 0L
         var hp = true
         var hand = true
         val events = mutableListOf<InputKind>()
         val poses = mutableListOf<HeadPose>()
         val states = mutableListOf<TrackingSnapshot>()
-        val tracker = TrackingController(GestureConfig(lookUp=true,nod=true,dwellMs=100),
-            PinchConfig(enabled=true), { now }, { hp to hand }, { states.add(it) },
+        val tracker = TrackingController(gestures, pinch, { now }, { hp to hand }, { states.add(it) },
             { poses.add(it) }, { _,k,_ -> events.add(k) })
         val snapshot get() = tracker.snapshot
         fun start(headSupported: Boolean = true, handSupported: Boolean = true): TrackingGeneration {
@@ -205,4 +207,44 @@ class TrackingControllerTest {
         sink.onTrackingEnded(c); sink.onTrackingFrame(frame(c,6))
         assertSame(c,mailbox.drain().session!!.generation)
     }
+    @Test fun trialRequiresCalibrationAndNodBackAndReferenceReset() {
+        val r=Rig(GestureConfig(lookUp=true,nod=true,dwellMs=100,
+            requireCalibration=true,nodAction=InputKind.BACK))
+        r.tracker.start(); val g=r.start()
+        r.send(g,1); r.send(g,101)
+        r.send(g,110,head(35f)); r.send(g,210,head(35f))
+        assertTrue(r.events.isEmpty())
+        r.send(g,220,head()); assertFalse(r.tracker.calibrateNeutral(TrackingGeneration()))
+        assertTrue(r.tracker.calibrateNeutral(g))
+        assertTrue(r.snapshot.headCalibrated)
+        r.send(g,230); r.send(g,330)
+        r.send(g,340,head(32f)); r.send(g,440,head(32f))
+        assertEquals(listOf(InputKind.TOGGLE),r.events)
+        r.send(g,450); r.send(g,550)
+        r.send(g,560,head(-30f)); r.send(g,660,head(-30f)); r.send(g,670)
+        assertEquals(listOf(InputKind.TOGGLE,InputKind.BACK),r.events)
+        val new=r.start()
+        assertFalse(r.snapshot.headCalibrated)
+        r.send(new,680); r.send(new,780)
+        r.send(new,790,head(35f)); r.send(new,890,head(35f))
+        assertEquals(2,r.events.size)
+    }
+
+    @Test fun trialHandActionsStayDistinctAndCalibrationResetsOpenDwell() {
+        val r=Rig(pinch=PinchConfig(enabled=true,leftAction=InputKind.NEXT,rightAction=InputKind.SELECT))
+        r.tracker.start(); val g=r.start()
+        r.send(g,1,left=hand(.06f),right=hand(.06f))
+        r.send(g,81,left=hand(.06f),right=hand(.06f))
+        assertTrue(r.tracker.calibrateNeutral(g))
+        r.send(g,90,left=hand(.01f),right=hand(.01f))
+        r.send(g,170,left=hand(.01f),right=hand(.01f))
+        assertTrue(r.events.isEmpty())
+        r.send(g,180,left=hand(.06f),right=hand(.06f))
+        r.send(g,260,left=hand(.06f),right=hand(.06f))
+        r.send(g,270,left=hand(.01f),right=hand(.06f))
+        r.send(g,350,left=hand(.01f),right=hand(.06f))
+        r.send(g,360,right=hand(.01f)); r.send(g,440,right=hand(.01f))
+        assertEquals(listOf(InputKind.NEXT,InputKind.SELECT),r.events)
+    }
+
 }

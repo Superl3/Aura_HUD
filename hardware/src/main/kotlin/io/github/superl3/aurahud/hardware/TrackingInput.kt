@@ -12,7 +12,9 @@ data class GestureConfig(
     val lookUp: Boolean = false, val nod: Boolean = false,
     val neutralDegrees: Float = 10f, val lookUpDegrees: Float = 25f,
     val nodDownDegrees: Float = 22f, val dwellMs: Long = 250,
-    val nodWindowMs: Long = 1000
+    val nodWindowMs: Long = 1000,
+    val requireCalibration: Boolean = false,
+    val nodAction: InputKind = InputKind.SELECT
 ) {
     init {
         require(neutralDegrees in 1f..20f && lookUpDegrees > neutralDegrees && lookUpDegrees < 85f)
@@ -21,7 +23,8 @@ data class GestureConfig(
     }
 }
 data class PinchConfig(val closeMeters: Float = 0.025f, val openMeters: Float = 0.045f,
-    val dwellMs: Long = 80, val enabled: Boolean = false) {
+    val dwellMs: Long = 80, val enabled: Boolean = false,
+    val leftAction: InputKind = InputKind.SELECT, val rightAction: InputKind = InputKind.SELECT) {
     init { require(closeMeters > 0f && openMeters > closeMeters && openMeters <= 0.15f && dwellMs in 20..500) }
 }
 
@@ -65,15 +68,18 @@ internal class HeadGestureDetector(private val config: GestureConfig) {
     private var downSince: Long? = null
     private var nodStart: Long? = null
     private var neutralOffset = 0f
+    var calibrated = false
+        private set
     fun reset() { last = null; neutralSince = null; armed = false; upSince = null; downSince = null; nodStart = null }
-    fun clearCalibration() { neutralOffset = 0f; reset() }
-    fun calibrate(pitch: Float) { require(pitch.isFinite()); neutralOffset = pitch; reset() }
+    fun clearCalibration() { calibrated = false; neutralOffset = 0f; reset() }
+    fun calibrate(pitch: Float) { require(pitch.isFinite()); neutralOffset = pitch; calibrated = true; reset() }
     fun sample(rawPitch: Float?, time: Long): InputKind? {
         val prev = last
         if (time < 0 || prev?.let { time <= it } == true) return null
         if (rawPitch == null || !rawPitch.isFinite()) { reset(); last = time; return null }
         if (prev?.let { time - it > MAX_SAMPLE_GAP } == true) reset()
         last = time
+        if (config.requireCalibration && !calibrated) return null
         val pitch = rawPitch - neutralOffset
         val dwell = config.dwellMs * 1_000_000
         val neutral = abs(pitch) <= config.neutralDegrees
@@ -88,7 +94,7 @@ internal class HeadGestureDetector(private val config: GestureConfig) {
             if (time - start > config.nodWindowMs * 1_000_000 || pitch >= config.lookUpDegrees) {
                 reset(); return null
             }
-            if (neutral) { reset(); last=time; return if (config.nod) InputKind.SELECT else null }
+            if (neutral) { reset(); last=time; return if (config.nod) config.nodAction else null }
             return null
         }
         if (config.lookUp && pitch >= config.lookUpDegrees) {

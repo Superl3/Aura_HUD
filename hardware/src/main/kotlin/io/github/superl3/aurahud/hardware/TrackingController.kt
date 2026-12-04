@@ -13,12 +13,13 @@ data class TrackingSnapshot(
     val pinchHands: Set<HandSide> = emptySet(),
     val headAvailability: Availability = Availability.UNKNOWN,
     val handAvailability: Availability = Availability.UNKNOWN,
-    val handSamples: Map<HandSide, HandSample> = emptyMap()
+    val handSamples: Map<HandSide, HandSample> = emptyMap(),
+    val headCalibrated: Boolean = false
 )
 
 /** Serialized by LiveHardware; synthetic JVM tests exercise the exact same sink. */
 internal class TrackingController(
-    gestures: GestureConfig, pinch: PinchConfig,
+    gestures: GestureConfig, private val pinch: PinchConfig,
     private val clock: () -> Long,
     private val permissions: () -> Pair<Boolean, Boolean>,
     private val publish: (TrackingSnapshot) -> Unit,
@@ -139,7 +140,7 @@ internal class TrackingController(
             handAt.keys.toSet(),
             availability(headSupported, headGranted, headSeen, headPose != null, headError),
             availability(handSupported, handGranted, handSeen, handAt.isNotEmpty(),
-                handAt.isEmpty() && handErrors.isNotEmpty()), handSamples.toMap())
+                handAt.isEmpty() && handErrors.isNotEmpty()), handSamples.toMap(), headDetector.calibrated)
         publish(snapshot)
     }
 
@@ -151,10 +152,14 @@ internal class TrackingController(
     }
 
     /** Explicit neutral calibration, never silently calibrate on an elevated head after loss. */
-    fun calibrateNeutral(): Boolean {
+    fun calibrateNeutral(expected: TrackingGeneration? = null): Boolean {
         refresh()
+        if (!active || (expected != null && session?.generation !== expected)) return false
         val value = currentPitch ?: return false
         headDetector.calibrate(value)
+        // Do not inherit a pinch that started before this calibration.
+        pinchDetectors.values.forEach(PinchDetector::reset)
+        emit()
         return true
     }
 
@@ -178,6 +183,7 @@ internal class TrackingController(
         if (session?.generation !== generation) return
         session = null
         clearHead()
+        headDetector.clearCalibration()
         clearHands()
         headSeen = true
         handSeen = true
@@ -292,7 +298,7 @@ internal class TrackingController(
         if (complete.isEmpty()) handSamples.remove(side)
         else handSamples[side] = HandSample(complete,t)
         if (pinchDetectors.getValue(side).sample(distance,t))
-            input(InputSource.HAND_TRACKING, InputKind.SELECT, t)
+            input(InputSource.HAND_TRACKING, if (side == HandSide.LEFT) pinch.leftAction else pinch.rightAction, t)
     }
 }
 

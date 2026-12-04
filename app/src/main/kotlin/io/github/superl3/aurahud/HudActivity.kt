@@ -23,6 +23,8 @@ import io.github.superl3.aurahud.contract.*
 import io.github.superl3.aurahud.renderer.HudPlacement
 import io.github.superl3.aurahud.hardware.HardwareModule
 import io.github.superl3.aurahud.hardware.LiveHardware
+import io.github.superl3.aurahud.hardware.GestureConfig
+import io.github.superl3.aurahud.hardware.PinchConfig
 import io.github.superl3.aurahud.transport.PuckCompanionTransport
 import io.github.superl3.aurahud.utility.UtilityController
 import io.github.superl3.aurahud.utility.UtilityFeature
@@ -52,6 +54,8 @@ abstract class HudActivity : ComponentActivity() {
         private set
     private var hardwareInput: Job? = null
     private var s6ProbeJob: Job? = null
+    private var s6CalibrationJob: Job? = null
+    private val gestureTrial get() = BuildConfig.DEBUG && BuildConfig.S6_GESTURES && !managed
     private var phone: PuckCompanionTransport? = null
     private val phoneOwner = Any()
     private var speechConsent: HudOwnerLease? = null
@@ -83,7 +87,12 @@ abstract class HudActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // No automatic capture, download, connection or external request on creation.
         settings = AppSettings(this)
-        hardware = HardwareModule.create(this, ProcessResources.microphone)
+        // Only the explicitly requested S6 debug profile activates these mappings.
+        hardware = HardwareModule.create(this, ProcessResources.microphone,
+            if (gestureTrial) GestureConfig(lookUp=true, nod=true, requireCalibration=true,
+                nodAction=InputKind.BACK, dwellMs=350) else GestureConfig(),
+            if (gestureTrial) PinchConfig(enabled=true, dwellMs=120,
+                leftAction=InputKind.NEXT, rightAction=InputKind.SELECT) else PinchConfig())
         phone = ProcessPhone.acquire(this, phoneOwner)
         bindings = ProductionBindings(hardware = hardware, companion = phone)
         utility = UtilityFeature.create(this, ownership)
@@ -169,7 +178,7 @@ abstract class HudActivity : ComponentActivity() {
             uiScope.launch { transport.authenticatedState.collect { composition.companionChanged() } }
         }
         s6ProbeJob?.cancel()
-        if (BuildConfig.S6_PROBE) s6ProbeJob = hardware?.let { hw ->
+        if (BuildConfig.DEBUG && BuildConfig.S6_PROBE) s6ProbeJob = hardware?.let { hw ->
             uiScope.launch {
                 val probe = S6InputProbe()
                 while (foreground && ready && !switching) {
@@ -178,11 +187,45 @@ abstract class HudActivity : ComponentActivity() {
                 }
             }
         }
+        s6CalibrationJob?.cancel()
+        if (gestureTrial) s6CalibrationJob = hardware?.let { hw ->
+            uiScope.launch {
+                val neutral = S6NeutralWindow()
+                var waiting = false
+                while (foreground && ready && !switching) {
+                    val s = hw.tracking.value
+                    if (s.headCalibrated && s.generation != null) {
+                        neutral.reset()
+                        waiting = false
+                        delay(500)
+                        continue
+                    }
+                    if (!waiting) { Log.i("AuraHudS6", "CALIBRATION_WAIT upright-still"); waiting = true }
+                    val g = s.generation
+                    if (neutral.sample(g, s.headPose, SystemClock.elapsedRealtimeNanos()) &&
+                        g != null && hw.calibrateNeutral(g)) {
+                        Log.i("AuraHudS6", "CALIBRATION_ARMED")
+                    }
+                    delay(125)
+                }
+            }
+        }
         hardwareInput?.cancel()
         hardwareInput = hardware?.let { hw ->
             uiScope.launch {
                 hw.input.events().collect { event ->
-                    if (foreground && ready && !switching) composition.input(event)
+                    if (!foreground || !ready || switching) return@collect
+                    val gesture = event.source == InputSource.HEAD_GESTURE || event.source == InputSource.HAND_TRACKING
+                    if (gesture && (!gestureTrial || !hw.tracking.value.headCalibrated ||
+                            hw.tracking.value.generation == null)) return@collect
+                    // Unvalidated gestures must never start/restart microphone or external AI work.
+                    if (gesture && composition.lease.owner == HudOwner.ASSISTANT &&
+                        event.kind != InputKind.BACK && event.kind != InputKind.TOGGLE) return@collect
+                    val before = composition.state.mode
+                    composition.input(event)
+                    if (BuildConfig.DEBUG && BuildConfig.S6_PROBE)
+                        Log.i("AuraHudS6", "INPUT source=" + event.source.name + " kind=" + event.kind.name +
+                            " before=" + before.name + " after=" + composition.state.mode.name)
                 }
             }
         }
@@ -198,6 +241,7 @@ abstract class HudActivity : ComponentActivity() {
             errorCode = code
             failed = true
             ready = false
+            s6CalibrationJob?.cancel(); s6CalibrationJob = null
             s6ProbeJob?.cancel(); s6ProbeJob = null
             hardwareInput?.cancel(); hardwareInput = null
             hardware?.stop()
@@ -244,6 +288,7 @@ abstract class HudActivity : ComponentActivity() {
     }
     // Deliberate Android keyboard/DPAD fallback only. Never infer Aura touchpad or pinch mappings.
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (BuildConfig.DEBUG && BuildConfig.S6_PROBE && foreground && ready) S6InputProbe.navigationKey(event)
         if (event.keyCode == KeyEvent.KEYCODE_MENU || event.keyCode == KeyEvent.KEYCODE_F1) {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) openControls()
             return true
@@ -425,6 +470,7 @@ abstract class HudActivity : ComponentActivity() {
         companionJob?.cancel(); companionJob = null
         utilityPresentationJob?.cancel(); utilityPresentationJob = null
         ticker?.cancel(); ticker = null
+        s6CalibrationJob?.cancel(); s6CalibrationJob = null
         s6ProbeJob?.cancel(); s6ProbeJob = null
         hardwareInput?.cancel(); hardwareInput = null
         hardware?.stop()
