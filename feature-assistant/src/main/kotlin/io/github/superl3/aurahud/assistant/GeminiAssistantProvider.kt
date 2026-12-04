@@ -39,7 +39,7 @@ internal fun interface GeminiTransport {
         languageTag: String): ProviderResult<AssistantResponse>
 }
 
-/** The controller is the per-request text consent boundary; no automatic requests. */
+/** Direct common-contract calls fail closed. Each send requires separate text approval. */
 class GeminiAssistantProvider internal constructor(
     private val settings: SessionGeminiSettings,
     private val networkAvailable: () -> Boolean,
@@ -48,7 +48,12 @@ class GeminiAssistantProvider internal constructor(
     constructor(settings: SessionGeminiSettings, networkAvailable: () -> Boolean) :
         this(settings, networkAvailable, GeminiHttpTransport())
 
-    override suspend fun respond(prompt: String, languageTag: String): ProviderResult<AssistantResponse> {
+    override suspend fun respond(prompt: String, languageTag: String): ProviderResult<AssistantResponse> =
+        ProviderResult.Unavailable(AssistantIssue.CLOUD_CONSENT_REQUIRED.name)
+
+    suspend fun respondApproved(prompt: String, languageTag: String, userApproved: Boolean):
+        ProviderResult<AssistantResponse> {
+        if (!userApproved) return ProviderResult.Unavailable(AssistantIssue.CLOUD_CONSENT_REQUIRED.name)
         if (prompt.isBlank() || prompt.length > 6000)
             return ProviderResult.Unavailable(AssistantIssue.EMPTY_INPUT.name)
         val language = speechLanguage(languageTag)

@@ -52,6 +52,7 @@ private fun AssistantIssue.label(ko: Boolean): String = when (this) {
     AssistantIssue.AUDIO_ERROR -> if (ko) "마이크 오류" else "Microphone error"
     AssistantIssue.NETWORK_UNAVAILABLE -> if (ko) "인터넷 연결 없음" else "No internet connection"
     AssistantIssue.TIMEOUT -> if (ko) "시간 초과" else "Timed out"
+    AssistantIssue.TRANSLATION_NOT_APPROVED -> if (ko) "이 기기의 번역 제공자 미승인" else "Translation provider not approved"
     AssistantIssue.SOURCE_LANGUAGE_REQUIRED -> if (ko) "원본 언어 선택 필요" else "Select source language"
     AssistantIssue.API_KEY_REQUIRED -> if (ko) "API 키 설정 필요" else "API key required"
     AssistantIssue.SERVICE_NOT_CONFIGURED -> if (ko) "AI 서비스 미설정" else "AI service not configured"
@@ -222,7 +223,10 @@ class AssistantController(
         mutable.value = mutable.value.copy(phase = AssistantPhase.REQUESTING, issue = null, answer = null)
         operation = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                val result = withTimeoutOrNull(30_000) { assistant.respond(prompt, language) }
+                val result = withTimeoutOrNull(30_000) {
+                    if (assistant is GeminiAssistantProvider) assistant.respondApproved(prompt, language, approved)
+                    else assistant.respond(prompt, language)
+                }
                     ?: ProviderResult.Unavailable(AssistantIssue.TIMEOUT.name)
                 currentCoroutineContext().ensureActive()
                 if (generation != token) return@launch

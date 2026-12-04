@@ -16,10 +16,12 @@ class GeminiProviderTest {
             ProviderResult.Failure("SERVICE_ERROR")
         }
         val provider = GeminiAssistantProvider(settings, { false }, transport)
-        assertEquals(ProviderResult.Unavailable("API_KEY_REQUIRED"), provider.respond("test", "en"))
+        assertEquals(ProviderResult.Unavailable("CLOUD_CONSENT_REQUIRED"), provider.respond("test", "en"))
+        assertEquals(ProviderResult.Unavailable("CLOUD_CONSENT_REQUIRED"), provider.respondApproved("test", "en", false))
+        assertEquals(ProviderResult.Unavailable("API_KEY_REQUIRED"), provider.respondApproved("test", "en", true))
         assertFalse(settings.configure("test-model", "synthetic-test-only", false))
         assertTrue(settings.configure("test-model", "synthetic-test-only", true))
-        assertEquals(ProviderResult.Unavailable("NETWORK_UNAVAILABLE"), provider.respond("test", "en"))
+        assertEquals(ProviderResult.Unavailable("NETWORK_UNAVAILABLE"), provider.respondApproved("test", "en", true))
         settings.clear()
         assertFalse(settings.isConfigured())
         assertEquals(0, calls)
@@ -32,7 +34,7 @@ class GeminiProviderTest {
         val provider = GeminiAssistantProvider(settings, { true }, GeminiTransport { _, _, _ ->
             try { awaitCancellation() } finally { released = true }
         })
-        val job = launch { provider.respond("test", "en") }
+        val job = launch { provider.respondApproved("test", "en", true) }
         runCurrent()
         job.cancelAndJoin()
         assertTrue(released)

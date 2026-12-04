@@ -18,8 +18,15 @@ S4 and S5.2 evidence; S5.2 native VIEW rendering remains A/M responsibility.
   pipe is attempted. RecognizerOwnedAudio is an explicit marker, not a fake PCM source.
 - triggerModelDownload with ModelDownloadListener (API 34) is explicit opt-in.
   Scheduled/download failure is not ready. Recognition may still report model unavailable.
-- ML Kit translate 17.0.3, ko/en, local models. English built in; Korean pack is
-  downloaded only via explicit prepareKoreanModel(true) (Wi-Fi required).
+- ML Kit translate 17.0.3, ko/en, local models **optional source only**.
+  Google's device restrictions list phones/tablets/laptops/desktops, not XR Puck.
+  Default APK excludes the entire ML Kit dependency and returns TRANSLATION_NOT_APPROVED;
+  no SDK initialization or model download. Enable -PauraMlKitTranslationApproved=true
+  only after M establishes device eligibility or obtains Google's written permission.
+  The approved build requires Google translation attribution and ML Kit metrics
+  disclosure; input/output text stays on-device but SDK sends utilization metrics.
+  A non-ML-Kit offline translation backend remains a future integration option.
+  English built in; Korean pack is downloaded only via explicit prepareKoreanModel(true) (Wi-Fi required).
   Model download is network-dependent, may continue in SDK after cancellation;
   translation itself does not send conversation text to remote service.
 - Gemini generateContent REST v1beta, fixed HTTPS endpoint, x-goog-api-key header,
@@ -32,6 +39,8 @@ Official references:
 - https://developer.android.com/reference/android/speech/RecognizerIntent#EXTRA_AUDIO_SOURCE
 - https://developer.android.com/reference/android/speech/ModelDownloadListener
 - https://developers.google.com/ml-kit/language/translation/android
+- https://developers.google.com/ml-kit/language/translation/translation-terms
+- https://developers.google.com/ml-kit/terms
 - https://ai.google.dev/api/generate-content
 - https://ai.google.dev/gemini-api/docs/api-key
 
@@ -39,8 +48,10 @@ Official references:
 
 Shared app Manifest: RECORD_AUDIO (runtime), INTERNET, ACCESS_NETWORK_STATE and
 queries/intent/action android.speech.RecognitionService for service visibility.
-Review merged ML Kit manifest contributions, transitive dependencies and pin
-translate 17.0.3 in shared version catalog; no shared files changed by D.
+Default CI intentionally has no ML Kit dependency. M must confirm device eligibility,
+Google attribution and metrics disclosure before enabling optional source set;
+then review manifest/transitive dependencies and move pin to shared catalog.
+No shared files changed by D.
 App must provide explicit start/stop, source/target language, model preparation,
 masked in-memory model/key entry, per-request text preview/approval, typed fallback.
 Use one app-wide MicrophoneGate and wrap B AudioSource with gate.guard exactly once;
@@ -66,8 +77,8 @@ No capture after timeout or service error; explicit restart. No automatic online
 ML Kit Task cancellation prevents publication, not necessarily native computation or
 model download. HTTPS cancellation can be bounded by transport timeouts; a sent request
 cannot be recalled. No guaranteed zeroization of service buffers. No third-party data
-sent without UI approval. Integration must enforce consent boundary, including direct
-provider calls.
+sent without UI approval. Gemini direct common-contract respond() fails closed; only respondApproved() can
+send after independent per-request approval. M must supply actual preview/approval UI.
 
 Device gate: exact integrated APK SHA; ko/en partial and final quality, airplane mode
 with installed/missing speech/translation packs, model preparation, microphone denial

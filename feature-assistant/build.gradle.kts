@@ -1,5 +1,14 @@
 plugins { alias(libs.plugins.android.library) }
+// Default Puck builds exclude ML Kit code and dependencies. Enable only after
+// M confirms device eligibility or obtains Google's written permission.
+val mlKitApproved = providers.gradleProperty("auraMlKitTranslationApproved").orNull == "true"
 android {
+    sourceSets.named("main") {
+        kotlin.directories += if (mlKitApproved) "src/mlkitApproved/kotlin" else "src/mlkitDisabled/kotlin"
+    }
+    if (!mlKitApproved) sourceSets.named("test") {
+        kotlin.directories += "src/mlkitDisabledTest/kotlin"
+    }
     namespace = "io.github.superl3.aurahud.assistant"
     compileSdk = libs.versions.compileSdk.get().toInt()
     compileOptions {
@@ -12,7 +21,7 @@ dependencies {
     implementation(project(":core-contract"))
     implementation(libs.coroutines.android)
     // Module-local pin pending M's version-catalog review.
-    implementation("com.google.mlkit:translate:17.0.3")
+    if (mlKitApproved) implementation("com.google.mlkit:translate:17.0.3")
     testImplementation(libs.junit)
     testImplementation(libs.coroutines.test)
 }
