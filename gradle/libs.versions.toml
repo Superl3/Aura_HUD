@@ -1,7 +1,7 @@
 [versions]
 agp = "9.5.0"
 # AGP 9.5 supplies built-in Kotlin 2.2.10.
-compileSdk = "37"
+compileSdk = "36"
 targetSdk = "36"
 puckMinSdk = "34"
 phoneMinSdk = "28"

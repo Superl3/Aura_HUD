@@ -14,7 +14,7 @@ Independent, normally hidden HUD for XREAL Aura + Compute Puck. Managed Android 
 
 ## Build
 
-JDK 17, Gradle 9.6.0, Android SDK platform 37, build-tools 36.0.0. Use the pinned Gradle installation (the wrapper is not included yet). AGP 9.5.0 provides built-in Kotlin.
+JDK 17, Gradle 9.6.0, Android SDK platform 36, build-tools 36.0.0. Use the pinned Gradle installation (the wrapper is not included yet). AGP 9.5.0 provides built-in Kotlin.
 
 ```sh
 gradle --no-daemon testDebugUnitTest :app:assembleDebug :phone-companion:assembleDebug

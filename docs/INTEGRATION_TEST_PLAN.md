@@ -1,6 +1,6 @@
 # Integration test plan
 
-CI: JDK 17, Gradle 9.6.0, Android SDK 37, run testDebugUnitTest and both assembleDebug. Verify all reports, exact head SHA, merged manifest, no dangerous permission added without review, and artifacts with hashes. Current tests cover hidden reducer, invalid state, fake sensor/service origin and transport disconnect. No instrumented/device test performed at bootstrap.
+CI: JDK 17, Gradle 9.6.0, Android SDK 36, run testDebugUnitTest and both assembleDebug. Verify all reports, exact head SHA, merged manifest, no dangerous permission added without review, and artifacts with hashes. Current tests cover hidden reducer, invalid state, fake sensor/service origin and transport disconnect. No instrumented/device test performed at bootstrap.
 
 Device gate (Aura + Compute Puck; record firmware/OS/build SHA; sanitize logs):
 1. Install exact Puck debug APK; launch; verify actual managed Full Space and real optical view. Hidden content must be absent, no opaque panel or system overlay. Explicit reveal/hide, focus/lifecycle/back/relaunch, app exits normally.
