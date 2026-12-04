@@ -116,6 +116,8 @@ The default translation source returns TRANSLATION_NOT_APPROVED. ML Kit code and
 
 ## Executed verification and scope
 
+Initial combined push CI [47398124733](https://github.com/Superl3/Aura_HUD/actions/runs/47398124733) stopped before tests because Maven Central returned HTTP 429 for the pinned OpenXR loader POM. This is an observed dependency-download failure, not a compiler/test result; versions were not changed to bypass it. Use the later exact-head run for build acceptance.
+
 | Check | Result and scope |
 |---|---|
 | Git ancestry/owned roots/local merges | PASS, all exact heads above |

@@ -26,7 +26,7 @@ The bootstrap table above records the original unverified production status. S's
 | Native VIEW quad | S5.2: visible, user reported satisfactory smoothness, 1158 submitted layers / 1160 frames | A compiles and host policy tests pass; app still MOCK; visual/lifecycle/optical hide NOT_TESTED |
 | Managed tracking | S4: tracked ArDevice pose and hand joints; S4.1 attached panel visible but shaking in darkness | B managed adapters compiled; native same-session bridge missing; new code NOT_TESTED |
 | Touchpad | Generic MotionEvents delivered; physical attribution and mappings unverified | B mapping opt-in only; physical mapping NOT_TESTED |
-| Audio | 16000 PCM samples at requested 16kHz mono | B/D ownership race corrected in M review; recognizer language/route/coexistence NOT_TESTED |
+| Audio | 16000 PCM samples at requested 16kHz mono | B capture teardown race corrected; B/D shared microphone composition remains pending; recognizer language/route/coexistence NOT_TESTED |
 | Camera | Camera2 IDs 0/1/11 enumerated; ID0 one YUV frame acquired twice | B sustained capture/conversion/color/permission loss NOT_TESTED |
 | Speech | Normal and on-device recognizer availability returned true | Real Korean/English speech, offline models and new callback lifecycle NOT_TESTED |
 | Companion | S obtained BLE adapter/scanner only; no transport evidence | E uses Wi-Fi/TLS/NSD; reconnect defects open; no device pairing evidence |
