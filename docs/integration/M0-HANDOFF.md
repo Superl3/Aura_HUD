@@ -1,6 +1,6 @@
 # M0 — Integration contract v2 (freeze candidate)
 
-Status: CONTRACT CANDIDATE; not a live HUD release. Review input: c2b79bcafd7e60eb8497a9b247fb86eb5cf50537, PR #7 (draft), target integration/m-review-20261205. Main remains 3ced939706acd3290df41852f1654d7c6235e115. New BASE_SHA is the exact CI-verified integrated M0 contract revision published by M; do not branch from the old main or this unverified candidate. A Git commit cannot record its own SHA; the PR/CI evidence and subsequent handoff record will identify the exact code revision.
+Status: CONTRACT FROZEN / PR #8 MERGED; not a live HUD release. Review input: c2b79bcafd7e60eb8497a9b247fb86eb5cf50537, PR #7 (draft), target integration/m-review-20261205. Main remains 3ced939706acd3290df41852f1654d7c6235e115. New shared code BASE_SHA: `59a75ce4bd4925a5bec75332994e78a925be0a3f` (PR #8 merge commit on integration/m-review-20261205). The merge tree is exactly the tree tested by successful PR CI; this later documentation-only record is not a new code baseline. Branch from this BASE_SHA; read this final handoff from the current integration branch. Do not branch from old main.
 
 Read docs/reviews/2026-12-05_M_INTEGRATION_REVIEW.md and seven required stock evidence documents. Previous review push 47398523372 and PR 47398537367 succeeded (69 tests); separate E replay reproduction failed (1 of 2). This is not fixed by M0. F1 wrapping, F2 page-index rendering, F3 capture teardown correction are preserved, not reimplemented.
 
@@ -42,7 +42,7 @@ Package io.github.superl3.aurahud.contract; actual source in core-contract. M al
 
 ## Parallel ownership and acceptance
 
-All branch from M-published exact verified integration code SHA; target integration/m-review-20261205, never main. Keep original feature branches and F1-F3 changes. Proposed branch names below; no branch started until M0 gate. No changes to another module or shared contract without M request.
+All branch from M-published exact verified integration code SHA; target integration/m-review-20261205, never main. Keep original feature branches and F1-F3 changes. Proposed branch names below; M0 full PR CI and merge gate satisfied. No changes to another module or shared contract without M request.
 
 | Session | Branch | Owned files | Acceptance |
 |---|---|---|---|
@@ -66,4 +66,4 @@ A2-E2 may independently use fakes against shared interfaces. M1 may implement co
 
 ## CI and provenance
 
-Baseline push 47398523372 success and PR 47398537367 success (PR #7 report: 69 passing unit tests). Existing separate E diagnostic 2 tests / 1 failure, source/log preserved. M0 run IDs and result will be recorded against actual tested source SHA in the PR/handoff; candidate not accepted before full CI. The exact integration branch BASE_SHA must be explicitly published after merge; no assumed CI or device success.
+Baseline push 47398523372 success and PR 47398537367 success (PR #7 report: 69 passing unit tests). Existing separate E diagnostic 2 tests / 1 failure, source/log preserved. M0 push [47401260673](https://github.com/Superl3/Aura_HUD/actions/runs/47401260673) failed resolving OpenXR loader 1.1.65 POM (Maven Central HTTP 429); full suite did not finish. M0 PR [47401284375](https://github.com/Superl3/Aura_HUD/actions/runs/47401284375) succeeded: CI log integration-evidence totals **79 tests, 0 failures, 0 errors, 0 skipped**, native mailbox/frame-policy PASS, both debug APKs assembled. Tested synthetic merge SHA `fe594f189aa13f5a7f429dfc4925ae42b83b695e`, PR head `4e46f52ae7ab536a962f3c6e6626f5bbb6e3c4f9`, integrated BASE_SHA `59a75ce4bd4925a5bec75332994e78a925be0a3f`: all three have identical Git tree `f948df66ffc46d903b18fbb6390b079c69c4aa6b`. Full PR suite success on the identical tree is the contract merge gate; original failed push is retained as infrastructure evidence, not silently treated as a pass. Artifact metadata: integration evidence 15878430374, unit tests 15878510184, Puck 15878400437, phone 15878375483 (PR build, no device installation). Post-merge push run is separate; no success asserted before it completes. Main unchanged. E replay remains known FAIL; live integration and device tests NOT_TESTED.
