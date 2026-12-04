@@ -15,7 +15,8 @@ data class HardwareCapabilities(
     val origin: DataOrigin
 )
 
-/** Right-handed coordinates, meters, orientation quaternion x/y/z/w; monotonic nanoseconds. */
+/** Right-handed coordinates, meters, orientation quaternion x/y/z/w; local elapsed-realtime nanoseconds.
+ * Legacy valid-pose stream only. Loss is explicit in NativeTrackingSink or the capability stream. */
 data class HeadPose(
     val x: Float, val y: Float, val z: Float,
     val qx: Float, val qy: Float, val qz: Float, val qw: Float,
@@ -31,6 +32,7 @@ data class AudioFrame(
     val pcm: ByteArray, val sampleRateHz: Int, val channels: Int,
     val monotonicNanos: Long, val origin: DataOrigin
 )
+/** Cold PCM source. Live B must acquire the composition's microphone lease internally and retain it through cleanup. */
 interface AudioSource { fun frames(): Flow<AudioFrame> }
 
 /** RGBA8888, tightly packed, owned copy. Do not persist or log pixel bytes. */

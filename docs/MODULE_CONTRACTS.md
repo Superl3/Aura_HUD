@@ -21,3 +21,7 @@ Fakes in core-contract: FakeData, FakeHardwareProvider, individual sensor provid
 - The default D translation backend is unavailable (`TRANSLATION_NOT_APPROVED`). This fallback is not a completed translation feature. Optional ML Kit code is excluded from the default CI build.
 
 See [M review](reviews/2026-12-05_M_INTEGRATION_REVIEW.md) for original PR heads, concrete defects, fixes and remaining gates.
+
+## M0 v2 contract
+
+The v2 common contract in [M0-HANDOFF](integration/M0-HANDOFF.md) supersedes the earlier live-integration decisions; legacy interfaces remain for compilation/bootstrap only. Use the M-published CI-verified contract BASE_SHA and integration target, not the initial main SHA. M0 does not close the A–E live gates or enable the MOCK launcher.
