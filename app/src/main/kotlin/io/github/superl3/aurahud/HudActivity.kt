@@ -33,7 +33,9 @@ abstract class HudActivity : ComponentActivity() {
     protected var ready = false
         private set
     private val handler = Handler(Looper.getMainLooper())
+    private val ownership = HudFeatureOwnership()
     private lateinit var utility: UtilityController
+    private var utilityPresentationJob: Job? = null
     private lateinit var composition: LiveComposition
     private lateinit var settings: AppSettings
     private lateinit var assistant: AssistantController
@@ -67,7 +69,7 @@ abstract class HudActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // No automatic capture, download, connection or external request on creation.
         settings = AppSettings(this)
-        utility = UtilityFeature.create(this)
+        utility = UtilityFeature.create(this, ownership)
         utility.setLocale(Locale.forLanguageTag(settings.language))
         val unavailableSpeech = object : SpeechProvider {
             override fun transcribe(audio: AudioSource, languageTag: String) =
@@ -82,13 +84,24 @@ abstract class HudActivity : ComponentActivity() {
             assistantInitial = { feature -> HudContent.Message(
                 if (feature == FeatureId.ASSISTANT) localized("Type a question in Controls", "설정에서 질문을 입력하세요")
                 else localized("Unavailable — ", "사용 불가 — ") + bindings.capability(feature).reasonCode,
-                DataOrigin.DEVICE) })
+                DataOrigin.DEVICE) },
+            ownership = ownership, utilityLeaseChanged = ::collectUtilityPresentation)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 if (composition.state.mode == HudMode.HIDDEN || !ready) openControls()
                 else route(InputKind.BACK)
             }
         })
+    }
+
+    private fun collectUtilityPresentation(captured: HudOwnerLease?) {
+        utilityPresentationJob?.cancel()
+        utilityPresentationJob = captured?.let { lease ->
+            // Dispatch (not Main.immediate) so explicit input publication runs first.
+            uiScope.launch(Dispatchers.Main) {
+                utility.presentation.collect { composition.syncUtility(captured = lease) }
+            }
+        }
     }
 
     protected fun localized(en: String, ko: String) = if (settings.language == "ko-KR") ko else en
@@ -130,7 +143,8 @@ abstract class HudActivity : ComponentActivity() {
             if (foreground && captured === composition.lease) composition.syncUtility(captured = captured)
         }
         companionJob?.cancel()
-        // v2 only. C2 still needs its authoritative-snapshot adapter; no legacy incoming collection.
+        // C2 reads the current v2 snapshot at every publication. Never subscribe to v1.
+        utility.bindCompanion(bindings.companion)
         companionJob = bindings.companion?.let { transport ->
             uiScope.launch { transport.authenticatedState.collect { composition.companionChanged() } }
         }
@@ -300,6 +314,7 @@ abstract class HudActivity : ComponentActivity() {
         clearAssistant()
         memoLoad?.cancel(); memoLoad = null
         companionJob?.cancel(); companionJob = null
+        utilityPresentationJob?.cancel(); utilityPresentationJob = null
         ticker?.cancel(); ticker = null
         pauseBackend()
         ready = false

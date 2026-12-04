@@ -24,10 +24,6 @@ class MainActivity : HudActivity() {
         if (host != null) { backendReady(); return }
         if (retry?.isActive == true) return
         retry = uiScope.launch {
-            if (!awaitFree(XrBackend.NATIVE)) {
-                if (foreground) rendererFailure("XR_OWNER_BUSY")
-                return@launch
-            }
             if (!foreground || isFinishing) return@launch
             try {
                 host = NativeRenderBinding(this@MainActivity, nativeTrackingSink(),

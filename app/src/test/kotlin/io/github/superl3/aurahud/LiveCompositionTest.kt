@@ -25,16 +25,25 @@ class LiveCompositionTest {
     }
     private class Fixture {
         val clock = Clock()
-        val utility = UtilityController(clock, Store(), Locale.US)
+        val ownership = HudFeatureOwnership()
+        val utility = UtilityController(clock, Store(), Locale.US, ownership = ownership)
         val store = CompanionSnapshotStore()
+        val transport = object : AuthenticatedCompanionTransport {
+            override val authenticatedState = store.state
+            override val connection = kotlinx.coroutines.flow.MutableStateFlow(ConnectionState.DISCONNECTED)
+            override val incoming = kotlinx.coroutines.flow.emptyFlow<CompanionMessage>()
+            override suspend fun connect(peer: CompanionPeer): ProviderResult<Unit> = ProviderResult.Unavailable("test")
+            override suspend fun disconnect() { store.reset() }
+            override suspend fun send(message: CompanionMessage): ProviderResult<Unit> = ProviderResult.Unavailable("test")
+        }
         val boundary = CompanionBoundary { store.state.value }
         val rendered = mutableListOf<HudState>()
         val started = mutableListOf<HudOwnerLease>()
         var cleared = 0
         var selections = 0
         val m = LiveComposition(utility, clock::elapsedMillis, { rendered.add(it) }, boundary,
-            { _, lease -> started.add(lease) }, { cleared++ }, { selections++ })
-        fun start() = m.resume()
+            { _, lease -> started.add(lease) }, { cleared++ }, { selections++ }, ownership = ownership)
+        fun start() { m.resume(); utility.bindCompanion(transport) }
         fun input(kind: InputKind, source: InputSource = InputSource.KEYBOARD) =
             m.input(InputEvent(source, kind, clock.time * 1_000_000))
         fun advance(ms: Long) { clock.time += ms; m.tick() }
@@ -87,17 +96,16 @@ class LiveCompositionTest {
         val f = Fixture()
         f.start(); f.m.showDashboard()
         val c = f.m.lease
-        val dashboard = f.m.state
         f.m.openFeature(FeatureId.VOICE)
         val d = f.m.lease
-        assertFalse(f.m.publishUtility(c, dashboard, null))
+        assertFalse(f.m.syncUtility(captured = c))
         assertTrue(f.m.publishAssistant(d, HudContent.Transcript(TranscriptData("test", "en-US", false, DataOrigin.DEVICE))))
         f.input(InputKind.BACK)
         assertEquals(HudMode.MENU, f.m.state.mode)
         assertNotSame(c, f.m.lease)
         assertEquals(1, f.cleared)
         assertFalse(f.m.publishAssistant(d, HudContent.Message("late", DataOrigin.DEVICE)))
-        assertFalse(f.m.publishUtility(c, dashboard, null))
+        assertFalse(f.m.syncUtility(captured = c))
         f.m.openFeature(FeatureId.ASSISTANT)
         assertFalse(f.m.publishAssistant(d, HudContent.Message("old", DataOrigin.DEVICE)))
     }
@@ -142,12 +150,12 @@ class LiveCompositionTest {
         val f = Fixture(); f.start()
         repeat(20) {
             f.m.openFeature(FeatureId.MEMO)
-            val c = f.m.lease; val old = f.m.state
+            val c = f.m.lease
             f.m.openFeature(FeatureId.ASSISTANT); val d = f.m.lease
             f.input(InputKind.TOGGLE)
             assertEquals(HudState(), f.m.state)
             assertFalse(f.m.publishAssistant(d, HudContent.Message("old", DataOrigin.DEVICE)))
-            assertFalse(f.m.publishUtility(c, old, null))
+            assertFalse(f.m.syncUtility(captured = c))
         }
         assertEquals(20, f.cleared)
     }
@@ -168,46 +176,49 @@ class LiveCompositionTest {
         f.input(InputKind.TOGGLE, InputSource.MOCK)
         assertEquals(HudMode.HIDDEN, f.m.state.mode)
         f.m.showDashboard()
-        f.m.publishUtility(f.m.lease, HudState(HudMode.DASHBOARD, HudContent.Dashboard(FakeData.dashboard())), null)
+        val g = f.store.beginAuthenticated()
+        f.store.replaceNotifications(g, listOf(FakeData.notification()))
+        f.m.companionChanged()
         assertEquals(HudState(), f.m.state)
         f.m.openFeature(FeatureId.VOICE)
         assertFalse(f.m.publishAssistant(f.m.lease, HudContent.Transcript(TranscriptData("synthetic", "en-US", true, DataOrigin.MOCK))))
         assertTrue(f.rendered.none(::containsMock))
     }
     @Test fun disconnectAndRevisionInvalidateVisiblePrivatePayload() {
-        val f = Fixture(); f.start(); f.m.openFeature(FeatureId.NOTIFICATIONS)
+        val f = Fixture(); f.start()
         val g = f.store.beginAuthenticated(); val n = f.notify()
         f.store.replaceNotifications(g, listOf(n))
-        val observed = f.store.state.value
-        assertTrue(f.m.publishUtility(f.m.lease, f.notificationState(n), observed))
+        f.m.openFeature(FeatureId.NOTIFICATIONS)
         assertTrue(f.m.state.content is HudContent.Notifications)
-        f.store.replaceNotifications(g, emptyList()); f.m.companionChanged()
-        assertTrue(f.m.state.content is HudContent.Message)
-        f.m.publishUtility(f.m.lease, f.notificationState(n), observed)
-        assertFalse(f.m.state.content is HudContent.Notifications)
+        val observed = f.utility.currentForRender(f.m.lease)!!
+        f.store.replaceNotifications(g, emptyList())
+        assertFalse(f.utility.isCurrentPresentation(f.m.lease, observed))
+        f.m.companionChanged()
+        assertFalse((f.m.state.content as? HudContent.Notifications)?.items?.any { it.id == n.id } ?: false)
         f.store.end(g); f.m.companionChanged()
         assertFalse(f.m.state.content is HudContent.Notifications)
     }
     @Test fun staleQueuedGenerationCannotBeRenderedAfterReconnect() {
-        val f = Fixture(); f.start(); f.m.openFeature(FeatureId.NOTIFICATIONS)
+        val f = Fixture(); f.start()
         val old = f.store.beginAuthenticated(); val n = f.notify()
         f.store.replaceNotifications(old, listOf(n))
-        val stale = f.store.state.value
+        f.m.openFeature(FeatureId.NOTIFICATIONS)
+        val stale = f.utility.currentForRender(f.m.lease)!!
+        f.rendered.clear()
         f.store.end(old)
         val next = f.store.beginAuthenticated()
         f.store.replaceNotifications(next, emptyList())
-        f.m.publishUtility(f.m.lease, f.notificationState(n), stale)
-        assertFalse(f.m.state.content is HudContent.Notifications)
-        assertTrue(f.rendered.none { it.content is HudContent.Notifications })
+        assertFalse(f.utility.isCurrentPresentation(f.m.lease, stale))
+        f.m.syncUtility(captured = f.m.lease)
+        assertTrue(f.rendered.none { (it.content as? HudContent.Notifications)?.items?.any { item -> item.id == n.id } == true })
     }
     @Test fun authoritativeEmptyAndUnavailableCountsDiffer() {
         val f = Fixture(); f.start(); f.m.showDashboard()
-        val local = f.m.state
         val g = f.store.beginAuthenticated()
-        f.m.publishUtility(f.m.lease, local, f.store.state.value)
+        f.m.companionChanged()
         assertNull((f.m.state.content as HudContent.Dashboard).data.notificationCount)
         f.store.replaceNotifications(g, emptyList())
-        f.m.publishUtility(f.m.lease, local, f.store.state.value)
+        f.m.companionChanged()
         assertEquals(0, (f.m.state.content as HudContent.Dashboard).data.notificationCount)
         f.store.reset(); f.m.companionChanged()
         assertNull((f.m.state.content as HudContent.Dashboard).data.notificationCount)

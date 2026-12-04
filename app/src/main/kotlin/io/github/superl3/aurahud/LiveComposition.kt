@@ -37,31 +37,7 @@ internal class CompanionBoundary(private val current: () -> AuthenticatedCompani
         return preview.value
     }
 
-    fun safeState(next: HudState, observed: AuthenticatedCompanionState?): HudState {
-        val content = next.content
-        val snapshotItems = observed?.notifications
-        if (containsMock(next)) return HudState()
-        return when (content) {
-            is HudContent.Dashboard -> {
-                val data = content.data
-                val count = if (accepts(observed)) observed?.notifications?.size else null
-                // C's wall time and battery are local. Do not trust a remote count.
-                next.copy(content = HudContent.Dashboard(data.copy(notificationCount = count,
-                    origin = if (count != null) DataOrigin.COMPANION else DataOrigin.DEVICE)))
-            }
-            is HudContent.Notifications -> if (accepts(observed) && snapshotItems != null &&
-                content.items.all { it.origin == DataOrigin.COMPANION && snapshotItems.any { n -> n.id == it.id } })
-                next else unavailable()
-            is HudContent.Message -> if (content.origin == DataOrigin.COMPANION && !accepts(observed))
-                unavailable() else next
-            // Imported text becomes local only after explicit approval and generation recheck.
-            is HudContent.Memo -> if (content.origin == DataOrigin.COMPANION) unavailable() else next
-            is HudContent.Teleprompter -> if (content.origin == DataOrigin.COMPANION) unavailable() else next
-            else -> next
-        }
-    }
-    private fun unavailable() = HudState(HudMode.ACTIVE,
-        HudContent.Message("Phone data unavailable / 휴대폰 데이터 없음", DataOrigin.DEVICE))
+
 }
 
 internal fun containsMock(state: HudState): Boolean = when (val c = state.content) {
@@ -88,15 +64,15 @@ internal class LiveComposition(
     private val assistantSelected: (HudOwnerLease) -> Unit = {},
     private val assistantInitial: (FeatureId) -> HudContent.Active = { feature ->
         HudContent.Message(if (feature == FeatureId.ASSISTANT) "Open controls to type a question"
-            else "Unavailable: shared capture not connected", DataOrigin.DEVICE)
-    }
+            else "Pending shared capture integration", DataOrigin.DEVICE)
+    },
+    private val ownership: HudFeatureOwnership,
+    private val utilityLeaseChanged: (HudOwnerLease?) -> Unit = {}
 ) {
-    private val ownership = HudFeatureOwnership()
     val state: HudState get() = ownership.state.value
     val lease: HudOwnerLease get() = ownership.currentLease
     private var foreground = false
     private var assistantDeadline: Long? = null
-    private var visibleSnapshot: AuthenticatedCompanionState? = null
     val nextTickMillis: Long get() = if (utility.isTeleprompterPlaying) 200 else 500
 
     fun resume() { foreground = true; hide() }
@@ -117,12 +93,12 @@ internal class LiveComposition(
             }
             return
         }
+        val captured = lease
         val delegated = utility.input(event)
         if (delegated is HudAction.SelectFeature) beginAssistant(delegated.feature)
-        else syncUtility(allowWake = event.kind == InputKind.TOGGLE)
+        else syncUtility(allowWake = event.kind == InputKind.TOGGLE, captured = captured)
     }
 
-    // Explicit buttons in the Home Space controls; never called from data collectors.
     fun openFeature(feature: FeatureId) {
         if (!foreground) return
         if (lease.owner == HudOwner.ASSISTANT) hide()
@@ -139,7 +115,8 @@ internal class LiveComposition(
         if (lease.owner == HudOwner.ASSISTANT) {
             if (expired()) hide()
         } else {
-            utility.tick(); syncUtility()
+            val captured = lease
+            utility.tick(); syncUtility(captured = captured)
         }
     }
 
@@ -147,12 +124,13 @@ internal class LiveComposition(
 
     private fun beginAssistant(feature: FeatureId) {
         require(feature in assistantFeatures)
-        utility.hide() // stop playback and suspend the utility display
-        visibleSnapshot = null
+        val old = lease
         val requested = assistantInitial(feature)
         val initial = if (containsMock(HudState(HudMode.ACTIVE, requested)))
             HudContent.Message("Unavailable", DataOrigin.DEVICE) else requested
         val captured = ownership.beginAssistant(feature, initial)
+        utilityLeaseChanged(null)
+        utility.detachPresentation(old)
         assistantDeadline = elapsedMillis() + 15_000
         render(state)
         assistantStarted(feature, captured)
@@ -162,65 +140,72 @@ internal class LiveComposition(
         if (!foreground || captured !== lease || captured.owner != HudOwner.ASSISTANT) return false
         if (expired()) { hide(); return false }
         val next = HudState(HudMode.ACTIVE, content)
-        if (containsMock(next)) return false
-        if (!ownership.publish(captured, next)) return false
+        if (containsMock(next) || !ownership.publish(captured, next)) return false
         render(state)
         return true
     }
 
     private fun endAssistantToMenu() {
         val captured = lease
-        if (ownership.returnToUtility(captured, HudState()) == null) return
-        // Revoke before cancel/clear; no queued result can acquire the new utility lease.
+        val fresh = ownership.returnToUtility(captured, HudState()) ?: return
         render(state)
         assistantDeadline = null
         assistantCleared()
-        utility.hide()
-        utility.openMenu()
-        syncUtility(allowWake = true)
+        attachUtility(fresh, HudMode.MENU)
+        syncUtility(allowWake = true, captured = fresh)
+    }
+
+    private fun attachUtility(fresh: HudOwnerLease, initial: HudMode) {
+        check(utility.attachPresentation(fresh, initial))
+        utilityLeaseChanged(fresh)
     }
 
     fun hide() {
-        val wasAssistant = lease.owner == HudOwner.ASSISTANT
-        ownership.hide()
-        visibleSnapshot = null
+        val old = lease
+        val fresh = ownership.hide()
+        utilityLeaseChanged(null)
+        utility.detachPresentation(old)
         assistantDeadline = null
         render(state)
-        if (wasAssistant) assistantCleared()
-        utility.hide()
+        if (old.owner == HudOwner.ASSISTANT) assistantCleared()
+        if (foreground) attachUtility(fresh, HudMode.HIDDEN)
     }
 
-    /** Legacy C adapter is synchronous. C2 must attach the observed auth snapshot to each
-     * async emission at creation; never infer its identity from current connection. */
-    fun syncUtility(allowWake: Boolean = false, captured: HudOwnerLease = lease) =
-        publishUtility(captured, utility.state.value, null, allowWake)
-
-    fun publishUtility(captured: HudOwnerLease, next: HudState,
-        observed: AuthenticatedCompanionState?, allowWake: Boolean = false): Boolean {
+    /** C2 is the only producer of utility presentation. No untagged state replay.
+     * A delayed collector must pass its captured lease; read current frame rather
+     * than the dequeued value. A failed freshness check clears the HUD immediately. */
+    fun syncUtility(allowWake: Boolean = false, captured: HudOwnerLease = lease): Boolean {
         if (!foreground || captured !== lease || captured.owner != HudOwner.UTILITY) return false
-        if (state.mode == HudMode.HIDDEN && next.mode != HudMode.HIDDEN && !allowWake) return false
-        if (next.mode == HudMode.HIDDEN || containsMock(next)) { hide(); return true }
-        val safe = companion.safeState(next, observed)
-        if (!ownership.publish(captured, safe)) return false
-        visibleSnapshot = observed?.takeIf { companion.accepts(it) }
-        // Check again at actual renderer publication, not only at collector dequeue.
-        val final = companion.safeState(safe, visibleSnapshot)
-        if (final != safe) ownership.publish(captured, final)
-        render(state)
+        val before = state.mode
+        if (!utility.publishCurrent(captured)) {
+            if (captured === lease) hide()
+            return false
+        }
+        val frame = utility.currentForRender(captured)
+        if (frame == null || frame.state != state || containsMock(frame.state) ||
+            !utility.isCurrentPresentation(captured, frame) ||
+            (!allowWake && before == HudMode.HIDDEN && frame.state.mode != HudMode.HIDDEN)) {
+            if (captured === lease) hide()
+            return false
+        }
+        if (frame.state.mode == HudMode.HIDDEN && before != HudMode.HIDDEN) {
+            hide()
+            return true
+        }
+        // No suspension or queued publication between the final C2 check and A.
+        if (captured !== lease || !utility.isCurrentPresentation(captured, frame)) {
+            if (captured === lease) hide()
+            return false
+        }
+        render(frame.state)
         return true
     }
 
-    /** Call for every authenticatedState update even when D owns the HUD. */
+    /** Every auth change invalidates pending imports, including while D is active. */
     fun companionChanged() {
         companion.invalidate()
-        if (lease.owner != HudOwner.UTILITY) return
-        val observed = visibleSnapshot ?: return
-        if (!companion.accepts(observed)) {
-            visibleSnapshot = null
-            val safe = companion.safeState(state, null)
-            ownership.publish(lease, safe)
-            render(state)
-        }
+        utility.refreshCompanion()
+        if (lease.owner == HudOwner.UTILITY) syncUtility()
     }
 
     private companion object {

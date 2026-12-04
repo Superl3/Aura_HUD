@@ -99,7 +99,12 @@ class ManagedHudActivity : HudActivity() {
             owner.move(Lifecycle.State.RESUMED)
             val result = s.configure(Config.Builder(s.config).setDeviceTracking(DeviceTrackingMode.SPATIAL).build())
             check(result is SessionConfigureSuccess)
-            if (renderer == null) renderer = ManagedHudRenderer(this, s, token)
+            if (renderer == null) renderer = ManagedHudRenderer(this, s, token) { reason ->
+                when (reason) {
+                    HudRendererInterruption.LIFECYCLE_PAUSED, HudRendererInterruption.CLOSED -> rendererHide()
+                    else -> rendererFailure(reason.name)
+                }
+            }
             s.scene.mainPanelEntity.setEnabled(false)
             backendReady()
             tracking = uiScope.launch {
