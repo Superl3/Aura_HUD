@@ -1,0 +1,26 @@
+# C — Everyday Utility handoff
+
+BASE_SHA: 3ced939706acd3290df41852f1654d7c6235e115. Reviewed docs/ and all seven required stock-device evidence documents, including S4/S5.2. The S5.2 native VIEW-relative rendering evidence applies to the probe only, not to this module. No XR session or permission is created here. Android 14/API 34 Puck, existing compile SDK 36 and dependencies unchanged.
+
+## Composition (M)
+- Instantiate one `UtilityFeature.create(activity)` per Activity; production uses Android wall/elapsed clock, BatteryManager capacity (unknown/null for invalid), and app-private AtomicFile in noBackupFilesDir. No network or new permissions. Instantiate only one writer/store per Activity; serialize all controller calls on main thread. Use `loadMemo()` at start; `saveMemo(text)` from user-approved local text entry. Both suspend and return success/failure. Preserve existing memo on unsuccessful save; no logging of contents.
+- Collect `controller.state` into A's render(HudState). Run `runTicker()` once in lifecycle scope; no ticking hidden, 1s visible and 200ms playing. Forward `dispatch(HudAction)` from renderer and `input(InputEvent)` from B. Do not independently reduce the same action. On unsupported select, C hides and delegates to M/D via false or returned SelectFeature. While D owns HUD, M should gate C's updates and route back/toggle appropriately. Cancel/join collectors before `onStop()`; hide, stop auto-play, discard phone notifications/count; no new XR session. No background service.
+- After pairing/consent, collect a single E `CompanionTransport` via `collectCompanion` only while started. The module never initiates pairing/connect/send. E must provide authenticated, ordered, connection-scoped relay messages; deliver Dashboard count after initial sync and whenever count changes. v0.1 does not support snapshot generations, sequence IDs or removal tombstones; C invalidates count on notification additions/dismissals rather than guessing. It clears cache on connection change/cancel/error; E must not replay previous-peer messages as current. Unknown count stays null, not zero. Do not infer phone notification permission from a connection. If count snapshot is absent, recent items are just received alerts, not full history.
+- A/M agree that MENU first item is selected (circular order); notification list first item is selected (up to three items, titles/app label shortened, no body); detail uses Message, body paginated, footer item/page index. Teleprompter text is already one page plus a short status footer; position is zero-based page number, NOT text character offset. Render verbatim, do not apply secondary substring or skip footer. M can request future selection/position/status fields in shared contract; none modified here. Use UtilityText.dashboardLines and UtilityText.label as optional formatting helpers or equivalent A localization with visible MOCK labels and unavailable null values. The Dashboard timestamp is the current local wall-clock minute, not remote time; format with current local zone. A must label origin MOCK even where text lacks a marker.
+- M supplies explicit text entry for memo edits (`memoForEdit()`, full memo or null until load), and scripts (`setTeleprompter(text)`); script is in-memory only; no new XR UI. No text editor is invented in the shared action ABI. Use current device Locale, call setLocale on configuration change or recreate. For fake integration use FakeCompanionTransport/FakeInputProvider and InMemoryMemoStore; never install mocks as production defaults.
+
+## Semantic inputs (B physical mapping remains device-gated)
+| View | SELECT | NEXT/PREVIOUS | SWIPE_UP/DOWN | BACK |
+|---|---|---|---|---|
+| HIDDEN | ignored | ignored | ignored | ignored |
+| Dashboard | menu | next opens menu | ignored | hide |
+| Menu | select first | circular | previous/next | dashboard |
+| Notifications | toggle detail | next/previous item | detail page up/down | list then menu |
+| Memo | M owns edit UI | page | page up/down | menu |
+| Teleprompter | play/pause | page | faster/slower | menu |
+TOGGLE always reveals local dashboard or hides. LONG_PRESS opens menu from dashboard, toggles play from teleprompter; M can intercept memo edit input. No raw motion/pinch mapping inferred. Idle 15s; explicit playback allows up to 90s without input, then hides. No catch-up bursts. Page 26 approximate cells × 3 lines plus footer; 2s default, 0.75–6s interval. Max 16k UTF-16 units for memo/script, 50 notification items; recent alerts memory-only. Locale-aware line/character boundaries; approximate width, no font metrics/guaranteed emoji ZWJ segmentation. A must verify actual font, spacing and clipping.
+
+## Verification
+`gradle --no-daemon :feature-utility:testDebugUnitTest :feature-utility:assembleDebug`
+and existing project CI `testDebugUnitTest :app:assembleDebug :phone-companion:assembleDebug`.
+Unit tests exercise fake clock/input/transport/storage, missing data, locale/line breaking, sorting/removal, reconnect/cancellation, menu routing, idle, play/pause/speed/end. Actual device battery accuracy, AtomicFile persistence across relaunch, optical legibility, timed hide and physical input mapping are NOT_TESTED. M must validate integrated APK on stock Puck, no separate diagnostic session needed for C. CI build alone does not verify user-visible functionality.
