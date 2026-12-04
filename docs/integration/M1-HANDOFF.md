@@ -50,3 +50,21 @@ Official API references: https://developer.android.com/reference/kotlin/androidx
 ## CI correction and manifest normalization
 
 PR #11 initial code build at 241b8b96d7a52af561a788d5c5672097e78294c8: PR run 47408829840 compiled and ran the full Gradle command successfully, but the new merged-manifest gate failed due to duplicate optional OpenXR native-library declarations. Push runs 47408594188 and 47408818746 were blocked by Maven Central HTTP 429 resolving the pinned loader. Use AGP's documented SingleArtifact.MERGED_MANIFEST transform, restricted to identical optional libopenxr.google.so entries; fail closed on differing declarations. CI retains final transformed manifest plus APK binary-manifest dump, exact APK checksums and test XML even on an evidence-gate failure. No dependency pins changed. Corrected revision requires fresh CI.
+
+## Verified M1 source and artifacts
+
+- PR [#11](https://github.com/Superl3/Aura_HUD/pull/11), branch integration/m-live-composition -> integration/m-review-20261205, draft; main untouched.
+- Tested M1 code HEAD: `ecba585ccc28bbcbf7ae8dc976cad0208f68d130`. Actual GitHub PR merge checkout/build SHA: `67f4692dbc5222db873ce13055024f1a14bccd19` (target includes M0 evidence-only update). This evidence-only handoff commit does not change build inputs; any newer workflow result must be identified separately.
+- Full PR CI [47409550629](https://github.com/Superl3/Aura_HUD/actions/runs/47409550629): SUCCESS; Gradle full command, nativeHostTest (native mailbox/frame policy PASS), 98 JVM tests / 0 failures / 0 errors / 0 skipped, including 19 app composition tests; Puck and Phone assembled; manifest gates PASS. Independently downloaded test XML confirms totals. Module counts: app 19, core-contract 16, hud-renderer 9, hardware 12, feature-utility 14, feature-assistant 17, companion-transport 10, phone-companion 1.
+- Latest code push run [47409537478](https://github.com/Superl3/Aura_HUD/actions/runs/47409537478) failed before full compilation on Maven Central HTTP 429 for pinned OpenXR loader 1.1.65; same-version PR CI succeeded. Earlier PR run 47408829840 compiled and ran 98 tests successfully, but failed new manifest gate before artifact upload; this is superseded by verified 47409550629.
+- Merged/packaged manifest checked: Native unmanaged exported launcher; Managed and Home Space Controls nonexported; no application-wide XR start property. AGP normalized 3 identical optional libopenxr.google.so declarations to 1. Actual APK binary-manifest dump contains exactly one name attribute for this library. Head/hand/mic/camera/network permissions, RecognitionService query, OpenXR broker and permissions present. Phone RelayService nonexported connectedDevice foreground service and RelayListener BIND_NOTIFICATION_LISTENER_SERVICE preserved. arm64-v8a/libaurahud_native.so and libopenxr_loader.so present; actual resolved XR 1.0.0, OpenXR loader 1.1.65, Kotlin stdlib 2.2.10, coroutines 1.10.2, no FAILED dependency entries. No dependency pins changed.
+- Downloaded all four ZIP artifacts; SHA-256 agrees with GitHub artifact metadata. Extracted APK bytes independently hashed and compared with integration evidence.
+
+| Artifact | ID | APK SHA-256 (not ZIP checksum) |
+|---|---:|---|
+| Puck debug, package io.github.superl3.aurahud, SDK 34/36, 54,368,993 bytes | 15881867338 | 649f9e80fe49b323191b8a6c897eb2142bb3daf10d44fee68a40d17959ef9ae7 |
+| Phone debug, package io.github.superl3.aurahud.phone, SDK 28/36, 7,214,745 bytes | 15881451322 | 0b1719187d5bd50c73cc846a0aac5f9e8f714db3ea4620cf9813ecabb179ea73 |
+| Integration evidence (merged manifests, APK manifest dump, graph, checksums) | 15881912314 | ZIP sha256 42e511b525d862128b8e01c041168dfc2537173d3fa1eb9e7b7b73aee58b12fa |
+| Unit test XML/reports | 15881702470 | ZIP sha256 47d9844b4fe68ff62f226973c3551ba1833c7206f400fdac6a9d86d4e26903b9 |
+
+Build status PASS for the tested PR source; live integration remains HOLD. No installation or device result. M2 adapter gates above remain mandatory. E1 stale replay reproduction remains unresolved and excluded from the default suite. A2/B2/C2/D2/E2 and final S6 are not certified by this result.
