@@ -49,6 +49,7 @@ internal class SecretVault(context: Context, private val alias: String) {
         val encrypted = cipher.iv + cipher.doFinal(value.toByteArray(Charsets.UTF_8))
         check(prefs.edit().putString("sealed", Base64.getEncoder().encodeToString(encrypted)).commit())
     }
+    fun hasSaved(): Boolean = prefs.contains("sealed")
     @Synchronized fun load(): String? {
         val value = prefs.getString("sealed", null) ?: return null
         val bytes = Base64.getDecoder().decode(value)

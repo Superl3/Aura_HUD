@@ -29,7 +29,7 @@ class MainActivity : ComponentActivity() {
                 ConnectionState.FAILED -> R.string.failed
                 ConnectionState.DISCONNECTED -> R.string.disconnected
             }) + "\n" + getString(if (PhoneLink.saved(this@MainActivity)) R.string.paired else R.string.unpaired) +
-                "\n" + getString(if (RelayListener.instance != null) R.string.listener_on else R.string.listener_off)
+                "\n" + getString(if (RelayListener.instance?.hasAccess() == true) R.string.listener_on else R.string.listener_off)
             handler.postDelayed(this, 2000)
         }
     }
@@ -83,6 +83,11 @@ class MainActivity : ComponentActivity() {
         button(R.string.reconnect) {
             if (!PhoneLink.saved(this)) toast(R.string.unpaired)
             else if (!RelayService.begin(this, null)) toast(R.string.failed)
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            button(R.string.connection_notification) {
+                requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 701)
+            }
         }
         button(R.string.stop) { RelayService.cancelPending(); PhoneLink.stop(); stopService(Intent(this, RelayService::class.java)) }
         button(R.string.forget) {

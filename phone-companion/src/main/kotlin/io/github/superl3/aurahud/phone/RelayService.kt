@@ -40,11 +40,12 @@ class RelayService : Service() {
             }
             if (current == ConnectionState.CONNECTED && batteryTick++ % 30 == 0) {
                 val filter = RelayPolicy.read(this@RelayService)
-                if (filter.battery) {
-                    val battery = getSystemService(BatteryManager::class.java)
-                        ?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf { it in 0..100 }
+                val battery = if (filter.battery) getSystemService(BatteryManager::class.java)
+                    ?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf { it in 0..100 } else null
+                val count = RelayListener.instance?.eligibleCount()
+                if (filter.battery || count != null) {
                     PhoneLink.send(Payload.Core(CompanionMessage.Dashboard(
-                        DashboardData(System.currentTimeMillis(), battery, null, DataOrigin.DEVICE))))
+                        DashboardData(System.currentTimeMillis(), battery, count, DataOrigin.DEVICE))))
                 }
             }
             if (current == ConnectionState.FAILED) { stopSelf(); return }
@@ -88,7 +89,7 @@ class RelayService : Service() {
     }
     override fun onDestroy() {
         handler.removeCallbacks(tick)
-        PhoneLink.stop()
+        PhoneLink.stop(keepFailure = true)
         cancelPending()
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()

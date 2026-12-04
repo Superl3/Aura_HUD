@@ -25,7 +25,7 @@ internal object PhoneLink {
     private val main = Handler(Looper.getMainLooper())
     private fun vault(context: Context) = SecretVault(context, "aurahud.phone.credentials.v1")
     private fun name(code: PairCode) = "AuraHUD-" + code.pin.take(6).joinToString("") { "%02x".format(it.toInt() and 255) }
-    fun saved(context: Context): Boolean = try { vault(context).load() != null } catch (_: Exception) { false }
+    fun saved(context: Context): Boolean = try { vault(context).hasSaved() } catch (_: Exception) { false }
 
     @Synchronized fun start(context: Context, pairing: PairCode?) {
         stop()
@@ -106,13 +106,15 @@ internal object PhoneLink {
     }
     // Stop pending sensitive content and close the authenticated channel when settings change.
     @Synchronized fun policyChanged() {
-        mailbox.discardPending()
         runCatching { active?.close() }
+        mailbox.discardPending()
     }
-    @Synchronized fun stop() {
+    @Synchronized fun stop(keepFailure: Boolean = false) {
         ++generation
-        state = ConnectionState.DISCONNECTED
-        detail = "idle"
+        if (!keepFailure || state != ConnectionState.FAILED) {
+            state = ConnectionState.DISCONNECTED
+            detail = "idle"
+        }
         paired = false
         runCatching { active?.close() }; active = null
         worker?.interrupt(); worker = null

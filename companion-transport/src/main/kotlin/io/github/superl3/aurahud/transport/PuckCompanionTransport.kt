@@ -46,7 +46,7 @@ class PuckCompanionTransport(context: Context) : CompanionTransport, AutoCloseab
     private var server: SSLServerSocket? = null
     private var active: Socket? = null
     @Volatile private var generation = 0L
-    private val paired = MutableStateFlow(false)
+    private val paired = MutableStateFlow(vault.hasSaved())
     val hasPairing = paired.asStateFlow()
 
     // Call from explicit user pairing action. Existing trust must be revoked first.

@@ -33,4 +33,5 @@
     <string name="send_memo">Send memo</string>
     <string name="send_script">Send teleprompter text</string>
     <string name="queued">Queued for delivery; not a delivery confirmation.</string>
+    <string name="connection_notification">Allow connection status notifications</string>
 </resources>

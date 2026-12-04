@@ -33,4 +33,5 @@
     <string name="send_memo">메모 보내기</string>
     <string name="send_script">텔레프롬프터 보내기</string>
     <string name="queued">전송 대기열에 추가됨. 수신 완료 확인은 아닙니다.</string>
+    <string name="connection_notification">연결 상태 알림 허용</string>
 </resources>
