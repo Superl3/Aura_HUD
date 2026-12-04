@@ -53,3 +53,29 @@ Added two composition regression tests. Local full trial build PASS; new
 physical recognition/visibility remains pending user verification.
 User requested removing previous test apps: four com.aurahud.stock diagnostic
 packages removed, current io.github.superl3.aurahud and unrelated apps retained.
+
+## Second gesture trial: visible navigation (3ffe8d9)
+
+Installed APK SHA-256 77672518233369fa864518fb9aad1adae5f5a4f80595c97aa80fbec02261f782 matched.
+User confirmed HUD appeared with right-hand pinch.
+Sanitized device logs from Dec 5:
+- 07:27:07.499 CALIBRATION_ARMED; 07:27:07.584 READY_FEEDBACK mode=DASHBOARD.
+- 07:27:09.935 HAND_TRACKING SELECT: DASHBOARD -> MENU.
+- 07:27:12.832 HAND_TRACKING SELECT: MENU -> ACTIVE.
+- 07:27:20.750 HAND_TRACKING NEXT: ACTIVE -> ACTIVE.
+- 07:27:23.590 HEAD_GESTURE TOGGLE: ACTIVE -> HIDDEN.
+- 07:27:25.940 HEAD_GESTURE TOGGLE: HIDDEN -> DASHBOARD.
+- 07:27:30.738 HAND_TRACKING SELECT: DASHBOARD -> MENU.
+- 07:27:30.896 HEAD_GESTURE TOGGLE: MENU -> HIDDEN.
+- 07:27:35.202 HEAD_GESTURE TOGGLE: HIDDEN -> DASHBOARD.
+- 07:27:40.451 HEAD_GESTURE TOGGLE: DASHBOARD -> HIDDEN.
+Actual right-hand menu/selection, left-hand NEXT receipt, and head-up toggle are
+log-backed. User confirms visible output. The first logged right-hand pinch
+followed automatic ready feedback, so HIDDEN -> DASHBOARD specifically by
+right pinch remains to be isolated. NEXT within MENU, nod BACK, intentional
+versus accidental head toggles, idle timeout under real interaction, and
+physical touchpad attribution remain open. No claim of complete input calibration.
+Local debug trial: 156/156 tests, both APKs built; CI push 47437031493 and PR
+47437043221 passed on 3ffe8d9. S6-only build profile; normal production gesture
+defaults have not been enabled. No installation or source-code changes in this
+evidence-only follow-up.
