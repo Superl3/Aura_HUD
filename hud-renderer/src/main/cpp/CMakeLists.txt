@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(aurahud_native LANGUAGES CXX)
+find_package(OpenXR REQUIRED CONFIG)
+add_library(aurahud_native SHARED native_hud.cpp)
+target_compile_features(aurahud_native PRIVATE cxx_std_17)
+target_compile_options(aurahud_native PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+target_link_libraries(aurahud_native PRIVATE OpenXR::headers OpenXR::openxr_loader EGL GLESv3 log)

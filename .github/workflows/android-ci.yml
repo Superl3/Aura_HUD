@@ -23,7 +23,7 @@ jobs:
       - name: Set up Android SDK and install pinned packages
         uses: android-actions/setup-android@v4
         with:
-          packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0 ndk;27.0.12077973 cmake;3.22.1'
           log-accepted-android-sdk-licenses: 'false'
       - uses: gradle/actions/setup-gradle@v4
         with:
@@ -35,6 +35,16 @@ jobs:
           mkdir -p ci-output
           printf 'source_sha=%s\nrun_id=%s\n' "$(git rev-parse HEAD)" "$GITHUB_RUN_ID" > ci-output/build-info.txt
           sha256sum app/build/outputs/apk/debug/app-debug.apk phone-companion/build/outputs/apk/debug/phone-companion-debug.apk >> ci-output/build-info.txt
+      - name: Record integration evidence
+        run: |
+          python3 tools/ci/collect_integration_evidence.py
+          gradle --no-daemon :app:dependencies --configuration debugRuntimeClasspath :phone-companion:dependencies --configuration debugRuntimeClasspath > ci-output/runtime-dependencies.txt
+      - name: Upload integration evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: integration-evidence-${{ github.sha }}
+          path: ci-output/
+          if-no-files-found: error
       - name: Upload Puck debug APK
         uses: actions/upload-artifact@v4
         with:

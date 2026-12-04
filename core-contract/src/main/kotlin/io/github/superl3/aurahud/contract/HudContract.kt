@@ -43,6 +43,8 @@ sealed interface HudContent {
     sealed interface Active : HudContent
     data class Notifications(val items: List<NotificationData>) : Active
     data class Memo(val text: String, val origin: DataOrigin) : Active
+    /** Already paginated display text (including any footer); position is the zero-based page index.
+     * Render text verbatim. Position must never be used as a character offset. */
     data class Teleprompter(val text: String, val position: Int, val origin: DataOrigin) : Active
     data class Transcript(val data: TranscriptData) : Active
     data class Translation(val data: TranslationData) : Active

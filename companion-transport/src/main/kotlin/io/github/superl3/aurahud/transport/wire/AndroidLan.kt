@@ -1,0 +1,191 @@
+package io.github.superl3.aurahud.transport.wire
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
+import android.net.wifi.WifiManager
+import android.os.Build
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import java.io.IOException
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.security.KeyPairGenerator
+import java.security.KeyStore
+import java.security.cert.CertificateException
+import java.security.cert.X509Certificate
+import java.util.Base64
+import java.util.Date
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import javax.net.ssl.*
+import javax.security.auth.x500.X500Principal
+
+internal class SecretVault(context: Context, private val alias: String) {
+    private val prefs = context.getSharedPreferences(alias, Context.MODE_PRIVATE)
+    private fun store() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+    private fun key(): SecretKey {
+        val ks = store()
+        (ks.getKey(alias, null) as? SecretKey)?.let { return it }
+        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
+            init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setKeySize(256).setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
+        }.generateKey()
+    }
+    @Synchronized fun save(value: String) {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key())
+        require(cipher.iv.size == 12)
+        val encrypted = cipher.iv + cipher.doFinal(value.toByteArray(Charsets.UTF_8))
+        check(prefs.edit().putString("sealed", Base64.getEncoder().encodeToString(encrypted)).commit())
+    }
+    fun hasSaved(): Boolean = prefs.contains("sealed")
+    @Synchronized fun load(): String? {
+        val value = prefs.getString("sealed", null) ?: return null
+        val bytes = Base64.getDecoder().decode(value)
+        require(bytes.size in 29..4096)
+        val k = store().getKey(alias, null) as? SecretKey ?: throw IOException("Credential unavailable")
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, k, GCMParameterSpec(128, bytes.copyOfRange(0, 12)))
+        return String(cipher.doFinal(bytes.copyOfRange(12, bytes.size)), Charsets.UTF_8)
+    }
+    @Synchronized fun clear() {
+        store().deleteEntry(alias)
+        check(prefs.edit().clear().commit())
+    }
+}
+
+internal object Tls {
+    private const val ALIAS = "aurahud.puck.tls.v1"
+    private fun store() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+    fun identity(): Pair<SSLContext, ByteArray> {
+        val ks = store()
+        if (!ks.containsAlias(ALIAS)) {
+            KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_RSA, "AndroidKeyStore").apply {
+                initialize(KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
+                    .setKeySize(2048)
+                    .setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA384, KeyProperties.DIGEST_SHA512)
+                    .setSignaturePaddings(KeyProperties.SIGNATURE_PADDING_RSA_PKCS1, KeyProperties.SIGNATURE_PADDING_RSA_PSS)
+                    .setCertificateSubject(X500Principal("CN=AuraHUD Puck"))
+                    .setCertificateNotBefore(Date(System.currentTimeMillis() - 86_400_000))
+                    .setCertificateNotAfter(Date(System.currentTimeMillis() + 315_360_000_000L))
+                    .build())
+            }.generateKeyPair()
+        }
+        val loaded = store()
+        val certificate = loaded.getCertificate(ALIAS) as X509Certificate
+        val km = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
+        km.init(loaded, null)
+        val ctx = SSLContext.getInstance("TLS").apply { init(km.keyManagers, null, null) }
+        return ctx to Wire.fingerprint(certificate.encoded)
+    }
+    fun clearIdentity() { store().deleteEntry(ALIAS) }
+    fun client(pin: ByteArray): SSLContext {
+        require(pin.size == 32)
+        val trust = object : X509TrustManager {
+            override fun getAcceptedIssuers() = emptyArray<X509Certificate>()
+            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                throw CertificateException("Client certificate not accepted")
+            }
+            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                val cert = chain?.firstOrNull() ?: throw CertificateException("No certificate")
+                cert.checkValidity()
+                if (!Wire.same(pin, Wire.fingerprint(cert.encoded))) throw CertificateException("Pin mismatch")
+            }
+        }
+        return SSLContext.getInstance("TLS").apply { init(null, arrayOf<TrustManager>(trust), null) }
+    }
+    fun configure(socket: SSLSocket) {
+        socket.enabledProtocols = socket.supportedProtocols.filter { it == "TLSv1.2" || it == "TLSv1.3" }.toTypedArray()
+        socket.soTimeout = 8000
+    }
+}
+
+internal data class LanEndpoint(val name: String, val address: Inet4Address, val port: Int)
+internal object Lan {
+    fun wifi(context: Context): Pair<Network, Inet4Address>? {
+        val manager = context.getSystemService(ConnectivityManager::class.java) ?: return null
+        for (network in manager.allNetworks) {
+            if (manager.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true) continue
+            val address = manager.getLinkProperties(network)?.linkAddresses?.map { it.address }
+                ?.filterIsInstance<Inet4Address>()?.firstOrNull { local(it) } ?: continue
+            return network to address
+        }
+        return null
+    }
+    fun local(address: InetAddress): Boolean = address is Inet4Address &&
+        (address.isSiteLocalAddress || address.isLinkLocalAddress) && !address.isLoopbackAddress
+    fun connect(context: Context, endpoint: LanEndpoint, code: PairCode): SSLSocket {
+        require(local(endpoint.address) && endpoint.port in 1..65535)
+        val network = wifi(context)?.first ?: throw IOException("Wi-Fi unavailable")
+        val plain = network.socketFactory.createSocket()
+        try {
+            plain.connect(InetSocketAddress(endpoint.address, endpoint.port), 4000)
+            val socket = Tls.client(code.pin).socketFactory.createSocket(
+                plain, endpoint.address.hostAddress, endpoint.port, true) as SSLSocket
+            Tls.configure(socket)
+            socket.startHandshake() // pin validation completes before the secret is sent
+            return socket
+        } catch (e: Exception) {
+            runCatching { plain.close() }
+            throw e
+        }
+    }
+    @Suppress("DEPRECATION")
+    fun discover(context: Context, name: String? = null, timeoutMs: Long = 5000): List<LanEndpoint> {
+        val nsd = context.getSystemService(NsdManager::class.java) ?: return emptyList()
+        val queue = LinkedBlockingQueue<NsdServiceInfo>(32)
+        val results = LinkedHashMap<String, LanEndpoint>()
+        val start = CountDownLatch(1)
+        val listener = object : NsdManager.DiscoveryListener {
+            override fun onDiscoveryStarted(serviceType: String) { start.countDown() }
+            override fun onDiscoveryStopped(serviceType: String) { start.countDown() }
+            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) { start.countDown() }
+            override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
+            override fun onServiceFound(info: NsdServiceInfo) {
+                if (name == null || name == info.serviceName) queue.offer(info)
+            }
+            override fun onServiceLost(info: NsdServiceInfo) = Unit
+        }
+        val wifi = context.applicationContext.getSystemService(WifiManager::class.java)
+        // Old Android versions require a temporary multicast lock while discovering.
+        val lock = if (Build.VERSION.SDK_INT < 33) wifi?.createMulticastLock("AuraHUD-discovery") else null
+        try {
+            lock?.acquire()
+            nsd.discoverServices(Wire.SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
+            start.await(1000, TimeUnit.MILLISECONDS)
+            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+            while (System.nanoTime() < deadline && results.size < 16) {
+                val remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime()).coerceAtLeast(1)
+                val info = queue.poll(remaining, TimeUnit.MILLISECONDS) ?: break
+                if (info.serviceName in results) continue
+                val resolved = LinkedBlockingQueue<NsdServiceInfo>(1)
+                val done = CountDownLatch(1)
+                nsd.resolveService(info, object : NsdManager.ResolveListener {
+                    override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) { done.countDown() }
+                    override fun onServiceResolved(serviceInfo: NsdServiceInfo) { resolved.offer(serviceInfo); done.countDown() }
+                })
+                if (!done.await(remaining.coerceAtMost(2500), TimeUnit.MILLISECONDS)) break
+                val service = resolved.poll() ?: continue
+                val address = service.host as? Inet4Address ?: continue
+                if (!local(address) || service.port !in 1..65535) continue
+                results[service.serviceName] = LanEndpoint(service.serviceName, address, service.port)
+                if (name != null) break
+            }
+        } finally {
+            runCatching { nsd.stopServiceDiscovery(listener) }
+            runCatching { if (lock?.isHeld == true) lock.release() }
+        }
+        return results.values.toList()
+    }
+}
