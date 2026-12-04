@@ -10,7 +10,7 @@ import io.github.superl3.aurahud.renderer.HudPlacement
 /** A2 presentation-only entry. M/C own all input and idle policy. */
 internal class NativeRenderBinding(
     activity: ComponentActivity,
-    trackingSink: NativeTrackingSink?,
+    trackingSink: () -> NativeTrackingSink?,
     onHide: () -> Unit,
     onFailure: (String) -> Unit
 ) : AutoCloseable {

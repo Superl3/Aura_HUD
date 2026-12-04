@@ -13,12 +13,15 @@ import io.github.superl3.aurahud.contract.NativeTrackingSink
  * Interruption callback is on Main, possibly during already-resumed construction. */
 class NativeHudHost(
     private val activity: ComponentActivity,
-    trackingSink: NativeTrackingSink?,
+    trackingSinkProvider: () -> NativeTrackingSink?,
     private val onInterruption: (HudRendererInterruption) -> Unit
 ) : AutoCloseable, DefaultLifecycleObserver {
+    constructor(activity: ComponentActivity, trackingSink: NativeTrackingSink?,
+                onInterruption: (HudRendererInterruption) -> Unit) :
+        this(activity, { trackingSink }, onInterruption)
     private val presentation=LivePresentation(HudPresentation(activity.resources.configuration.locales[0]))
     private var closed=false
-    private val native=NativeHudRenderer(activity,trackingSink) { reason ->
+    private val native=NativeHudRenderer(activity,trackingSinkProvider) { reason ->
         if (!closed && presentation.fail()) onInterruption(reason)
     }
     init {

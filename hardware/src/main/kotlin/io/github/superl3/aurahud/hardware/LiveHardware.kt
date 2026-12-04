@@ -12,40 +12,63 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.channels.BufferOverflow
 import java.io.Closeable
 
-/** M owns lifecycle and session configuration. This class never creates a session. */
+/** M owns lifecycle, user initiation and session configuration; B never creates an XR session. */
 class LiveHardware internal constructor(private val context: Context,
-    gestures: GestureConfig, pinch: PinchConfig): HardwareProvider, Closeable {
+    gestures: GestureConfig, pinch: PinchConfig,
+    private val microphone: MicrophoneLeaseProvider): HardwareProvider, Closeable {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val active = MutableStateFlow<Long?>(null)
     private val lock = Any()
     private var generation = 0L
     private var closed = false
     private var trackingJob: Job? = null
-    private var native = false
-    private var headExpected = false
-    private var handExpected = false
-    private var trackingAttachedAt = 0L
     private var managed = false
-    private var lastHead = 0L
-    private val lastHand = mutableMapOf<HandSide,Long>()
     private val state = MutableStateFlow(HardwareCapabilities(origin=DataOrigin.DEVICE))
     override val capabilities = state.asStateFlow()
     private val poseBus = MutableSharedFlow<HeadPose>(extraBufferCapacity=1,onBufferOverflow=BufferOverflow.DROP_OLDEST)
-    private val eventBus = MutableSharedFlow<InputEvent>(extraBufferCapacity=16,onBufferOverflow=BufferOverflow.DROP_OLDEST)
+    private data class ScopedInput(val foreground: Long, val native: TrackingGeneration?, val event: InputEvent)
+    private val eventBus = MutableSharedFlow<ScopedInput>(extraBufferCapacity=16,onBufferOverflow=BufferOverflow.DROP_OLDEST)
+    private val trackingState = MutableStateFlow(TrackingSnapshot())
+    /** Authoritative nullable pose and gesture availability; consume instead of replaying poses(). */
+    val tracking = trackingState.asStateFlow()
     private val handState = MutableStateFlow<Map<HandSide,HandSample>>(emptyMap())
     val hands = handState.asStateFlow()
-    private val headDetector = HeadGestureDetector(gestures)
-    private val pinchDetectors = HandSide.entries.associateWith { PinchDetector(pinch) }
     private val gate = InputGate()
     private val pad = TouchpadInput()
     private val headPermission = "android.permission.HEAD_TRACKING"
     private val handPermission = "android.permission.HAND_TRACKING"
     private fun permitted(p: String) = context.checkSelfPermission(p)==PackageManager.PERMISSION_GRANTED
-    private val media = AndroidMedia(context,active,::permitted,::mediaStatus,::mediaIdle)
+    private val media = AndroidMedia(context,active,::permitted,::mediaStatus,::mediaIdle,microphone)
     override val audio = media.audio
     override val camera = media.camera
-    override val headPose = object: HeadPoseProvider { override fun poses()=poseBus.asSharedFlow() }
-    override val input = object: InputProvider { override fun events()=eventBus.asSharedFlow() }
+    override val headPose = object: HeadPoseProvider {
+        override fun poses()=poseBus.filter { p -> synchronized(lock) {
+            active.value!=null && tracker.snapshot.headPose==p &&
+                SystemClock.elapsedRealtimeNanos()-p.monotonicNanos in 0..MAX_SAMPLE_GAP
+        } }
+    }
+    override val input = object: InputProvider {
+        override fun events()=eventBus.filter { item -> synchronized(lock) {
+            val s=tracker.snapshot
+            active.value==item.foreground &&
+                SystemClock.elapsedRealtimeNanos()-item.event.monotonicNanos in 0..MAX_SAMPLE_GAP &&
+                when(item.event.source) {
+                    InputSource.HEAD_GESTURE -> s.generation===item.native && s.headOrientationUsable
+                    InputSource.HAND_TRACKING -> s.generation===item.native && s.pinchHands.isNotEmpty()
+                    else -> true
+                }
+        } }.map { it.event }
+    }
+    private val mailbox = NativeTrackingMailbox()
+    private val tracker = TrackingController(gestures,pinch,SystemClock::elapsedRealtimeNanos,
+        { permitted(headPermission) to permitted(handPermission) },
+        { snapshot ->
+            trackingState.value=snapshot
+            handState.value=snapshot.handSamples
+            state.update { it.copy(headPose=snapshot.headAvailability,handTracking=snapshot.handAvailability) }
+        },
+        { poseBus.tryEmit(it) },
+        { source,kind,time -> dispatch(source,kind,time) })
 
     private fun mediaStatus(g: Long,camera: Boolean,s: Availability) = synchronized(lock) {
         if(active.value==g) state.update { if(camera) it.copy(camera=s) else it.copy(microphone=s) }
@@ -56,43 +79,56 @@ class LiveHardware internal constructor(private val context: Context,
             else if(!camera && it.microphone==Availability.AVAILABLE) it.copy(microphone=Availability.UNKNOWN) else it
         }
     }
-    /** Call after explicit foreground activation; no capture until a consumer collects. */
+
+    /** Activate before starting the native owner; media only opens on explicit collection. */
     fun start(): Long = synchronized(lock) {
         check(!closed)
         active.value?.let { return@synchronized it }
         generation++
-        active.value=generation
         state.value=HardwareCapabilities(origin=DataOrigin.DEVICE)
+        active.value=generation
+        tracker.start()
+        mailbox.reset(generation)
         generation
     }
+
     fun stop() = synchronized(lock) {
         active.value=null
+        mailbox.reset(null)
         trackingJob?.cancel(); trackingJob=null
-        native=false; managed=false; headExpected=false; handExpected=false; trackingAttachedAt=0
-        resetTracking()
+        managed=false
+        tracker.stop()
         gate.reset(); pad.disconnect(); pad.reset()
         state.value=HardwareCapabilities(origin=DataOrigin.DEVICE)
     }
     override fun close() = synchronized(lock) {
-        if(!closed) { stop(); closed=true; scope.cancel() }
+        if(!closed) { stop(); closed=true; mailbox.signal.close(); scope.cancel() }
     }
-    private fun resetTracking() {
-        lastHead=0; lastHand.clear(); handState.value=emptyMap()
-        headDetector.reset(); pinchDetectors.values.forEach { it.reset() }
+
+    /** Bind a fresh sink to start()'s foreground token. Rebind on each activation, never retag old callbacks. */
+    fun nativeTrackingSink(foregroundToken: Long): NativeTrackingSink = synchronized(lock) {
+        check(!closed && active.value==foregroundToken && !managed)
+        mailbox.sink(foregroundToken)
     }
+
+    /** User-initiated neutral calibration; no calibration without a current usable orientation. */
+    fun calibrateNeutral(): Boolean = synchronized(lock) { tracker.calibrateNeutral() }
+
     fun configureTouchpad(mapping: PadMapping?) = synchronized(lock) {
+        if(active.value==null) return@synchronized
         pad.configure(mapping)
         state.update { it.copy(touchpad=if(pad.mappedDevicePresent()) Availability.UNKNOWN else Availability.UNAVAILABLE) }
     }
-    /** D/M must acquire this lease BEFORE starting SpeechRecognizer and close AFTER stopping it. */
+    /** Legacy-only convenience: uses the SAME injected arbiter. Do not call around D2. */
+    @Deprecated("D2 acquires its injected MicrophoneLeaseProvider internally; do not double-acquire")
     fun tryAcquireExternalMicrophone(): Closeable? = synchronized(lock) {
-        if(active.value==null || !permitted(android.Manifest.permission.RECORD_AUDIO) ||
-            !media.audioBusy.compareAndSet(false,true)) return@synchronized null
-        val released=java.util.concurrent.atomic.AtomicBoolean()
-        Closeable { if(released.compareAndSet(false,true)) media.audioBusy.set(false) }
+        if(active.value==null || !permitted(android.Manifest.permission.RECORD_AUDIO)) return@synchronized null
+        val lease=microphone.tryAcquire(MicrophoneUse.SPEECH_RECOGNIZER) ?: return@synchronized null
+        Closeable { lease.close() }
     }
+
     fun diagnostics(): List<PadDiagnostic> = synchronized(lock) { pad.diagnostics() }
-    fun cameraFormats(): List<CameraFormat> = if(permitted(android.Manifest.permission.CAMERA)) {
+    fun cameraFormats(): List<CameraFormat> = if(active.value!=null && permitted(android.Manifest.permission.CAMERA)) {
         runCatching { media.formats() }.getOrDefault(emptyList())
     } else emptyList()
     fun onMotionEvent(e: MotionEvent): Boolean = synchronized(lock) {
@@ -104,29 +140,39 @@ class LiveHardware internal constructor(private val context: Context,
         } else false
     }
     private fun dispatch(source: InputSource,kind: InputKind,time: Long): Boolean {
+        val foreground=active.value ?: return false
         val event=InputEvent(source,kind,time)
-        return gate.accept(event) && eventBus.tryEmit(event)
+        return gate.accept(event) && eventBus.tryEmit(ScopedInput(foreground,tracker.snapshot.generation,event))
     }
 
-    /** Call with the already configured M-owned Session (SPATIAL and/or BOTH). */
-    fun attachManaged(session: Session, headEnabled: Boolean, handEnabled: Boolean) = synchronized(lock) {
+    /** Attach only the already configured M-owned managed Session.
+     * Disabled configuration is not evidence of lack of support: pass false only for known unsupported.
+     */
+    fun attachManaged(session: Session, headEnabled: Boolean, handEnabled: Boolean,
+        headSupported: Boolean? = if(headEnabled) true else null,
+        handSupported: Boolean? = if(handEnabled) true else null) = synchronized(lock) {
         val g=active.value ?: return@synchronized
-        check(!native && !managed)
+        check(!managed && !mailbox.hasSession() && tracker.snapshot.generation==null)
+        require(!headEnabled || headSupported==true)
+        require(!handEnabled || handSupported==true)
         managed=true
-        headExpected=headEnabled; handExpected=handEnabled
-        trackingAttachedAt=SystemClock.elapsedRealtimeNanos()
+        mailbox.reset(null)
+        tracker.attachManaged(headSupported,handSupported)
         trackingJob=scope.launch {
             supervisorScope {
                 if(headEnabled) launch {
                     try {
                         ArDevice.getInstance(session).state.collect { st ->
-                            val pose=st.devicePose
-                            acceptHead(g,if(st.trackingState==TrackingState.TRACKING)
-                                JointPose(pose.translation.x,pose.translation.y,pose.translation.z,
-                                    pose.rotation.x,pose.rotation.y,pose.rotation.z,pose.rotation.w) else null)
+                            val p=st.devicePose
+                            val sample=if(st.trackingState==TrackingState.TRACKING)
+                                JointPose(p.translation.x,p.translation.y,p.translation.z,
+                                    p.rotation.x,p.rotation.y,p.rotation.z,p.rotation.w).toTrackingSample() else null
+                            synchronized(lock) {
+                                if(active.value==g && managed) tracker.managedHead(sample,SystemClock.elapsedRealtimeNanos())
+                            }
                         }
                     } catch(e:CancellationException){throw e}
-                    catch(_:Exception){trackingFailure(g,null)}
+                    catch(_:Exception){managedFailure(g,null)}
                 }
                 if(handEnabled) HandSide.entries.forEach { side -> launch {
                     try {
@@ -135,87 +181,38 @@ class LiveHardware internal constructor(private val context: Context,
                             val joints=if(st.trackingState==TrackingState.TRACKING) st.handJoints.mapValues { (_,p) ->
                                 JointPose(p.translation.x,p.translation.y,p.translation.z,p.rotation.x,p.rotation.y,p.rotation.z,p.rotation.w)
                             }.mapKeys { it.key.name } else null
-                            acceptHand(g,side,joints)
+                            val sample=joints?.let { NativeHandSample(true,it["THUMB_TIP"]?.toTrackingSample(),
+                                it["INDEX_TIP"]?.toTrackingSample()) }
+                            synchronized(lock) {
+                                if(active.value==g && managed)
+                                    tracker.managedHand(side,sample,SystemClock.elapsedRealtimeNanos(),joints)
+                            }
                         }
                     } catch(e:CancellationException){throw e}
-                    catch(_:Exception){trackingFailure(g,side)}
+                    catch(_:Exception){managedFailure(g,side)}
                 } }
             }
         }
     }
-    /** Existing native session owner supplies tracked LOCAL-relative poses, no second XR session. */
-    fun attachNative(headSupported: Boolean, handSupported: Boolean): Long? = synchronized(lock) {
-        val g=active.value ?: return@synchronized null
-        check(!managed && !native)
-        native=true
-        headExpected=headSupported; handExpected=handSupported
-        trackingAttachedAt=SystemClock.elapsedRealtimeNanos()
-        state.update { it.copy(headPose=if(headSupported) Availability.UNKNOWN else Availability.UNAVAILABLE,
-            handTracking=if(handSupported) Availability.UNKNOWN else Availability.UNAVAILABLE) }
-        g
+
+    private fun managedFailure(g: Long,side: HandSide?) = synchronized(lock) {
+        if(active.value==g && managed) tracker.managedFailure(side)
     }
-    fun nativeHead(token: Long, pose: JointPose?) = synchronized(lock) {
-        if(native && headExpected) acceptHead(token,pose)
-    }
-    fun nativeHand(token: Long, side: HandSide, joints: Map<String,JointPose>?) = synchronized(lock) {
-        if(native && handExpected) acceptHand(token,side,joints)
-    }
-    private fun acceptHead(g: Long,p: JointPose?) = synchronized(lock) {
-        if(active.value!=g) return@synchronized
-        val permission=permitted(headPermission)
-        val now=SystemClock.elapsedRealtimeNanos()
-        val pose=if(permission && p!=null) normalizedPose(p,now) else null
-        state.update { it.copy(headPose=if(!permission) Availability.PERMISSION_REQUIRED
-            else if(pose==null) Availability.UNAVAILABLE else Availability.AVAILABLE) }
-        if(pose==null) { lastHead=0; headDetector.reset() }
-        else {
-            lastHead=now; poseBus.tryEmit(pose)
-            headDetector.sample(pitchDegrees(pose),now)?.let { dispatch(InputSource.HEAD_GESTURE,it,now) }
-        }
-    }
-    private fun acceptHand(g: Long,side: HandSide,joints: Map<String,JointPose>?) = synchronized(lock) {
-        if(active.value!=g) return@synchronized
-        val permission=permitted(handPermission)
-        val now=SystemClock.elapsedRealtimeNanos()
-        val valid=if(permission) joints?.filterValues { normalizedPose(it,now)!=null } else null
-        val sample=valid?.takeIf { it.isNotEmpty() }?.let { HandSample(it.toMap(),now) }
-        if(sample==null) { lastHand.remove(side); handState.update { it-side } }
-        else { lastHand[side]=now; handState.update { it+(side to sample) } }
-        state.update { it.copy(handTracking=if(!permission) Availability.PERMISSION_REQUIRED
-            else if(lastHand.isEmpty()) Availability.UNAVAILABLE else Availability.AVAILABLE) }
-        if(pinchDetectors.getValue(side).sample(pinchDistance(sample),now)) dispatch(InputSource.HAND_TRACKING,InputKind.SELECT,now)
-    }
-    private fun trackingFailure(g: Long,side: HandSide?) = synchronized(lock) {
-        if(active.value!=g) return@synchronized
-        if(side==null) {
-            acceptHead(g,null)
-            if(permitted(headPermission)) state.update { it.copy(headPose=Availability.ERROR) }
-        } else {
-            acceptHand(g,side,null)
-            if(permitted(handPermission) && lastHand.isEmpty()) state.update { it.copy(handTracking=Availability.ERROR) }
-        }
-    }
-    /** M may call after permission result; polling also detects revocation and stale tracking. */
+
+    /** Permission-result callback and runtime refresh; does not start capture. */
     fun refresh() {
         val g=active.value ?: return
+        synchronized(lock) {
+            if(active.value!=g) return
+            tracker.refresh()
+            if(pad.hasMapping() && !pad.mappedDevicePresent()) {
+                pad.disconnect(); state.update { it.copy(touchpad=Availability.UNAVAILABLE) }
+            }
+        }
         val mic=media.microphoneCandidate()
         val cam=media.cameraCandidate()
         synchronized(lock) {
             if(active.value!=g) return
-            val now=SystemClock.elapsedRealtimeNanos()
-            val hp=permitted(headPermission); val hand=permitted(handPermission)
-            if(!hp || (headExpected && now-(if(lastHead!=0L) lastHead else trackingAttachedAt)>MAX_SAMPLE_GAP && state.value.headPose in setOf(Availability.UNKNOWN,Availability.AVAILABLE))) {
-                lastHead=0; headDetector.reset()
-                state.update { it.copy(headPose=if(!hp) Availability.PERMISSION_REQUIRED else Availability.UNAVAILABLE) }
-            }
-            for(side in HandSide.entries) if(!hand || lastHand[side]?.let { now-it>MAX_SAMPLE_GAP }==true) {
-                lastHand.remove(side); handState.update { it-side }; pinchDetectors.getValue(side).reset()
-            }
-            if(!hand || (lastHand.isEmpty() && (state.value.handTracking==Availability.AVAILABLE || (handExpected && now-trackingAttachedAt>MAX_SAMPLE_GAP && state.value.handTracking==Availability.UNKNOWN))))
-                state.update { it.copy(handTracking=if(!hand) Availability.PERMISSION_REQUIRED else Availability.UNAVAILABLE) }
-            if(pad.hasMapping() && !pad.mappedDevicePresent()) {
-                pad.disconnect(); state.update { it.copy(touchpad=Availability.UNAVAILABLE) }
-            }
             state.update {
                 fun probe(current: Availability, candidate: Availability): Availability =
                     if(candidate==Availability.UNKNOWN && current in listOf(Availability.AVAILABLE,Availability.ERROR)) current else candidate
@@ -223,7 +220,29 @@ class LiveHardware internal constructor(private val context: Context,
             }
         }
     }
+
     init {
+        scope.launch(Dispatchers.Default) {
+            for(ignored in mailbox.signal) {
+                val batch=mailbox.drain()
+                synchronized(lock) {
+                    if(batch.token==null || active.value!=batch.token || managed || !mailbox.current(batch)) return@synchronized
+                    val current=tracker.snapshot.generation
+                    if(current!=null && current!==batch.session?.generation) tracker.onTrackingEnded(current)
+                    batch.session?.let(tracker::onTrackingStarted)
+                    if(batch.gap) tracker.discontinuity()
+                }
+                for(frame in batch.frames) synchronized(lock) {
+                    if(active.value==batch.token && !managed && mailbox.current(batch)) tracker.onTrackingFrame(frame)
+                }
+            }
+        }
+        scope.launch(Dispatchers.Default) {
+            while(isActive) {
+                synchronized(lock) { if(active.value!=null) tracker.refresh() }
+                delay(25)
+            }
+        }
         scope.launch(Dispatchers.IO) {
             while(isActive) { refresh(); delay(250) }
         }

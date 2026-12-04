@@ -20,5 +20,6 @@ android {
 dependencies {
     implementation(project(":core-contract"))
     implementation(libs.activity)
+    implementation(libs.coroutines.android)
     testImplementation(libs.junit)
 }

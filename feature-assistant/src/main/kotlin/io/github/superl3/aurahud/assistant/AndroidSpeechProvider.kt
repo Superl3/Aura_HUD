@@ -16,7 +16,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 
 /** On-device recognizer only; no implicit online service fallback or raw PCM collection. */
-class AndroidSpeechProvider(context: Context, private val gate: MicrophoneGate) : SpeechProvider {
+class AndroidSpeechProvider(context: Context, private val gate: MicrophoneLeaseProvider) : SpeechProvider {
     private val app = context.applicationContext
 
     private fun intent(language: String) = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
@@ -33,10 +33,10 @@ class AndroidSpeechProvider(context: Context, private val gate: MicrophoneGate) 
     }
 
     override fun transcribe(audio: AudioSource, languageTag: String): Flow<TranscriptData> = flow {
-        if (audio !== RecognizerOwnedAudio) throw AssistantException(AssistantIssue.PCM_UNSUPPORTED)
+        if (audio !== RecognizerAudioSource && audio !== RecognizerOwnedAudio) throw AssistantException(AssistantIssue.PCM_UNSUPPORTED)
         val language = speechLanguage(languageTag)
             ?: throw AssistantException(AssistantIssue.LANGUAGE_UNSUPPORTED)
-        val lease = gate.tryAcquire(MicOwner.SPEECH_RECOGNIZER)
+        val lease = gate.tryAcquire(MicrophoneUse.SPEECH_RECOGNIZER)
             ?: throw AssistantException(AssistantIssue.MIC_BUSY)
         val events = Channel<TranscriptData>(Channel.CONFLATED)
         var recognizer: SpeechRecognizer? = null
@@ -73,12 +73,16 @@ class AndroidSpeechProvider(context: Context, private val gate: MicrophoneGate) 
             while (true) {
                 val remainingMs = (deadline - System.nanoTime()) / 1_000_000L
                 if (remainingMs <= 0) throw AssistantException(AssistantIssue.TIMEOUT)
-                val event = withTimeoutOrNull(remainingMs) { events.receiveCatching() }
-                    ?: throw AssistantException(AssistantIssue.TIMEOUT)
+                if (app.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
+                    throw AssistantException(AssistantIssue.PERMISSION_REQUIRED)
+                val event = withTimeoutOrNull(minOf(remainingMs, 200L)) { events.receiveCatching() }
+                    ?: continue
                 if (event.isClosed) {
                     event.exceptionOrNull()?.let { throw it }
                     break
                 }
+                if (app.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
+                    throw AssistantException(AssistantIssue.PERMISSION_REQUIRED)
                 emit(event.getOrThrow())
             }
         } catch (e: SecurityException) {
@@ -87,13 +91,14 @@ class AndroidSpeechProvider(context: Context, private val gate: MicrophoneGate) 
             throw AssistantException(AssistantIssue.SPEECH_UNAVAILABLE)
         } finally {
             events.cancel()
-            try {
-                withContext(NonCancellable + Dispatchers.Main.immediate) {
-                    recognizer?.let { r ->
-                        try { r.cancel() } finally { r.destroy() }
-                    }
+            // Quarantine the shared lease if vendor teardown throws; never let a
+            // new AudioRecord/recognizer start while cleanup is uncertain.
+            withContext(NonCancellable + Dispatchers.Main.immediate) {
+                recognizer?.let { r ->
+                    try { r.cancel() } finally { r.destroy() }
                 }
-            } finally { lease.close() }
+                lease.close()
+            }
         }
     }
 
@@ -102,7 +107,7 @@ class AndroidSpeechProvider(context: Context, private val gate: MicrophoneGate) 
         if (!userApproved) return ProviderResult.Unavailable(AssistantIssue.CONSENT_REQUIRED.name)
         val language = speechLanguage(languageTag)
             ?: return ProviderResult.Unavailable(AssistantIssue.LANGUAGE_UNSUPPORTED.name)
-        val lease = gate.tryAcquire(MicOwner.SPEECH_RECOGNIZER)
+        val lease = gate.tryAcquire(MicrophoneUse.SPEECH_RECOGNIZER)
             ?: return ProviderResult.Unavailable(AssistantIssue.MIC_BUSY.name)
         var recognizer: SpeechRecognizer? = null
         val result = CompletableDeferred<ProviderResult<Unit>>()
@@ -128,9 +133,10 @@ class AndroidSpeechProvider(context: Context, private val gate: MicrophoneGate) 
         catch (_: Exception) { ProviderResult.Failure(AssistantIssue.SERVICE_ERROR.name) }
         finally {
             result.cancel()
-            try {
-                withContext(NonCancellable + Dispatchers.Main.immediate) { recognizer?.destroy() }
-            } finally { lease.close() }
+            withContext(NonCancellable + Dispatchers.Main.immediate) {
+                recognizer?.destroy()
+                lease.close()
+            }
         }
     }
 

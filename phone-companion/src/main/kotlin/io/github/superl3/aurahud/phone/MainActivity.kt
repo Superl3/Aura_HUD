@@ -2,6 +2,7 @@ package io.github.superl3.aurahud.phone
 
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.ClipboardManager
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.Handler
@@ -69,6 +70,13 @@ class MainActivity : ComponentActivity() {
             importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO
             container.addView(this)
         }
+        button(R.string.paste_pairing_code) {
+            val clip = getSystemService(ClipboardManager::class.java)?.primaryClip
+            val value = clip?.takeIf { it.itemCount == 1 }?.getItemAt(0)?.text?.toString()?.trim()
+            val parsed = value?.let { runCatching { PairCode.parse(it) }.getOrNull() }
+            if (parsed == null) toast(R.string.bad_code)
+            else { code.setText(value); parsed.secret.fill(0) }
+        }
         button(R.string.pair) {
             if (PhoneLink.saved(this)) { toast(R.string.forget_first); return@button }
             val parsed = runCatching { PairCode.parse(code.text.toString()) }.getOrNull()
@@ -120,7 +128,7 @@ class MainActivity : ComponentActivity() {
         fun send(kind: TextKind) {
             val value = text.text.toString()
             if (value.isBlank() || value.length > 4096) { toast(R.string.invalid_text); return }
-            if (PhoneLink.send(Payload.Text(kind, value))) { text.text.clear(); toast(R.string.queued) }
+            if (PhoneLink.send(Payload.Text(kind, value))) { toast(R.string.queued) }
             else toast(R.string.failed)
         }
         button(R.string.send_memo) { send(TextKind.MEMO) }

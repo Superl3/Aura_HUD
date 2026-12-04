@@ -12,15 +12,20 @@ import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import io.github.superl3.aurahud.assistant.AssistantController
+import io.github.superl3.aurahud.assistant.AssistantMode
+import io.github.superl3.aurahud.transport.CompanionTextKind
+import android.content.pm.PackageManager
 import io.github.superl3.aurahud.assistant.AssistantModule
 import io.github.superl3.aurahud.assistant.SessionGeminiSettings
 import io.github.superl3.aurahud.contract.*
 import io.github.superl3.aurahud.renderer.HudPlacement
+import io.github.superl3.aurahud.hardware.HardwareModule
+import io.github.superl3.aurahud.hardware.LiveHardware
+import io.github.superl3.aurahud.transport.PuckCompanionTransport
 import io.github.superl3.aurahud.utility.UtilityController
 import io.github.superl3.aurahud.utility.UtilityFeature
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.flow.flow
 import java.util.Locale
 
 /** Real app composition. Activities share the process microphone arbiter and A's XR gate.
@@ -40,7 +45,13 @@ abstract class HudActivity : ComponentActivity() {
     private lateinit var settings: AppSettings
     private lateinit var assistant: AssistantController
     private val credentials = SessionGeminiSettings()
-    private val bindings = ProductionBindings()
+    private lateinit var bindings: ProductionBindings
+    protected var hardware: LiveHardware? = null
+        private set
+    private var hardwareInput: Job? = null
+    private var phone: PuckCompanionTransport? = null
+    private val phoneOwner = Any()
+    private var speechConsent: HudOwnerLease? = null
     private var ticker: Job? = null
     private var memoLoad: Job? = null
     private var companionJob: Job? = null
@@ -69,21 +80,24 @@ abstract class HudActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // No automatic capture, download, connection or external request on creation.
         settings = AppSettings(this)
+        hardware = HardwareModule.create(this, ProcessResources.microphone)
+        phone = ProcessPhone.acquire(this, phoneOwner)
+        bindings = ProductionBindings(hardware = hardware, companion = phone)
         utility = UtilityFeature.create(this, ownership)
         utility.setLocale(Locale.forLanguageTag(settings.language))
-        val unavailableSpeech = object : SpeechProvider {
-            override fun transcribe(audio: AudioSource, languageTag: String) =
-                flow<TranscriptData> { error("SHARED_MIC_PROVIDER_REQUIRED") }
-        }
-        assistant = AssistantController(uiScope, unavailableSpeech, RecognizerAudioSource,
+        val speech = AssistantModule.createSpeech(this, bindings.microphone)
+        assistant = AssistantController(uiScope, speech, RecognizerAudioSource,
             AssistantModule.createTranslation(), AssistantModule.createAssistant(this, credentials))
         composition = LiveComposition(utility, SystemClock::elapsedRealtime, ::present,
             CompanionBoundary(bindings::authenticatedState),
             assistantStarted = { _, _ -> }, assistantCleared = ::clearAssistant,
-            assistantSelected = { openControls() },
+            assistantSelected = ::assistantSelect,
             assistantInitial = { feature -> HudContent.Message(
-                if (feature == FeatureId.ASSISTANT) localized("Type a question in Controls", "설정에서 질문을 입력하세요")
-                else localized("Unavailable — ", "사용 불가 — ") + bindings.capability(feature).reasonCode,
+                when (feature) {
+                    FeatureId.ASSISTANT -> localized("Type a question in Controls", "설정에서 질문을 입력하세요")
+                    FeatureId.VOICE, FeatureId.CONVERSATE -> localized("Open controls to approve microphone", "설정에서 마이크 사용을 승인하세요")
+                    else -> localized("Translation backend not approved", "번역 백엔드 미승인")
+                },
                 DataOrigin.DEVICE) },
             ownership = ownership, utilityLeaseChanged = ::collectUtilityPresentation)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -106,7 +120,9 @@ abstract class HudActivity : ComponentActivity() {
 
     protected fun localized(en: String, ko: String) = if (settings.language == "ko-KR") ko else en
     protected fun placement(): HudPlacement = settings.placement
-    protected fun nativeTrackingSink(): NativeTrackingSink? = bindings.nativeTracking
+    /** Called on Main by A2 at each new foreground epoch, not on the XR worker. */
+    protected fun nativeTrackingSink(): NativeTrackingSink? =
+        hardware?.let { it.nativeTrackingSink(it.start()) }
     protected abstract fun activateBackend()
     protected abstract fun drawBackend(state: HudState)
     protected abstract fun applyPlacement(value: HudPlacement)
@@ -119,6 +135,7 @@ abstract class HudActivity : ComponentActivity() {
         super.onResume()
         foreground = true
         ready = false
+        hardware?.start()
         composition.resume()
         // Run after Android's RESUMED lifecycle dispatch (HudHost is itself an observer).
         handler.post {
@@ -148,6 +165,14 @@ abstract class HudActivity : ComponentActivity() {
         companionJob = bindings.companion?.let { transport ->
             uiScope.launch { transport.authenticatedState.collect { composition.companionChanged() } }
         }
+        hardwareInput?.cancel()
+        hardwareInput = hardware?.let { hw ->
+            uiScope.launch {
+                hw.input.events().collect { event ->
+                    if (foreground && ready && !switching) composition.input(event)
+                }
+            }
+        }
         processPending()
     }
     protected fun rendererHide() { if (::composition.isInitialized) composition.hide() }
@@ -160,6 +185,8 @@ abstract class HudActivity : ComponentActivity() {
             errorCode = code
             failed = true
             ready = false
+            hardwareInput?.cancel(); hardwareInput = null
+            hardware?.stop()
             composition.failure()
             failBackend()
             clearAssistant()
@@ -217,7 +244,7 @@ abstract class HudActivity : ComponentActivity() {
         if (!foreground || controlsToken != null || isFinishing || switching) return
         composition.hide()
         clearAssistant()
-        val request = ControlsExchange.begin(script, managed, error ?: errorCode)
+        val request = ControlsExchange.begin(script, managed, error ?: errorCode, phone)
         controlsToken = request.token
         try {
             controls.launch(Intent(this, ControlsActivity::class.java).putExtra("controlToken", request.token))
@@ -270,8 +297,72 @@ abstract class HudActivity : ComponentActivity() {
             ControlsExchange.Action.DASHBOARD -> composition.showDashboard()
             ControlsExchange.Action.FEATURE -> value.feature?.let(composition::openFeature)
             ControlsExchange.Action.QUESTION -> sendApprovedQuestion(value)
+            ControlsExchange.Action.START_SPEECH -> value.feature?.let(::startApprovedSpeech)
+            ControlsExchange.Action.IMPORT -> importApproved(value)
             ControlsExchange.Action.HIDE -> composition.hide()
             else -> Unit
+        }
+    }
+
+    private fun startApprovedSpeech(feature: FeatureId) {
+        if (feature != FeatureId.VOICE && feature != FeatureId.CONVERSATE) return
+        composition.openFeature(feature)
+        val captured = composition.lease
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            composition.publishAssistant(captured, HudContent.Message("PERMISSION_REQUIRED", DataOrigin.DEVICE))
+            return
+        }
+        if (assistant.busy) {
+            composition.publishAssistant(captured, HudContent.Message("Previous capture finishing", DataOrigin.DEVICE))
+            return
+        }
+        speechConsent = captured
+        assistant.start(if (feature == FeatureId.VOICE) AssistantMode.VOICE else AssistantMode.CONVERSATE,
+            settings.recognitionLanguage, micConsent = true)
+        observeAssistant(captured)
+    }
+
+    private fun assistantSelect(captured: HudOwnerLease) {
+        val feature = captured.feature
+        if (captured !== speechConsent ||
+            (feature != FeatureId.VOICE && feature != FeatureId.CONVERSATE) ||
+            checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            openControls()
+            return
+        }
+        // Deliberate SELECT only, never continuous background recording.
+        if (assistant.busy) assistant.stop()
+        else assistant.start(if (feature == FeatureId.VOICE) AssistantMode.VOICE else AssistantMode.CONVERSATE,
+            settings.recognitionLanguage, micConsent = true)
+    }
+
+    private fun observeAssistant(captured: HudOwnerLease) {
+        assistantJob?.cancel()
+        assistantJob = uiScope.launch {
+            assistant.state.collect { result ->
+                val action = result.hudAction(settings.language)
+                if (action is HudAction.ShowContent) composition.publishAssistant(captured, action.content)
+            }
+        }
+    }
+
+    private fun importApproved(value: ControlsExchange.Result) {
+        val original = value.imported ?: return
+        val transport = phone ?: return
+        if (!transport.authenticatedState.value.accepts(original)) return
+        val delivery = CompanionDelivery(original.generation, original.value.text)
+        val captured = composition.lease
+        when (original.value.kind) {
+            CompanionTextKind.MEMO -> uiScope.launch {
+                if (utility.importMemo(delivery, approved = true) &&
+                    foreground && composition.lease === captured) composition.openFeature(FeatureId.MEMO)
+            }
+            CompanionTextKind.TELEPROMPTER -> {
+                if (utility.importTeleprompter(delivery, approved = true)) {
+                    script = original.value.text
+                    composition.openFeature(FeatureId.TELEPROMPTER)
+                }
+            }
         }
     }
 
@@ -292,15 +383,10 @@ abstract class HudActivity : ComponentActivity() {
             return
         }
         assistant.sendTypedQuestion(question, settings.recognitionLanguage, userApprovedExternalText = true)
-        assistantJob?.cancel()
-        assistantJob = uiScope.launch {
-            assistant.state.collect { result ->
-                val action = result.hudAction(settings.language)
-                if (action is HudAction.ShowContent) composition.publishAssistant(captured, action.content)
-            }
-        }
+        observeAssistant(captured)
     }
     private fun clearAssistant() {
+        speechConsent = null
         assistantJob?.cancel()
         assistantJob = null
         if (::assistant.isInitialized) assistant.clear()
@@ -316,6 +402,8 @@ abstract class HudActivity : ComponentActivity() {
         companionJob?.cancel(); companionJob = null
         utilityPresentationJob?.cancel(); utilityPresentationJob = null
         ticker?.cancel(); ticker = null
+        hardwareInput?.cancel(); hardwareInput = null
+        hardware?.stop()
         pauseBackend()
         ready = false
         super.onPause()
@@ -331,6 +419,8 @@ abstract class HudActivity : ComponentActivity() {
         ControlsExchange.cancel(controlsToken)
         pending = null
         destroyBackend()
+        hardware?.close(); hardware = null
+        ProcessPhone.release(phoneOwner); phone = null
         uiScope.cancel()
         super.onDestroy()
     }

@@ -1,9 +1,16 @@
 package io.github.superl3.aurahud.hardware
 
-import io.github.superl3.aurahud.contract.Availability
+import io.github.superl3.aurahud.contract.*
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+
+/** A failed device release is not proof of teardown. Keep the lease fail-closed. */
+internal class CaptureCleanup {
+    private val safe = AtomicBoolean(true)
+    fun unconfirmed() { safe.set(false) }
+    fun confirmed() = safe.get()
+}
 
 /** Each collection requires foreground generation and permission. No auto-resume after pause. */
 internal fun <T> gatedCapture(
@@ -12,17 +19,43 @@ internal fun <T> gatedCapture(
     status: (Long, Availability) -> Unit,
     idle: (Long) -> Unit,
     source: (Long) -> Flow<T>
+): Flow<T> = leasedCapture(active, {
+    if (busy.compareAndSet(false, true)) AutoCloseable { busy.set(false) } else null
+}, permitted, status, idle) { generation, _ -> source(generation) }
+
+internal fun <T> pcmCapture(
+    active: StateFlow<Long?>, microphone: MicrophoneLeaseProvider,
+    permitted: () -> Boolean, status: (Long, Availability) -> Unit,
+    idle: (Long) -> Unit, source: (Long, CaptureCleanup) -> Flow<T>
+): Flow<T> = leasedCapture(active, { microphone.tryAcquire(MicrophoneUse.PCM) },
+    permitted,status,idle,source)
+
+internal fun <T> leasedCapture(
+    active: StateFlow<Long?>, acquire: () -> AutoCloseable?,
+    permitted: () -> Boolean, status: (Long, Availability) -> Unit,
+    idle: (Long) -> Unit, source: (Long, CaptureCleanup) -> Flow<T>
 ): Flow<T> = channelFlow {
     val generation = active.value ?: return@channelFlow
     if (!permitted()) {
         status(generation, Availability.PERMISSION_REQUIRED)
         return@channelFlow
     }
-    if (!busy.compareAndSet(false, true)) return@channelFlow
+    val lease = acquire() ?: return@channelFlow
+    val cleanup = CaptureCleanup()
     try {
+        if (active.value != generation) return@channelFlow
+        if (!permitted()) {
+            status(generation, Availability.PERMISSION_REQUIRED)
+            return@channelFlow
+        }
         val producer = launch {
             try {
-                source(generation).collect { frame ->
+                if (active.value != generation) return@launch
+                if (!permitted()) {
+                    status(generation, Availability.PERMISSION_REQUIRED)
+                    return@launch
+                }
+                source(generation,cleanup).collect { frame ->
                     if (active.value != generation || !permitted()) {
                         if (active.value == generation) status(generation, Availability.PERMISSION_REQUIRED)
                         throw CancellationException("Capture gate closed")
@@ -59,6 +92,10 @@ internal fun <T> gatedCapture(
             }
         }
     } finally {
-        try { idle(generation) } finally { busy.set(false) }
+        try {
+            if (cleanup.confirmed()) idle(generation) else status(generation, Availability.ERROR)
+        } finally {
+            if (cleanup.confirmed()) lease.close()
+        }
     }
 }.buffer(0)

@@ -99,6 +99,7 @@ class ManagedHudActivity : HudActivity() {
             owner.move(Lifecycle.State.RESUMED)
             val result = s.configure(Config.Builder(s.config).setDeviceTracking(DeviceTrackingMode.SPATIAL).build())
             check(result is SessionConfigureSuccess)
+            hardware?.attachManaged(s, headEnabled = true, handEnabled = false)
             if (renderer == null) renderer = ManagedHudRenderer(this, s, token) { reason ->
                 when (reason) {
                     HudRendererInterruption.LIFECYCLE_PAUSED, HudRendererInterruption.CLOSED -> rendererHide()

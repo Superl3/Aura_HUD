@@ -8,7 +8,7 @@ object AssistantModule {
     fun createMockTranslation(): TranslationProvider = FakeTranslationProvider()
     fun createMockAssistant(): AssistantProvider = FakeAssistantProvider()
 
-    fun createSpeech(context: Context, gate: MicrophoneGate): AndroidSpeechProvider =
+    fun createSpeech(context: Context, gate: MicrophoneLeaseProvider): AndroidSpeechProvider =
         AndroidSpeechProvider(context, gate)
 
     fun createTranslation(): MlKitTranslationProvider = MlKitTranslationProvider()

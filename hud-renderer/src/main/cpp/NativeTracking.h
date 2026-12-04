@@ -45,7 +45,7 @@ class TrackingSampler {
     }
     void start(std::int64_t lifecycleEpoch,int mask) {
         // Kotlin worker finally still ends generation if the start callback throws.
-        env_->CallVoidMethod(callbacks_,startedMethod_,static_cast<jboolean>(headSupported_),
+        env_->CallVoidMethod(callbacks_,startedMethod_,static_cast<jlong>(lifecycleEpoch),static_cast<jboolean>(headSupported_),
                             static_cast<jboolean>(handSupported_));
         jniCheck();
         started_=true;
@@ -114,7 +114,7 @@ public:
         require(cls!=nullptr,"tracking callbacks class");
         epochMethod_=env_->GetMethodID(cls,"epoch","()J"); jniCheck();
         permission_=env_->GetMethodID(cls,"permissionMask","()I"); jniCheck();
-        startedMethod_=env_->GetMethodID(cls,"started","(ZZ)V"); jniCheck();
+        startedMethod_=env_->GetMethodID(cls,"started","(JZZ)V"); jniCheck();
         endedMethod_=env_->GetMethodID(cls,"ended","()V"); jniCheck();
         frameMethod_=env_->GetMethodID(cls,"frame","(JJII[I[F)Z"); jniCheck();
         env_->DeleteLocalRef(cls);

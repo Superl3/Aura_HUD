@@ -32,6 +32,7 @@
     <string name="invalid_text">Enter 1–4096 characters.</string>
     <string name="send_memo">Send memo</string>
     <string name="send_script">Send teleprompter text</string>
-    <string name="queued">Queued for delivery; not a delivery confirmation.</string>
+    <string name="queued">Queued for this connection only. Keep the text and resend manually after a disconnect if needed.</string>
     <string name="connection_notification">Allow connection status notifications</string>
+    <string name="paste_pairing_code">Paste private pairing code</string>
 </resources>

@@ -2,7 +2,7 @@ package io.github.superl3.aurahud
 
 import io.github.superl3.aurahud.contract.*
 
-/** The only future live integration boundary. Base M0 does not supply B2/E2/D2 yet.
+/** Live integration boundary; null ports are explicit initialization failures/pending adapters.
  * A2 receives nativeTracking directly, not another managed Session.
  * B2 and D2 must receive exactly microphone, not a second gate or raw source. */
 internal class ProductionBindings(
@@ -17,10 +17,12 @@ internal class ProductionBindings(
     fun capability(feature: FeatureId): FeatureCapability = when (feature) {
         FeatureId.MEMO, FeatureId.TELEPROMPTER ->
             FeatureCapability(Availability.AVAILABLE, DataOrigin.DEVICE)
-        FeatureId.NOTIFICATIONS -> FeatureCapability(Availability.UNAVAILABLE, DataOrigin.DEVICE,
-            "AUTHENTICATED_SNAPSHOT_ADAPTER_REQUIRED")
-        FeatureId.VOICE, FeatureId.CONVERSATE -> FeatureCapability(Availability.UNAVAILABLE,
-            DataOrigin.DEVICE, "SHARED_MIC_PROVIDER_REQUIRED")
+        FeatureId.NOTIFICATIONS -> FeatureCapability(
+            if (companion != null) Availability.UNKNOWN else Availability.UNAVAILABLE, DataOrigin.DEVICE,
+            if (companion != null) "PAIRING_OR_SNAPSHOT_REQUIRED" else "AUTHENTICATED_TRANSPORT_INIT_FAILED")
+        FeatureId.VOICE, FeatureId.CONVERSATE -> FeatureCapability(
+            if (hardware != null) Availability.UNKNOWN else Availability.UNAVAILABLE,
+            DataOrigin.DEVICE, if (hardware != null) "EXPLICIT_MIC_CONSENT_REQUIRED" else "SHARED_CAPTURE_INIT_FAILED")
         FeatureId.TRANSLATION -> FeatureCapability(Availability.UNAVAILABLE,
             DataOrigin.DEVICE, "TRANSLATION_NOT_APPROVED")
         FeatureId.ASSISTANT -> FeatureCapability(Availability.UNKNOWN, DataOrigin.DEVICE,

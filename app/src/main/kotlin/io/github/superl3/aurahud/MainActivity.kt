@@ -26,7 +26,7 @@ class MainActivity : HudActivity() {
         retry = uiScope.launch {
             if (!foreground || isFinishing) return@launch
             try {
-                host = NativeRenderBinding(this@MainActivity, nativeTrackingSink(),
+                host = NativeRenderBinding(this@MainActivity, ::nativeTrackingSink,
                     onHide = ::rendererHide, onFailure = ::rendererFailure)
                 backendReady()
             } catch (_: Exception) { rendererFailure("NATIVE_START_FAILED") }

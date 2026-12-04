@@ -12,7 +12,11 @@ import android.view.inputmethod.EditorInfo
 import io.github.superl3.aurahud.utility.UtilityText
 import android.widget.*
 import androidx.activity.ComponentActivity
-import io.github.superl3.aurahud.contract.FeatureId
+import io.github.superl3.aurahud.contract.*
+import io.github.superl3.aurahud.assistant.AssistantModule
+import io.github.superl3.aurahud.transport.CompanionText
+import io.github.superl3.aurahud.transport.CompanionTextKind
+import kotlinx.coroutines.flow.collect
 import io.github.superl3.aurahud.renderer.HudPlacement
 import io.github.superl3.aurahud.renderer.HudPosition
 import io.github.superl3.aurahud.utility.UtilityFeature
@@ -30,6 +34,15 @@ class ControlsActivity : ComponentActivity() {
     private lateinit var questionInput: EditText
     private var completed = false
     private var preview: AlertDialog? = null
+    private var incomingPreview: AlertDialog? = null
+    private var pendingImport: CompanionDelivery<CompanionText>? = null
+    private var pendingSpeech: FeatureId? = null
+    private var phoneJobs: Job? = null
+    private var phoneAction: Job? = null
+    private var modelAction: Job? = null
+    private lateinit var phoneStatus: TextView
+    private lateinit var offerText: TextView
+    private lateinit var importStatus: TextView
     private val headPermission = "android.permission.HEAD_TRACKING"
     private fun t(en: String, ko: String) = if (prefs.language == "ko-KR") ko else en
 
@@ -78,17 +91,20 @@ class ControlsActivity : ComponentActivity() {
             AppSettings.languages.indexOf(prefs.translationLanguage)) { prefs.translationLanguage = AppSettings.languages[it] }
 
         title(t("Input and permissions", "입력 및 권한"))
-        label(t("Native head/pinch/touchpad: off until A2/B2 integration and device mapping validation.",
-            "Native 머리/핀치/터치패드: A2/B2 통합 및 실기 매핑 확인 전까지 비활성."))
-        label(t("Microphone and camera: no capture path is enabled; no permission requested automatically.",
-            "마이크/카메라: 캡처 경로 비활성, 권한 자동 요청 없음."))
-        if (request.managed) {
-            button(t("Grant head tracking for explicit Managed fallback", "Managed 대체 경로 머리 추적 권한")) {
-                if (checkSelfPermission(headPermission) != PackageManager.PERMISSION_GRANTED)
-                    requestPermissions(arrayOf(headPermission), 20)
-                else status.text = t("Head tracking permission granted", "머리 추적 권한 허용됨")
-            }
+        label(t("Native tracking is connected; physical gestures remain disabled until S6 calibration.",
+            "Native 추적 연결됨. 실제 제스처는 S6 검증 전 비활성화."))
+        button(t("Grant head tracking", "머리 추적 권한 부여")) {
+            if (checkSelfPermission(headPermission) != PackageManager.PERMISSION_GRANTED)
+                requestPermissions(arrayOf(headPermission), 20)
+            else status.text = t("Head tracking permission granted", "머리 추적 권한 허용")
         }
+        button(t("Grant hand tracking", "손 추적 권한 부여")) {
+            val hand = "android.permission.HAND_TRACKING"
+            if (checkSelfPermission(hand) != PackageManager.PERMISSION_GRANTED)
+                requestPermissions(arrayOf(hand), 22)
+            else status.text = t("Hand tracking permission granted", "손 추적 권한 허용")
+        }
+        label(t("No camera capture or automatic microphone access.", "카메라 캡처 및 마이크 자동 실행 없음."))
         title(t("Local text", "로컬 텍스트"))
         val editor = UtilityFeature.create(this)
         val memo = edit(t("Memo", "메모"), UtilityText.MAX_TEXT_LENGTH, multiline = true).apply { isEnabled = false }
@@ -112,9 +128,27 @@ class ControlsActivity : ComponentActivity() {
                 script = script.text.toString()))
         }
 
-        title(t("Assistant — typed BYOK only", "어시스턴트 — 문자 입력 및 사용자 API 키"))
-        label(t("Speech, Conversate and model download are unavailable until shared microphone and approved translation providers are integrated.",
-            "음성/대화/모델 다운로드는 공통 마이크 및 승인된 번역 제공자 연결 전까지 사용 불가."))
+        title(t("Voice and assistant", "음성 및 어시스턴트"))
+        label(t("One on-device utterance per explicit start. Conversate requires consent from people being recorded. No automatic online fallback.",
+            "명시적으로 시작한 발화만 기기 내 인식. 대화 상대의 동의 필요. 자동 온라인 전환 없음."))
+        button(t("Approve mic and start voice", "마이크 승인 후 음성 시작")) { startSpeech(FeatureId.VOICE) }
+        button(t("Approve mic and start conversation", "마이크 승인 후 대화 시작")) { startSpeech(FeatureId.CONVERSATE) }
+        button(t("Prepare speech language model", "음성 언어 모델 준비")) {
+            preview?.dismiss()
+            preview = AlertDialog.Builder(this).setTitle(t("Download speech model?", "음성 모델 다운로드?"))
+                .setMessage(t("May require network access. No speech is recorded.", "네트워크가 필요할 수 있습니다. 음성은 녹음하지 않습니다."))
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(android.R.string.ok) { _, _ ->
+                    if (modelAction?.isActive != true) modelAction = scope.launch {
+                        val provider = AssistantModule.createSpeech(this@ControlsActivity, ProcessResources.microphone)
+                        status.text = when (provider.prepareLanguage(prefs.recognitionLanguage, userApproved = true)) {
+                            is ProviderResult.Success -> t("Model prepared", "모델 준비 완료")
+                            else -> t("Model not ready; see device recognition settings", "모델 준비 실패 또는 대기 중")
+                        }
+                    }
+                }.show()
+        }
+        label(t("Translation is compile-tested separately; not enabled in the default build.", "번역은 별도 컴파일 검증됨. 기본 빌드에서 미승인."))
         label(t("Gemini sends approved text to Google's API. The key and model are kept only for this request, never saved.",
             "Gemini는 승인된 문장을 Google API로 전송합니다. 키와 모델은 이번 요청에만 사용하며 저장하지 않습니다."))
         val model = edit(t("Gemini model ID (user supplied)", "Gemini 모델 ID (직접 입력)"), 100)
@@ -139,9 +173,23 @@ class ControlsActivity : ComponentActivity() {
                             question = q, model = m, key = k))
                 }.show() }
         }
-        title(t("Phone companion", "스마트폰 연결"))
-        label(t("Pairing, filters, reconnect and imported text preview are disabled: authenticated E2 snapshot/generation API is required. No v1 notification delivery.",
-            "페어링/필터/재연결/수신 텍스트 승인은 E2 인증 세대·스냅샷 API 연결 전까지 비활성. v1 알림 전달 금지."))
+        title(t("Phone companion", "스마트폰 연동"))
+        phoneStatus = label(t("Disconnected", "연결 안 됨"))
+        offerText = label("").apply { isSaveEnabled = false }
+        importStatus = label(t("No pending import", "가져올 텍스트 없음"))
+        if (request.phone != null) {
+            button(t("Pair a phone", "스마트폰 페어링")) { runPhone { beginPairing() } }
+            button(t("Cancel pairing", "페어링 취소")) { runPhone { cancelPairing() } }
+            button(t("Connect saved phone", "저장된 스마트폰 연결")) { runPhone { startPaired() } }
+            button(t("Disconnect", "연결 종료")) { runPhone { disconnect(); ProviderResult.Success(Unit, DataOrigin.DEVICE) } }
+            button(t("Forget phone", "스마트폰 등록 삭제")) {
+                preview?.dismiss()
+                preview = AlertDialog.Builder(this).setTitle(t("Forget paired phone?", "등록된 스마트폰 삭제?"))
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton(android.R.string.ok) { _, _ -> runPhone { forgetPhone() } }.show()
+            }
+            button(t("Review received text", "받은 텍스트 확인")) { reviewImport() }
+        } else label(t("Transport initialization failed", "통신 초기화 실패"))
         button(t("Notification status in HUD", "HUD 알림 상태")) { feature(FeatureId.NOTIFICATIONS) }
         title(t("Session", "세션"))
         if (!request.managed && request.error != null) button(t("Retry Native HUD", "Native HUD 재시도")) {
@@ -152,6 +200,91 @@ class ControlsActivity : ComponentActivity() {
         }
         button(t("Exit HUD", "HUD 종료")) { complete(ControlsExchange.Result(ControlsExchange.Action.EXIT)) }
     }
+    private fun startSpeech(feature: FeatureId) {
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+            complete(ControlsExchange.Result(ControlsExchange.Action.START_SPEECH, feature))
+        else {
+            pendingSpeech = feature
+            requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), 21)
+        }
+    }
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != 21) return
+        val requested = pendingSpeech
+        pendingSpeech = null
+        if (requested != null && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED &&
+            !isFinishing && !isDestroyed)
+            complete(ControlsExchange.Result(ControlsExchange.Action.START_SPEECH, requested))
+        else status.text = t("Microphone permission denied", "마이크 권한 거부")
+    }
+
+    private fun runPhone(action: suspend io.github.superl3.aurahud.transport.PuckCompanionTransport.() -> ProviderResult<*>) {
+        val transport = request.phone ?: return
+        if (phoneAction?.isActive == true) return
+        phoneAction = scope.launch {
+            status.text = t("Working", "처리 중")
+            status.text = when (transport.action()) {
+                is ProviderResult.Success -> t("Request accepted", "요청 수락")
+                is ProviderResult.Unavailable -> t("Phone action unavailable", "스마트폰 작업 사용 불가")
+                is ProviderResult.Failure -> t("Phone action failed", "스마트폰 작업 실패")
+            }
+        }
+    }
+
+    private fun clearImport() {
+        incomingPreview?.dismiss(); incomingPreview = null
+        pendingImport?.let { request.phone?.discardImport(it) }
+        pendingImport = null
+        if (::importStatus.isInitialized) importStatus.text = t("No pending import", "가져올 텍스트 없음")
+    }
+
+    private fun reviewImport() {
+        val transport = request.phone ?: return
+        val delivery = pendingImport ?: return
+        if (!transport.acceptsImport(delivery)) { clearImport(); return }
+        incomingPreview?.dismiss()
+        incomingPreview = AlertDialog.Builder(this)
+            .setTitle(if (delivery.value.kind == CompanionTextKind.MEMO) t("Import memo?", "메모 가져오기?") else t("Import script?", "대본 가져오기?"))
+            .setMessage(delivery.value.text)
+            .setNegativeButton(android.R.string.cancel) { _, _ -> clearImport() }
+            .setPositiveButton(t("Approve", "승인")) { _, _ ->
+                if (pendingImport === delivery && transport.approveImport(delivery)) {
+                    pendingImport = null
+                    complete(ControlsExchange.Result(ControlsExchange.Action.IMPORT, imported = delivery))
+                } else clearImport()
+            }.show()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (!::request.isInitialized) return
+        val transport = request.phone ?: return
+        phoneJobs?.cancel()
+        phoneJobs = scope.launch {
+            launch {
+                transport.authenticatedState.collect { value ->
+                    phoneStatus.text = value.connection.name
+                    if (pendingImport?.let { !transport.acceptsImport(it) } == true) clearImport()
+                }
+            }
+            launch {
+                transport.pairingOffer.collect { offer ->
+                    offerText.text = offer?.code.orEmpty()
+                }
+            }
+            launch {
+                transport.incomingText.collect { delivery ->
+                    if (transport.acceptsImport(delivery)) {
+                        clearImport()
+                        pendingImport = delivery
+                        importStatus.text = t("Text received. Review before importing.", "텍스트 수신. 저장 전 확인하세요.")
+                    }
+                }
+            }
+        }
+    }
+
     private fun feature(id: FeatureId) = complete(ControlsExchange.Result(ControlsExchange.Action.FEATURE, id))
     private fun complete(value: ControlsExchange.Result) {
         if (!ControlsExchange.complete(request.token, value)) return
@@ -191,6 +324,11 @@ class ControlsActivity : ComponentActivity() {
     override fun onStop() {
         // Do not retain unapproved key, prompt or preview dialog on backgrounding.
         preview?.dismiss(); preview = null
+        phoneJobs?.cancel(); phoneJobs = null
+        phoneAction?.cancel(); phoneAction = null
+        modelAction?.cancel(); modelAction = null
+        if (::request.isInitialized) clearImport()
+        if (::offerText.isInitialized) offerText.text = ""
         if (::keyInput.isInitialized) keyInput.text.clear()
         if (::questionInput.isInitialized) questionInput.text.clear()
         super.onStop()

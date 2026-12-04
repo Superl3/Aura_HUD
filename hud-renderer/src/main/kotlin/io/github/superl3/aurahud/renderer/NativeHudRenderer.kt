@@ -11,13 +11,17 @@ import io.github.superl3.aurahud.contract.NativeTrackingSink
  * Lease outlives actual native resource teardown. */
 internal class NativeHudRenderer(
     private val activity: ComponentActivity,
-    private val sink: NativeTrackingSink?,
+    private val sinkProvider: () -> NativeTrackingSink?,
     private val onInterruption: (HudRendererInterruption) -> Unit
 ) {
     private val main=Handler(Looper.getMainLooper())
     private val ownership=NativeOwnerRetry()
     @Volatile private var foreground=false
     @Volatile private var resumeSerial=0L
+    private data class EpochSink(val epoch: Long, val sink: NativeTrackingSink?)
+    @Volatile private var epochSink: EpochSink? = null
+    private fun sinkAt(epoch: Long): NativeTrackingSink? =
+        epochSink?.takeIf { it.epoch == epoch }?.sink
     private var token=0L
     private val runControl=NativeRunControl()
     private var currentRun: NativeRunControl.Run?=null
@@ -41,7 +45,15 @@ internal class NativeHudRenderer(
     }
     fun resume() {
         if (closed || terminal) return
-        if (!foreground) ++resumeSerial
+        if (!foreground) {
+            ++resumeSerial
+            // Called on Main before the new foreground epoch becomes visible to JNI.
+            val sink = try { sinkProvider() } catch (_: Exception) {
+                fail(HudRendererInterruption.RUNTIME_FAILURE)
+                return
+            }
+            epochSink = EpochSink(resumeSerial, sink)
+        }
         foreground=true
         ownership.resume()
         attemptStart()
@@ -70,7 +82,7 @@ internal class NativeHudRenderer(
             val serial=resumeSerial
             val run=runControl.begin(runToken)
             currentRun=run
-            val callbacks=NativeTrackingCallbacks(activity,sink) {
+            val callbacks=NativeTrackingCallbacks(activity,::sinkAt) {
                 if (foreground && runControl.current(run)) resumeSerial else -1L
             }
             val worker=Thread({
@@ -151,6 +163,7 @@ internal class NativeHudRenderer(
     }
     fun pause() {
         foreground=false
+        epochSink=null
         ownership.pause()
         main.removeCallbacks(retry)
         page=null

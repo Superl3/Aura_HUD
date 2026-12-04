@@ -32,6 +32,7 @@
     <string name="invalid_text">1~4096자를 입력하세요.</string>
     <string name="send_memo">메모 보내기</string>
     <string name="send_script">텔레프롬프터 보내기</string>
-    <string name="queued">전송 대기열에 추가됨. 수신 완료 확인은 아닙니다.</string>
+    <string name="queued">현재 연결에만 전송 대기 중입니다. 연결이 끊기면 필요 시 직접 다시 보내세요.</string>
     <string name="connection_notification">연결 상태 알림 허용</string>
+    <string name="paste_pairing_code">비밀 페어링 코드 붙여넣기</string>
 </resources>
