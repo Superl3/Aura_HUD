@@ -1,0 +1,140 @@
+package io.github.superl3.aurahud.hardware
+
+import io.github.superl3.aurahud.contract.*
+import kotlin.math.*
+
+enum class HandSide { LEFT, RIGHT }
+data class JointPose(val x: Float, val y: Float, val z: Float,
+    val qx: Float, val qy: Float, val qz: Float, val qw: Float)
+data class HandSample(val joints: Map<String, JointPose>, val monotonicNanos: Long)
+
+data class GestureConfig(
+    val lookUp: Boolean = false, val nod: Boolean = false,
+    val neutralDegrees: Float = 10f, val lookUpDegrees: Float = 25f,
+    val nodDownDegrees: Float = 22f, val dwellMs: Long = 250,
+    val nodWindowMs: Long = 1000
+) {
+    init {
+        require(neutralDegrees in 1f..20f && lookUpDegrees > neutralDegrees && lookUpDegrees < 85f)
+        require(nodDownDegrees > neutralDegrees && nodDownDegrees < 85f)
+        require(dwellMs in 50..1000 && nodWindowMs in dwellMs..3000)
+    }
+}
+data class PinchConfig(val closeMeters: Float = 0.025f, val openMeters: Float = 0.045f,
+    val dwellMs: Long = 80, val enabled: Boolean = false) {
+    init { require(closeMeters > 0f && openMeters > closeMeters && openMeters <= 0.15f && dwellMs in 20..500) }
+}
+
+internal const val MAX_SAMPLE_GAP = 300_000_000L
+internal class PinchDetector(private val config: PinchConfig) {
+    private var armed = false
+    private var openSince: Long? = null
+    private var closeSince: Long? = null
+    private var last: Long? = null
+    fun reset() { armed = false; openSince = null; closeSince = null; last = null }
+    fun sample(distance: Float?, time: Long): Boolean {
+        if (distance == null || !distance.isFinite() || distance < 0f) { reset(); return false }
+        val previous = last
+        if (previous != null && (time <= previous || time - previous > MAX_SAMPLE_GAP)) reset()
+        last = time
+        val dwell = config.dwellMs * 1_000_000
+        if (!armed) {
+            closeSince = null
+            if (distance >= config.openMeters) {
+                val since = openSince ?: time.also { openSince = it }
+                if (time - since >= dwell) armed = true
+            } else openSince = null
+            return false
+        }
+        if (distance <= config.closeMeters) {
+            val since = closeSince ?: time.also { closeSince = it }
+            if (time - since >= dwell) { armed = false; openSince = null; closeSince = null; return config.enabled }
+        } else closeSince = null
+        return false
+    }
+}
+
+internal class HeadGestureDetector(private val config: GestureConfig) {
+    private var last: Long? = null
+    private var neutralSince: Long? = null
+    private var armed = false
+    private var upSince: Long? = null
+    private var downSince: Long? = null
+    private var nodStart: Long? = null
+    fun reset() { last = null; neutralSince = null; armed = false; upSince = null; downSince = null; nodStart = null }
+    fun sample(pitch: Float?, time: Long): InputKind? {
+        if (pitch == null || !pitch.isFinite()) { reset(); return null }
+        val prev = last
+        if (prev != null && (time <= prev || time - prev > MAX_SAMPLE_GAP)) reset()
+        last = time
+        val dwell = config.dwellMs * 1_000_000
+        val neutral = abs(pitch) <= config.neutralDegrees
+        if (!armed) {
+            if (neutral) {
+                val since = neutralSince ?: time.also { neutralSince = it }
+                if (time - since >= dwell) armed = true
+            } else neutralSince = null
+            return null
+        }
+        nodStart?.let { start ->
+            if (time - start > config.nodWindowMs * 1_000_000 || pitch >= config.lookUpDegrees) {
+                reset(); return null
+            }
+            if (neutral) { reset(); return if (config.nod) InputKind.SELECT else null }
+            return null
+        }
+        if (config.lookUp && pitch >= config.lookUpDegrees) {
+            val since = upSince ?: time.also { upSince = it }
+            if (time - since >= dwell) { reset(); return InputKind.TOGGLE }
+        } else upSince = null
+        if (config.nod && pitch <= -config.nodDownDegrees) {
+            val since = downSince ?: time.also { downSince = it }
+            if (time - since >= dwell) nodStart = since
+        } else downSince = null
+        return null
+    }
+}
+
+internal fun normalizedPose(p: JointPose, time: Long): HeadPose? {
+    if (!listOf(p.x,p.y,p.z,p.qx,p.qy,p.qz,p.qw).all { it.isFinite() }) return null
+    val n = sqrt(p.qx*p.qx+p.qy*p.qy+p.qz*p.qz+p.qw*p.qw)
+    if (!n.isFinite() || n < 0.001f) return null
+    return HeadPose(p.x,p.y,p.z,p.qx/n,p.qy/n,p.qz/n,p.qw/n,time,DataOrigin.DEVICE)
+}
+internal fun pitchDegrees(p: HeadPose): Float =
+    Math.toDegrees(asin((2f*(p.qw*p.qx-p.qy*p.qz)).coerceIn(-1f,1f)).toDouble()).toFloat()
+internal fun pinchDistance(sample: HandSample?): Float? {
+    val a = sample?.joints?.get("THUMB_TIP") ?: return null
+    val b = sample.joints["INDEX_TIP"] ?: return null
+    return sqrt((a.x-b.x).pow(2)+(a.y-b.y).pow(2)+(a.z-b.z).pow(2))
+}
+
+internal class InputGate(private val minimumMs: Long = 180, private val duplicateMs: Long = 450) {
+    private var last: InputEvent? = null
+    private val perKind = mutableMapOf<InputKind, Long>()
+    fun reset() { last = null; perKind.clear() }
+    fun accept(event: InputEvent): Boolean {
+        val t = event.monotonicNanos
+        if (last?.let { t <= it.monotonicNanos || t-it.monotonicNanos < minimumMs*1_000_000 } == true) return false
+        if (perKind[event.kind]?.let { t-it < duplicateMs*1_000_000 } == true) return false
+        last = event; perKind[event.kind] = t; return true
+    }
+}
+
+internal class PadGesture(private val slop: Float, private val swipe: Float, private val longMs: Long) {
+    private data class Start(val x: Float, val y: Float, val ms: Long, var moved: Boolean = false)
+    private var start: Start? = null
+    fun reset() { start = null }
+    fun down(x: Float, y: Float, ms: Long) { start = Start(x,y,ms) }
+    fun move(x: Float, y: Float) { start?.let { if (hypot(x-it.x,y-it.y)>slop) it.moved=true } }
+    fun up(x: Float, y: Float, ms: Long): InputKind? {
+        val s = start ?: return null
+        reset()
+        val dx=x-s.x; val dy=y-s.y; val duration=ms-s.ms
+        if (duration !in 0..2000) return null
+        if (abs(dy)>=swipe && abs(dy)>abs(dx)*1.5f) return if(dy<0) InputKind.SWIPE_UP else InputKind.SWIPE_DOWN
+        if (abs(dx)>=swipe && abs(dx)>abs(dy)*1.5f) return if(dx<0) InputKind.NEXT else InputKind.PREVIOUS
+        if (s.moved || hypot(dx,dy)>slop) return null
+        return if(duration>=longMs) InputKind.LONG_PRESS else InputKind.SELECT
+    }
+}
