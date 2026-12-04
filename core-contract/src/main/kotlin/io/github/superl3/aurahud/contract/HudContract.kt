@@ -39,7 +39,10 @@ data class AssistantResponse(val text: String, val origin: DataOrigin)
 sealed interface HudContent {
     data object None : HudContent
     data class Dashboard(val data: DashboardData) : HudContent
-    data class Menu(val items: List<FeatureId> = FeatureId.entries.toList()) : HudContent
+    /** Utility/M owns circular menu ordering. The first item is selected; an empty list has no selection. */
+    data class Menu(val items: List<FeatureId> = FeatureId.entries.toList()) : HudContent {
+        val selectedFeature: FeatureId? get() = items.firstOrNull()
+    }
     sealed interface Active : HudContent
     data class Notifications(val items: List<NotificationData>) : Active
     data class Memo(val text: String, val origin: DataOrigin) : Active
@@ -66,6 +69,7 @@ data class HudState(
     }
 }
 
+/** Semantic requests, not renderer-owned navigation. M dispatches once; the reducer is bootstrap-only. */
 sealed interface HudAction {
     data object Hide : HudAction
     data class ShowDashboard(val data: DashboardData) : HudAction
@@ -88,4 +92,5 @@ fun HudState.reduce(action: HudAction): HudState = when (action) {
 
 enum class InputSource { PUCK_TOUCHPAD, HAND_TRACKING, HEAD_GESTURE, KEYBOARD, VOICE, MOCK }
 enum class InputKind { TOGGLE, SELECT, BACK, NEXT, PREVIOUS, LONG_PRESS, SWIPE_UP, SWIPE_DOWN }
+/** Local elapsed-realtime nanoseconds for live events. Never compare with XR time or a remote clock. */
 data class InputEvent(val source: InputSource, val kind: InputKind, val monotonicNanos: Long)
