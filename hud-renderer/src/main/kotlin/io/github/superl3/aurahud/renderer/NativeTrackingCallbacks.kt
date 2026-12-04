@@ -1,0 +1,29 @@
+package io.github.superl3.aurahud.renderer
+import android.app.Activity
+import android.content.pm.PackageManager
+import android.os.SystemClock
+import io.github.superl3.aurahud.contract.NativeTrackingSink
+
+/** JNI ABI. No synchronous Main dispatch. Permission checked before and after locate. */
+internal class NativeTrackingCallbacks(
+    private val activity: Activity,
+    private val sink: NativeTrackingSink?,
+    private val foreground: () -> Boolean
+) {
+    private val ingress=NativeTrackingIngress(sink)
+    fun permissionMask(): Int {
+        if (sink==null || !foreground()) return -1
+        val head=activity.checkSelfPermission("android.permission.HEAD_TRACKING")==PackageManager.PERMISSION_GRANTED
+        val hand=activity.checkSelfPermission("android.permission.HAND_TRACKING")==PackageManager.PERMISSION_GRANTED
+        return if (!foreground()) -1 else ((if (head) 1 else 0) or (if (hand) 2 else 0))
+    }
+    fun started(head: Boolean,hand: Boolean)=ingress.start(head,hand)
+    fun ended()=ingress.end()
+    fun frame(xrTime: Long,expectedPermissions: Int,present: Int,flags: IntArray,values: FloatArray): Boolean {
+        val received=SystemClock.elapsedRealtimeNanos()
+        if (permissionMask()!=expectedPermissions) return false
+        ingress.frame(received,xrTime,present,flags,values)
+        return true
+    }
+    fun finish()=ingress.end()
+}

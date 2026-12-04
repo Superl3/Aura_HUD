@@ -1,5 +1,4 @@
 package io.github.superl3.aurahud.renderer
-
 import android.app.Activity
 
 internal object NativeBridge {
@@ -9,5 +8,5 @@ internal object NativeBridge {
     external fun abandon(token: Long)
     external fun publish(token: Long, rgba: ByteArray?): Boolean
     external fun place(token: Long, y: Float, scale: Float): Boolean
-    external fun run(activity: Activity, token: Long): Int
+    external fun run(activity: Activity, token: Long, callbacks: NativeTrackingCallbacks): Int
 }
