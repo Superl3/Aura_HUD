@@ -23,3 +23,25 @@ Original APK SHA256 89cdf32bcf0a8bd3eac1201d7525f93e642f6e447bb1c2e9d87a9709a2f7
 - BLOCKED frame submission in the observed runs, READY/FOCUSED not reached. Visual HUD, smoothness, transparency and successful hide remain NOT_TESTED. Runtime reported swapchain buffer reference count warnings at destruction, requiring review before production use; no long-run leak measurement performed.
 - Retest: wake/wear glasses, manually launch "AuraHUD VIEW test". If session becomes focused, a small green AURA | VIEW quad is submitted for up to 30s, then no HUD layer for 10s, then exits. Abort via system back/home. No camera/audio capture. The app does not persistently change system settings. Compare stability with S4.1 under identical lighting while seated. App-only log should show STATE READY=2, FOCUSED=5, TEXTURE_UPLOAD OK, VIEW_LAYER_SUBMITTED, HUD_HIDDEN, END. Treat frame submission and user visual evidence separately.
 - Further architecture evaluation is M-owned. The independent probe uses unmanaged Full Space; it is not a drop-in replacement for the managed renderer. Do not merge production changes based solely on this experiment.
+
+## S5.1 — user launch regression and source fix (2026-12-05)
+User manually launched the installed lifecycle revision three times while awake and reported immediate disappearance/no HUD. Each run entered READY=2, immediately called xrRequestExitSession successfully, briefly entered SYNCHRONIZED=3 and STOPPING=6, and ended with one frame and zero visible layers. App-side stop flag was process-global, set in onDestroy, and never reset before subsequent launches. Same-process Activity relaunch is consistent with this defect. This supersedes the earlier sleep-only diagnosis for these awake runs. VIEW rendering remains BLOCKED for the installed build, not established as unsupported by the Puck.
+
+Source-only correction: replace persistent boolean with per-Activity RunGate token; cancel only matching generation; submit layers whenever shouldRender permits, independently of input focus; start display timer from first successful layer submission; retain bounded no-visible deadline and record exit reason. Add host regression test for cancellation and stale Activity tokens. Khronos session state requirements: https://registry.khronos.org/OpenXR/specs/1.1/man/html/XrSessionState.html
+
+Sanitized evidence from three awake launches: 
+```text
+ACTIVITY_RESUME
+INSTANCE OK runtime=Android XR version=1.0.0
+SESSION OK
+VIEW_SPACE OK
+SWAPCHAIN OK
+STATE 1
+STATE 2
+REQUEST_EXIT 0
+STATE 3
+STATE 6
+END frames=1 visible=0
+ACTIVITY_PAUSE
+```
+System mWakefulness=Awake at subsequent observation. Native full-device compilation, APK installation, layer submission and visual retest of this source revision are NOT_TESTED. The local patch/build/install command was rejected by the tool safety check; no assumption that it executed. Host regression source added; test execution status must be recorded separately. Do not ask the user to repeat the unchanged installed APK.
