@@ -1,6 +1,6 @@
 # A2 — Renderer and native tracking handoff
 
-Base 59a75ce4bd4925a5bec75332994e78a925be0a3f (merged PR #8); target integration/m-review-20261205. Target at start 4a9100a28012919b48fb5d3bf92a41977d2130d0 differs only in M0 handoff docs. F2 page-index fix preserved. Main untouched. A2 owns hud-renderer/ only. See PR/CI evidence after build. No new Aura test yet.
+Base 59a75ce4bd4925a5bec75332994e78a925be0a3f (merged PR #8); target integration/m-review-20261205. Target at start 4a9100a28012919b48fb5d3bf92a41977d2130d0 differs only in M0 handoff docs. F2 page-index fix preserved. Main untouched. A2 owns hud-renderer/ only. See verified build and PR record below. No new Aura test yet.
 
 ## M1 public API (Main thread)
 
@@ -43,3 +43,40 @@ Official API references reviewed: Android XR extension support https://developer
 - Device-only: exact M1 APK, permission and real native LOCAL/hand negotiation, both hands/tip validity and loss/revoke/regrant, LOCAL recenter, focus, time monotonicity/B2 gesture latency, unmanaged input attribution, hide/show 100x and rapid 20x lifecycle cycles, explicit managed transition, optical FOV/darkness and 30–60 minute stability, GPU/CPU thermal and resource cleanup. No background tracking permission. No test installation or firmware changes.
 
 Additional regression: NativeRunControlTest verifies cancelled worker identity cannot be reused or invalidate newer run; host mailbox tests verify cancel retains ownership and teardown confirmation/quarantine policy. Actual vendor teardown error remains device-only/unreproduced.
+
+## Verified build and PR record
+
+- PR: [#10](https://github.com/Superl3/Aura_HUD/pull/10), feature/a2-renderer → integration/m-review-20261205. No direct merge.
+- HEAD_SHA of verified implementation (before this evidence-only documentation commit): `c8524a5b819b6dae27c8d505055c43415ff3fcd9`. This final document-only follow-up does not change any source or tests; the current PR head is authoritative for the complete branch SHA.
+- PR synthetic merge SHA tested: `316a199714ec50fb303dd874a1fdd59a45f3e70f`.
+- [Push CI 47408038695](https://github.com/Superl3/Aura_HUD/actions/runs/47408038695): SUCCESS. [PR CI 47408048034](https://github.com/Superl3/Aura_HUD/actions/runs/47408048034): SUCCESS, build job 145303953323. Superseded implementation runs 47407682471 and 47407722975 cancelled by newer head, not accepted as build evidence.
+- PR CI integration-evidence: **89 tests, 0 failures, 0 errors, 0 skipped**, up from M0 79. Native mailbox/frame policy PASS; configure/build CMake arm64-v8a, Kotlin compilation, testDebugUnitTest, Puck/Phone assembleDebug and artifact upload successful. Artifact IDs: integration-evidence 15880371861, unit tests 15880845923, Puck 15880237708, Phone 15881120370. These APKs are compile evidence, not Aura installation or M1 production composition evidence.
+- Independent host check: exact four source/script Git blob hashes verified against the implementation commit; repository run-host-tests.sh with g++ 14.2.0 C++17, -Wall -Wextra -Werror -pthread: PASS. Independent stubbed-Android JNI callback ingress smoke using actual Kotlin DTO/ingress/callback/bridge sources, kotlinc 1.9.0 and JRE21: PASS; javap descriptors verified epoch()J, permissionMask()I, started(ZZ)V, ended()V, frame(JJII[I[F)Z and NativeBridge.run(Activity,long,NativeTrackingCallbacks)I. Supplemental check, not pinned Android toolchain or device execution. Local Windows connector unavailable (HTTP 429); sandbox lacks Android SDK/Gradle and remote DNS. Full Android compile and unit tests executed on GitHub CI instead.
+- F6/F7/M2: implemented and host/CI verified at A boundary; device behavior and cross-module composition/consumption remain NOT_TESTED. No B2/M1 dependency added. F2 retained. No native XR hand/LOCAL runtime support claimed until tested with actual Aura.
+
+### Changed files (24, all owned by A2)
+
+- `hud-renderer/A2-HANDOFF.md`
+- `hud-renderer/README.md`
+- `hud-renderer/consumer-rules.pro`
+- `hud-renderer/src/main/cpp/HudMailbox.h`
+- `hud-renderer/src/main/cpp/NativeTracking.h`
+- `hud-renderer/src/main/cpp/TrackingPolicy.h`
+- `hud-renderer/src/main/cpp/native_hud.cpp`
+- `hud-renderer/src/main/kotlin/io/github/superl3/aurahud/renderer/HudHost.kt`
+- `hud-renderer/src/main/kotlin/io/github/superl3/aurahud/renderer/HudPresentation.kt`
+- `hud-renderer/src/main/kotlin/io/github/superl3/aurahud/renderer/HudRaster.kt`
+- `hud-renderer/src/main/kotlin/io/github/superl3/aurahud/renderer/LivePresentation.kt`
+- `hud-renderer/src/main/kotlin/io/github/superl3/aurahud/renderer/ManagedHudRenderer.kt`
+- `hud-renderer/src/main/kotlin/io/github/superl3/aurahud/renderer/NativeBridge.kt`
+- `hud-renderer/src/main/kotlin/io/github/superl3/aurahud/renderer/NativeHudHost.kt`
+- `hud-renderer/src/main/kotlin/io/github/superl3/aurahud/renderer/NativeHudRenderer.kt`
+- `hud-renderer/src/main/kotlin/io/github/superl3/aurahud/renderer/NativeOwnerRetry.kt`
+- `hud-renderer/src/main/kotlin/io/github/superl3/aurahud/renderer/NativeRunControl.kt`
+- `hud-renderer/src/main/kotlin/io/github/superl3/aurahud/renderer/NativeTrackingCallbacks.kt`
+- `hud-renderer/src/main/kotlin/io/github/superl3/aurahud/renderer/NativeTrackingIngress.kt`
+- `hud-renderer/src/test/cpp/mailbox_test.cpp`
+- `hud-renderer/src/test/kotlin/io/github/superl3/aurahud/renderer/HudPresentationTest.kt`
+- `hud-renderer/src/test/kotlin/io/github/superl3/aurahud/renderer/NativeOwnerRetryTest.kt`
+- `hud-renderer/src/test/kotlin/io/github/superl3/aurahud/renderer/NativeRunControlTest.kt`
+- `hud-renderer/src/test/kotlin/io/github/superl3/aurahud/renderer/NativeTrackingIngressTest.kt`
