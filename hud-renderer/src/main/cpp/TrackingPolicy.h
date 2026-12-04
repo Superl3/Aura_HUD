@@ -27,4 +27,11 @@ inline bool generationChanged(std::int64_t priorEpoch,int priorPermissions,
                               std::int64_t epoch,int permissions) {
     return priorEpoch!=epoch || priorPermissions!=permissions;
 }
+// A successful instance destruction implicitly destroys its child sessions.
+// If destruction of the instance is unconfirmed, conservatively quarantine ownership.
+inline bool ownerTeardownConfirmed(bool instanceCreated,bool instanceDestroyed,
+                                   bool sessionCreated,bool sessionDestroyed) {
+    if (instanceCreated) return instanceDestroyed;
+    return !sessionCreated || sessionDestroyed;
+}
 } // namespace hud

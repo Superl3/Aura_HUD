@@ -19,6 +19,8 @@ internal class NativeHudRenderer(
     @Volatile private var foreground=false
     @Volatile private var resumeSerial=0L
     private var token=0L
+    private val runControl=NativeRunControl()
+    private var currentRun: NativeRunControl.Run?=null
     private var stopping=false
     private var terminal=false
     private var closed=false
@@ -66,18 +68,36 @@ internal class NativeHudRenderer(
             cache.reset()
             val runToken=next
             val serial=resumeSerial
-            val callbacks=NativeTrackingCallbacks(activity,sink) { if (foreground) resumeSerial else -1L }
+            val run=runControl.begin(runToken)
+            currentRun=run
+            val callbacks=NativeTrackingCallbacks(activity,sink) {
+                if (foreground && runControl.current(run)) resumeSerial else -1L
+            }
             val worker=Thread({
                 var result=try { NativeBridge.run(activity,runToken,callbacks) }
-                    catch (_: Throwable) { -1 }
+                    catch (_: Throwable) {
+                        // If JNI did not enter, abandon releases the reservation;
+                        // if ownership is still reserved, never guess teardown succeeded.
+                        try { NativeBridge.abandon(runToken) } catch (_: Throwable) { }
+                        if (runCatching { NativeBridge.owns(runToken) }.getOrDefault(true))
+                            NATIVE_TEARDOWN_UNCONFIRMED else -1
+                    }
+                runControl.invalidate(run)
                 try { callbacks.finish() }
-                catch (_: Throwable) { result=-1 }
-                finally { lease.close() }
+                catch (_: Throwable) {
+                    if (result!=NATIVE_TEARDOWN_UNCONFIRMED) result=-1
+                } finally {
+                    // Do not release on a runtime that failed to confirm destruction.
+                    // Recovery then requires process exit, not a second XR Session.
+                    if (result!=NATIVE_TEARDOWN_UNCONFIRMED) lease.close()
+                }
                 val completed=result
                 main.post { finished(runToken,serial,completed) }
             },"AuraHUD-OpenXR")
             worker.start()
         } catch (_: Throwable) {
+            currentRun?.let(runControl::invalidate)
+            currentRun=null
             if (next!=0L) NativeBridge.abandon(next)
             lease.close()
             token=0L
@@ -91,10 +111,15 @@ internal class NativeHudRenderer(
         if (token!=runToken) return
         val expectedStop=stopping || !foreground || serial!=resumeSerial
         token=0L
+        currentRun=null
         stopping=false
         cache.reset()
         if (closed || terminal) return
-        if (result!=0) { fail(HudRendererInterruption.RUNTIME_FAILURE); return }
+        if (result!=0) {
+            fail(if (result==NATIVE_TEARDOWN_UNCONFIRMED)
+                HudRendererInterruption.TEARDOWN_UNCONFIRMED else HudRendererInterruption.RUNTIME_FAILURE)
+            return
+        }
         if (expectedStop) {
             if (foreground) attemptStart()
         } else fail(HudRendererInterruption.SESSION_ENDED)
@@ -105,13 +130,22 @@ internal class NativeHudRenderer(
     }
     private fun publishPage() {
         if (token==0L || stopping || terminal || !cache.changed(page)) return
-        try { check(NativeBridge.publish(token,page?.let(HudRaster::rgba))) }
-        catch (_: Throwable) { fail(HudRendererInterruption.RUNTIME_FAILURE) }
+        try {
+            if (!NativeBridge.active(token)) return
+            if (!NativeBridge.publish(token,page?.let(HudRaster::rgba)) && NativeBridge.active(token))
+                fail(HudRendererInterruption.RUNTIME_FAILURE)
+            // Token may finish while rasterizing. Let finished() classify the worker exit,
+            // rather than turning a normal teardown race into a terminal publish failure.
+        } catch (_: Throwable) { fail(HudRendererInterruption.RUNTIME_FAILURE) }
     }
     fun updatePlacement(next: HudPlacement) {
         placement=next
         if (token!=0L && !stopping && !terminal) {
-            try { check(NativeBridge.place(token,next.position.yMeters,next.scale)) }
+            try {
+                if (NativeBridge.active(token) &&
+                    !NativeBridge.place(token,next.position.yMeters,next.scale) && NativeBridge.active(token))
+                    fail(HudRendererInterruption.RUNTIME_FAILURE)
+            }
             catch (_: Throwable) { fail(HudRendererInterruption.RUNTIME_FAILURE) }
         }
     }
@@ -128,6 +162,7 @@ internal class NativeHudRenderer(
         cancelWorker()
     }
     private fun cancelWorker() {
+        currentRun?.let(runControl::invalidate)
         if (token!=0L && !stopping) {
             stopping=true
             NativeBridge.cancel(token)

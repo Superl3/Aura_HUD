@@ -29,8 +29,10 @@ int main() {
     // Cancel does not release resource ownership. Stale cancellation and publish
     // cannot mutate the next run, even when delivered on another thread.
     m.cancel(a);
+    assert(m.owns(a)); // cancellation is not teardown
     assert(!m.active(a) && !m.begin() && !m.publish(a,p));
     m.finish(a);
+    assert(!m.owns(a));
     auto b=m.begin(); assert(b && b!=a && m.enter(b));
     std::thread stale([&]{m.cancel(a);m.finish(a);assert(!m.publish(a,p));});
     stale.join();
@@ -65,6 +67,11 @@ int main() {
     assert(generationChanged(1,3,2,3)); // pause/resume between frames
     assert(generationChanged(1,3,1,1)); // permission revoked
     assert(!generationChanged(1,3,1,3));
+    assert(ownerTeardownConfirmed(false,false,false,false));
+    assert(ownerTeardownConfirmed(true,true,true,false)); // parent releases children
+    assert(!ownerTeardownConfirmed(true,false,true,true)); // conservative quarantine
+    assert(!ownerTeardownConfirmed(true,false,true,false));
+    assert(!ownerTeardownConfirmed(false,false,true,false));
     assert(selectBlend(true,true)==Blend::Additive);
     assert(selectBlend(false,true)==Blend::Alpha);
     assert(selectBlend(false,false)==Blend::Unavailable);

@@ -3,7 +3,7 @@ import io.github.superl3.aurahud.contract.HudState
 
 /** Main-thread notification to M. No renderer-generated HudAction. */
 enum class HudRendererInterruption {
-    LIFECYCLE_PAUSED, CLOSED, SESSION_ENDED, OWNER_BUSY_TIMEOUT, MANIFEST_MISMATCH, RUNTIME_FAILURE
+    LIFECYCLE_PAUSED, CLOSED, SESSION_ENDED, OWNER_BUSY_TIMEOUT, MANIFEST_MISMATCH, RUNTIME_FAILURE, TEARDOWN_UNCONFIRMED
 }
 
 /** No clock, semantic input, selection index, cached HudState or idle policy.

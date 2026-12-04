@@ -80,9 +80,9 @@ class TrackingSampler {
                 destroyHands(true);
                 return false;
             }
+            if (XR_SUCCEEDED(result)) hands_[i]=tracker;
             check(result,"xrCreateHandTrackerEXT");
-            require(tracker!=XR_NULL_HANDLE,"hand tracker");
-            hands_[i]=tracker;
+            require(hands_[i]!=XR_NULL_HANDLE,"hand tracker");
         }
         return true;
     }
@@ -126,7 +126,10 @@ public:
     }
     ~TrackingSampler() {
         destroyHands(false);
-        if (local_) xrDestroySpace(local_);
+        if (local_) {
+            XrResult result=xrDestroySpace(local_);
+            if (result!=XR_SUCCESS) LOG("LOCAL_DESTROY_FAILURE %d",result);
+        }
         if (flagsArray_) env_->DeleteLocalRef(flagsArray_);
         if (poseArray_) env_->DeleteLocalRef(poseArray_);
     }
