@@ -1,0 +1,59 @@
+name: AuraHUD Android CI
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: aurahud-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install pinned Android SDK
+        run: sdkmanager "platforms;android-37" "build-tools;36.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.6.0'
+      - name: Build and run all module unit tests
+        run: gradle --no-daemon --stacktrace testDebugUnitTest :app:assembleDebug :phone-companion:assembleDebug
+      - name: Record build provenance
+        run: |
+          mkdir -p ci-output
+          printf 'source_sha=%s\nrun_id=%s\n' "$(git rev-parse HEAD)" "$GITHUB_RUN_ID" > ci-output/build-info.txt
+          sha256sum app/build/outputs/apk/debug/app-debug.apk phone-companion/build/outputs/apk/debug/phone-companion-debug.apk >> ci-output/build-info.txt
+      - name: Upload Puck debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AuraHUD-puck-${{ github.sha }}
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            ci-output/build-info.txt
+          if-no-files-found: error
+      - name: Upload phone debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AuraHUD-phone-${{ github.sha }}
+          path: |
+            phone-companion/build/outputs/apk/debug/phone-companion-debug.apk
+            ci-output/build-info.txt
+          if-no-files-found: error
+      - name: Upload unit test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-results-${{ github.sha }}
+          path: |
+            **/build/test-results/testDebugUnitTest/*.xml
+            **/build/reports/tests/testDebugUnitTest/**
+          if-no-files-found: warn

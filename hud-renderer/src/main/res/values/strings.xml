@@ -1,0 +1,4 @@
+<resources>
+    <string name="mock_status">MOCK — 2D bootstrap, not an XR HUD</string>
+    <string name="mock_toggle">Toggle mock HUD state</string>
+</resources>

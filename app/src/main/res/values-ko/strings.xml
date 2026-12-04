@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">AuraHUD</string>
+    <string name="bootstrap_status">MOCK — 초기 개발용. 실기 및 네트워크 연결 없음.</string>
+</resources>

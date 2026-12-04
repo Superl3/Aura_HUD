@@ -1,0 +1,4 @@
+<resources>
+    <string name="mock_status">MOCK — 2D 초기 화면, 실제 XR HUD 아님</string>
+    <string name="mock_toggle">모의 HUD 상태 전환</string>
+</resources>

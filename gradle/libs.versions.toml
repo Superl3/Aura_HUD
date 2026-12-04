@@ -1,0 +1,27 @@
+[versions]
+agp = "9.5.0"
+# AGP 9.5 supplies built-in Kotlin 2.2.10.
+compileSdk = "37"
+targetSdk = "36"
+puckMinSdk = "34"
+phoneMinSdk = "28"
+xr = "1.0.0"
+activity = "1.12.4"
+coroutines = "1.10.2"
+junit = "4.13.2"
+
+[libraries]
+xr-runtime = { module = "androidx.xr.runtime:runtime", version.ref = "xr" }
+xr-scenecore = { module = "androidx.xr.scenecore:scenecore", version.ref = "xr" }
+xr-arcore = { module = "androidx.xr.arcore:arcore", version.ref = "xr" }
+xr-runtime-testing = { module = "androidx.xr.runtime:runtime-testing", version.ref = "xr" }
+xr-scenecore-testing = { module = "androidx.xr.scenecore:scenecore-testing", version.ref = "xr" }
+activity = { module = "androidx.activity:activity-ktx", version.ref = "activity" }
+coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
+coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
+coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutines" }
+junit = { module = "junit:junit", version.ref = "junit" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+android-library = { id = "com.android.library", version.ref = "agp" }

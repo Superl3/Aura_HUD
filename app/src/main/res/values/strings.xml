@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">AuraHUD</string>
+    <string name="bootstrap_status">MOCK — bootstrap only. No device or network connection.</string>
+</resources>
