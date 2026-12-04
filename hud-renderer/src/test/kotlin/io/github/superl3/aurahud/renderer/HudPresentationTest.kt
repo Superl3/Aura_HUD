@@ -31,7 +31,12 @@ class HudPresentationTest {
     @Test fun menuSelectionAndEmptyMenu() {
         val s=HudState().reduce(HudAction.OpenMenu)
         assertEquals(7,en.page(s)!!.rows.size)
-        assertEquals("메모",ko.page(s,1)!!.rows.single { it.selected }.text)
+        val ordered=listOf(FeatureId.MEMO,FeatureId.ASSISTANT,FeatureId.NOTIFICATIONS)
+        val rotated=HudState(HudMode.MENU,HudContent.Menu(ordered))
+        val rows=ko.page(rotated)!!.rows
+        assertEquals(listOf("메모","어시스턴트","알림"),rows.map { it.text })
+        assertEquals("메모",rows.single { it.selected }.text)
+        assertEquals(ordered.first(),(rotated.content as HudContent.Menu).selectedFeature)
         assertTrue(en.page(HudState(HudMode.MENU,HudContent.Menu(emptyList())))!!.rows.isEmpty())
     }
     @Test fun allActiveContentAndMockOrigins() {
@@ -65,18 +70,30 @@ class HudPresentationTest {
         val b=a.reduce(HudAction.ShowDashboard(DashboardData(59_999,50,2,DataOrigin.DEVICE)))
         assertEquals(en.page(a),en.page(b))
     }
-    @Test fun timeoutDoesNotExtendWithStreamingUpdates() {
-        val d=VisibilityDeadline(HudTimeouts(10,20,30))
-        d.update(HudMode.DASHBOARD,100)
-        d.update(HudMode.DASHBOARD,109)
-        assertFalse(d.expired(109))
-        assertTrue(d.expired(110))
-        d.update(HudMode.DASHBOARD,110,true)
-        assertEquals(120L,d.deadline)
-        d.update(HudMode.HIDDEN,115)
-        assertNull(d.deadline)
-        d.update(HudMode.ACTIVE,200)
-        assertTrue(d.expired(230))
+    @Test fun livePresentationDoesNotOwnIdleOrInputAndNeverReplaysPausedState() {
+        val live=LivePresentation(en)
+        val dashboard=HudState().reduce(HudAction.ShowDashboard(DashboardData(0,50,2,DataOrigin.DEVICE)))
+        assertNull(live.page(dashboard))
+        live.resume()
+        repeat(500) { assertEquals(en.page(dashboard),live.page(dashboard)) }
+        val ordered=HudState(HudMode.MENU,HudContent.Menu(listOf(FeatureId.ASSISTANT,FeatureId.MEMO)))
+        assertEquals("Assistant",live.page(ordered)!!.rows.single { it.selected }.text)
+        assertTrue(live.interrupt())
+        assertFalse(live.interrupt())
+        assertNull(live.page(ordered))
+        live.resume()
+        assertNull(live.page(HudState()))
+        assertTrue(live.fail())
+        assertFalse(live.fail())
+        live.resume()
+        assertNull(live.page(dashboard))
+    }
+    @Test fun longTextLimitDoesNotSplitSurrogate() {
+        val text="a".repeat(4094)+"😀"+"b".repeat(100)
+        val shown=en.page(HudState().reduce(HudAction.ShowContent(HudContent.Memo(text,DataOrigin.DEVICE))))!!.rows.single().text
+        assertTrue(shown.length<=4096)
+        assertTrue(shown.endsWith("…"))
+        assertFalse(Character.isHighSurrogate(shown[shown.length-2]))
     }
     @Test fun sessionLeaseExcludesOtherBackendAndStaleClose() {
         val a=XrSessionOwnership.acquire(XrBackend.NATIVE)!!

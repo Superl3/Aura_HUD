@@ -1,13 +1,14 @@
 package io.github.superl3.aurahud.renderer
-
 import android.app.Activity
 
 internal object NativeBridge {
     init { System.loadLibrary("aurahud_native") }
     external fun begin(): Long
+    external fun active(token: Long): Boolean
+    external fun owns(token: Long): Boolean
     external fun cancel(token: Long)
     external fun abandon(token: Long)
     external fun publish(token: Long, rgba: ByteArray?): Boolean
     external fun place(token: Long, y: Float, scale: Float): Boolean
-    external fun run(activity: Activity, token: Long): Int
+    external fun run(activity: Activity, token: Long, callbacks: NativeTrackingCallbacks): Int
 }

@@ -1,0 +1,337 @@
+package io.github.superl3.aurahud
+
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.view.KeyEvent
+import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
+import io.github.superl3.aurahud.assistant.AssistantController
+import io.github.superl3.aurahud.assistant.AssistantModule
+import io.github.superl3.aurahud.assistant.SessionGeminiSettings
+import io.github.superl3.aurahud.contract.*
+import io.github.superl3.aurahud.renderer.HudPlacement
+import io.github.superl3.aurahud.utility.UtilityController
+import io.github.superl3.aurahud.utility.UtilityFeature
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.flow
+import java.util.Locale
+
+/** Real app composition. Activities share the process microphone arbiter and A's XR gate.
+ * Only typed D1 requests are enabled until D2 accepts the M0 microphone contract. */
+abstract class HudActivity : ComponentActivity() {
+    protected abstract val managed: Boolean
+    protected val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    protected var foreground = false
+        private set
+    protected var ready = false
+        private set
+    private val handler = Handler(Looper.getMainLooper())
+    private val ownership = HudFeatureOwnership()
+    private lateinit var utility: UtilityController
+    private var utilityPresentationJob: Job? = null
+    private lateinit var composition: LiveComposition
+    private lateinit var settings: AppSettings
+    private lateinit var assistant: AssistantController
+    private val credentials = SessionGeminiSettings()
+    private val bindings = ProductionBindings()
+    private var ticker: Job? = null
+    private var memoLoad: Job? = null
+    private var companionJob: Job? = null
+    private var assistantJob: Job? = null
+    private var controlsToken: String? = null
+    private var pending: ControlsExchange.Result? = null
+    private var script = ""
+    private var errorCode: String? = null
+    private var failed = false
+    private var failureShown = false
+    private var failurePending = false
+    private var switching = false
+
+    private val controls = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val token = controlsToken ?: return@registerForActivityResult
+        controlsToken = null
+        pending = if (result.resultCode == Activity.RESULT_OK) ControlsExchange.consume(token)
+            else { ControlsExchange.cancel(token); null }
+        if (foreground) processPending()
+    }
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(AppSettings.localized(newBase))
+    }
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // No automatic capture, download, connection or external request on creation.
+        settings = AppSettings(this)
+        utility = UtilityFeature.create(this, ownership)
+        utility.setLocale(Locale.forLanguageTag(settings.language))
+        val unavailableSpeech = object : SpeechProvider {
+            override fun transcribe(audio: AudioSource, languageTag: String) =
+                flow<TranscriptData> { error("SHARED_MIC_PROVIDER_REQUIRED") }
+        }
+        assistant = AssistantController(uiScope, unavailableSpeech, RecognizerAudioSource,
+            AssistantModule.createTranslation(), AssistantModule.createAssistant(this, credentials))
+        composition = LiveComposition(utility, SystemClock::elapsedRealtime, ::present,
+            CompanionBoundary(bindings::authenticatedState),
+            assistantStarted = { _, _ -> }, assistantCleared = ::clearAssistant,
+            assistantSelected = { openControls() },
+            assistantInitial = { feature -> HudContent.Message(
+                if (feature == FeatureId.ASSISTANT) localized("Type a question in Controls", "설정에서 질문을 입력하세요")
+                else localized("Unavailable — ", "사용 불가 — ") + bindings.capability(feature).reasonCode,
+                DataOrigin.DEVICE) },
+            ownership = ownership, utilityLeaseChanged = ::collectUtilityPresentation)
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (composition.state.mode == HudMode.HIDDEN || !ready) openControls()
+                else route(InputKind.BACK)
+            }
+        })
+    }
+
+    private fun collectUtilityPresentation(captured: HudOwnerLease?) {
+        utilityPresentationJob?.cancel()
+        utilityPresentationJob = captured?.let { lease ->
+            // Dispatch (not Main.immediate) so explicit input publication runs first.
+            uiScope.launch(Dispatchers.Main) {
+                utility.presentation.collect { composition.syncUtility(captured = lease) }
+            }
+        }
+    }
+
+    protected fun localized(en: String, ko: String) = if (settings.language == "ko-KR") ko else en
+    protected fun placement(): HudPlacement = settings.placement
+    protected fun nativeTrackingSink(): NativeTrackingSink? = bindings.nativeTracking
+    protected abstract fun activateBackend()
+    protected abstract fun drawBackend(state: HudState)
+    protected abstract fun applyPlacement(value: HudPlacement)
+    protected abstract fun pauseBackend()
+    protected abstract fun destroyBackend()
+    protected open fun failBackend() = pauseBackend()
+    protected open fun requestManaged() { finish() }
+
+    override fun onResume() {
+        super.onResume()
+        foreground = true
+        ready = false
+        composition.resume()
+        // Run after Android's RESUMED lifecycle dispatch (HudHost is itself an observer).
+        handler.post {
+            if (!foreground || isFinishing || isDestroyed || switching) return@post
+            if (processTransition()) return@post
+            if (failed) {
+                if (!failureShown) { failureShown = true; openControls(errorCode) }
+                return@post
+            }
+            activateBackend()
+        }
+    }
+    protected fun backendReady() {
+        if (!foreground || isFinishing || isDestroyed || switching || failed) return
+        ready = true
+        applyPlacement(placement())
+        drawBackend(composition.state)
+        memoLoad?.cancel()
+        val captured = composition.lease
+        memoLoad = uiScope.launch {
+            utility.loadMemo()
+            if (foreground && captured === composition.lease) composition.syncUtility(captured = captured)
+        }
+        companionJob?.cancel()
+        // C2 reads the current v2 snapshot at every publication. Never subscribe to v1.
+        utility.bindCompanion(bindings.companion)
+        companionJob = bindings.companion?.let { transport ->
+            uiScope.launch { transport.authenticatedState.collect { composition.companionChanged() } }
+        }
+        processPending()
+    }
+    protected fun rendererHide() { if (::composition.isInitialized) composition.hide() }
+    protected fun rendererFailure(code: String) {
+        if (failurePending || failed) return
+        failurePending = true
+        handler.post {
+            failurePending = false
+            if (isDestroyed || isFinishing) return@post
+            errorCode = code
+            failed = true
+            ready = false
+            composition.failure()
+            failBackend()
+            clearAssistant()
+            pending = null
+            failureShown = false
+            if (foreground && !switching) { failureShown = true; openControls(code) }
+        }
+    }
+    protected fun trackingLost() {
+        if (::composition.isInitialized && composition.state.mode != HudMode.HIDDEN) composition.hide()
+    }
+
+    private fun present(state: HudState) {
+        if (ready) drawBackend(state)
+        if (!foreground || !ready || state.mode == HudMode.HIDDEN) {
+            ticker?.cancel()
+            ticker = null
+        } else if (ticker?.isActive != true) {
+            ticker = uiScope.launch(start = CoroutineStart.LAZY) {
+                while (foreground && ready && composition.state.mode != HudMode.HIDDEN) {
+                    delay(composition.nextTickMillis)
+                    composition.tick()
+                }
+            }
+            ticker?.start()
+        }
+    }
+
+    private fun route(kind: InputKind) {
+        if (!foreground || !ready || switching) return
+        composition.input(InputEvent(InputSource.KEYBOARD, kind, SystemClock.elapsedRealtimeNanos()))
+    }
+    // Deliberate Android keyboard/DPAD fallback only. Never infer Aura touchpad or pinch mappings.
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_MENU || event.keyCode == KeyEvent.KEYCODE_F1) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) openControls()
+            return true
+        }
+        val kind = when (event.keyCode) {
+            KeyEvent.KEYCODE_SPACE -> InputKind.TOGGLE
+            KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_DPAD_CENTER -> InputKind.SELECT
+            KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT -> InputKind.NEXT
+            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_LEFT -> InputKind.PREVIOUS
+            KeyEvent.KEYCODE_ESCAPE -> InputKind.BACK
+            else -> null
+        } ?: return super.dispatchKeyEvent(event)
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+            if (kind == InputKind.BACK && composition.state.mode == HudMode.HIDDEN) openControls()
+            else route(kind)
+        }
+        return true
+    }
+
+    protected fun openControls(error: String? = null) {
+        if (!foreground || controlsToken != null || isFinishing || switching) return
+        composition.hide()
+        clearAssistant()
+        val request = ControlsExchange.begin(script, managed, error ?: errorCode)
+        controlsToken = request.token
+        try {
+            controls.launch(Intent(this, ControlsActivity::class.java).putExtra("controlToken", request.token))
+        } catch (_: RuntimeException) {
+            ControlsExchange.cancel(request.token); controlsToken = null
+            finish() // system remains accessible even if Home Space controls could not open
+        }
+    }
+
+    private fun processTransition(): Boolean {
+        val action = pending?.action ?: return false
+        if (action == ControlsExchange.Action.EXIT) {
+            pending = null; finish(); return true
+        }
+        if (action == ControlsExchange.Action.RETRY && !managed) {
+            pending = null
+            failed = false; failureShown = false; errorCode = null
+            ready = false
+            destroyBackend()
+            if (foreground) activateBackend()
+            return true
+        }
+        if (action == ControlsExchange.Action.MANAGED && !managed) {
+            pending = null
+            switching = true
+            ready = false
+            composition.pause()
+            requestManaged()
+            return true
+        }
+        return false
+    }
+    protected fun switchFailed() {
+        switching = false
+        failed = false
+        rendererFailure("XR_OWNER_BUSY")
+    }
+
+    private fun processPending() {
+        if (!foreground || switching || isFinishing) return
+        if (processTransition()) return
+        if (!ready) return
+        val value = pending ?: return
+        pending = null // one use, never replay after recreation or resume
+        utility.setLocale(Locale.forLanguageTag(settings.language))
+        value.script?.let {
+            if (utility.setTeleprompter(it, DataOrigin.DEVICE)) script = it
+        }
+        when (value.action) {
+            ControlsExchange.Action.DASHBOARD -> composition.showDashboard()
+            ControlsExchange.Action.FEATURE -> value.feature?.let(composition::openFeature)
+            ControlsExchange.Action.QUESTION -> sendApprovedQuestion(value)
+            ControlsExchange.Action.HIDE -> composition.hide()
+            else -> Unit
+        }
+    }
+
+    private fun sendApprovedQuestion(value: ControlsExchange.Result) {
+        val question = value.question ?: return
+        val model = value.model ?: return
+        val key = value.key ?: return
+        composition.openFeature(FeatureId.ASSISTANT)
+        val captured = composition.lease
+        if (!credentials.configure(model, key, userApproved = true)) {
+            composition.publishAssistant(captured, HudContent.Message("API_KEY_REQUIRED", DataOrigin.DEVICE))
+            return
+        }
+        // Only reached from a one-use, explicitly approved preview in ControlsActivity.
+        if (assistant.busy) {
+            credentials.clear()
+            composition.publishAssistant(captured, HudContent.Message("Previous request finishing", DataOrigin.DEVICE))
+            return
+        }
+        assistant.sendTypedQuestion(question, settings.recognitionLanguage, userApprovedExternalText = true)
+        assistantJob?.cancel()
+        assistantJob = uiScope.launch {
+            assistant.state.collect { result ->
+                val action = result.hudAction(settings.language)
+                if (action is HudAction.ShowContent) composition.publishAssistant(captured, action.content)
+            }
+        }
+    }
+    private fun clearAssistant() {
+        assistantJob?.cancel()
+        assistantJob = null
+        if (::assistant.isInitialized) assistant.clear()
+        credentials.clear()
+    }
+    override fun onPause() {
+        foreground = false
+        switching = false // cancel an interrupted preflight; resume may reacquire normally
+        pending = null
+        composition.pause()
+        clearAssistant()
+        memoLoad?.cancel(); memoLoad = null
+        companionJob?.cancel(); companionJob = null
+        utilityPresentationJob?.cancel(); utilityPresentationJob = null
+        ticker?.cancel(); ticker = null
+        pauseBackend()
+        ready = false
+        super.onPause()
+    }
+    override fun onStop() {
+        if (!foreground && controlsToken == null) pending = null
+        super.onStop()
+    }
+    override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
+        if (::composition.isInitialized) composition.pause()
+        clearAssistant()
+        ControlsExchange.cancel(controlsToken)
+        pending = null
+        destroyBackend()
+        uiScope.cancel()
+        super.onDestroy()
+    }
+}
