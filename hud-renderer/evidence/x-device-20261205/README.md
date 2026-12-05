@@ -72,3 +72,25 @@ dialog was foreground, HEAD_TRACKING and HAND_TRACKING not granted.
 No full-joint validity result yet. No automatic permission grant.
 P/I simultaneous recording/AI load, real gesture success, optical FOV and
 optional feature-specific use remain NOT_TESTED. See X-HANDOFF and U/M3 gates.
+
+## Permission UI correction (follow-up)
+
+The wearer reported the permission prompt invisible. Activity/window dumpsys
+showed GrantPermissionsActivity focused inside a full-space-unmanaged task,
+both tracking permissions denied. A later inventory-only worker remained
+unfocused (862 frames, zero layers, normal end); no joint claim.
+
+Probe v0.2-x-home-permissions introduces an ordinary Home Space PermissionActivity,
+with separate user-initiated head/hand system dialogs and a test-start button
+enabled only when both are granted. A tracking request with missing permissions
+redirects without starting a native worker; the worker also checks resumed state
+and permissions before startup. No automatic grant. Production renderer, loader
+and main app unchanged.
+
+Standalone local build successful. Installed v0.2 APK SHA256:
+3b1946b81e8094fad156e28b429d8a97f8fffe5c87d58313edfbbb93a04d0e2b.
+Native renderer/loader hashes match the earlier verified values exactly.
+At 13:44:19 the separate PermissionActivity resumed in home-space, both permissions
+denied; 13:44:25 resumed with head=true, hand=false (confirmed via dumpsys).
+This verifies the head permission flow; full-hand grant and joint trial still pending
+at this observation. The previous v0.1 capability/submission logs remain valid.

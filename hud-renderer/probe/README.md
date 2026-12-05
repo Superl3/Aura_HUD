@@ -24,7 +24,15 @@ trial can explicitly request the synthetic quad and user-granted tracking:
 
     adb -s SERIAL shell am start -n com.aurahud.stockx/.ProbeActivity --ez show true --ez tracking true
 
-Wait for the permission UI, if any; grant manually. No automatic permission grant.
+If either tracking permission is missing, the probe redirects to a separate ordinary
+Home Space PermissionActivity and exits without creating an XR session. It can also
+be launched directly:
+
+    adb -s SERIAL shell am start -n com.aurahud.stockx/.PermissionActivity
+
+Allow head and hand individually in the system dialogs, then tap Start 25-second
+joint test. App permission settings are available if a dialog is unavailable.
+No automatic permission grant, no XR worker while a permission prompt is pending.
 The border disappears after 12 s and the worker requests exit after 25 s. Capture
 TRACK_END, XR_PERF, END, actual visibility and normal teardown separately. An asleep
 trial may not reach READY; capability enumeration then does not imply frame success.

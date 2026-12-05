@@ -6,8 +6,8 @@ android {
         applicationId = "com.aurahud.stockx"
         minSdk = 34
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1-x-capabilities"
+        versionCode = 2
+        versionName = "0.2-x-home-permissions"
         ndk { abiFilters += "arm64-v8a" }
     }
     compileOptions {

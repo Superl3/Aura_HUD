@@ -3,7 +3,7 @@ import android.app.Activity;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.content.pm.PackageManager;
+import android.content.Intent;
 import android.util.Log;
 import android.view.View;
 import io.github.superl3.aurahud.renderer.NativeBridge;
@@ -15,7 +15,7 @@ public final class ProbeActivity extends Activity {
     private NativeBridge bridge;
     private NativeTrackingCallbacks callbacks;
     private long token;
-    private boolean started, stopped, requested, show;
+    private boolean started, stopped, requested, show, resumed, redirected;
     private final Runnable startTask=this::startWorker;
     private final Runnable hideTask=()->{
         if (token!=0 && bridge!=null) {
@@ -30,19 +30,38 @@ public final class ProbeActivity extends Activity {
         requested=getIntent().getBooleanExtra("tracking",false);
         show=getIntent().getBooleanExtra("show",false);
         callbacks=new NativeTrackingCallbacks(this,requested);
-        if (requested && (checkSelfPermission("android.permission.HEAD_TRACKING")!=PackageManager.PERMISSION_GRANTED ||
-                checkSelfPermission("android.permission.HAND_TRACKING")!=PackageManager.PERMISSION_GRANTED)) {
-            requestPermissions(new String[]{"android.permission.HEAD_TRACKING","android.permission.HAND_TRACKING"},1);
-        } else main.postDelayed(startTask,3000);
     }
-    @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] grants) {
-        super.onRequestPermissionsResult(request,permissions,grants);
-        if (request==1 && !stopped) main.postDelayed(startTask,3000);
+    @Override protected void onResume() {
+        super.onResume();
+        resumed=true;
+        if (stopped || redirected || isFinishing()) return;
+        if (started) {
+            callbacks.foreground(true);
+            return;
+        }
+        if (requested && !PermissionActivity.ready(this)) {
+            redirected=true;
+            Log.i("AuraHudXProbe","TRACK_PERMISSION_REQUIRED");
+            startActivity(new Intent(this,PermissionActivity.class));
+            finish();
+            return;
+        }
+        callbacks.foreground(true);
+        main.postDelayed(startTask,3000);
     }
-    @Override protected void onResume() { super.onResume(); callbacks.foreground(true); }
-    @Override protected void onPause() { callbacks.foreground(false); super.onPause(); }
+    @Override protected void onPause() {
+        resumed=false;
+        main.removeCallbacks(startTask);
+        callbacks.foreground(false);
+        super.onPause();
+    }
     private void startWorker() {
-        if (started || stopped || isFinishing() || isDestroyed()) return;
+        if (started || stopped || !resumed || redirected || isFinishing() || isDestroyed()) return;
+        if (requested && !PermissionActivity.ready(this)) {
+            Log.i("AuraHudXProbe","TRACK_PERMISSION_REVOKED_BEFORE_START");
+            finish();
+            return;
+        }
         started=true;
         bridge=new NativeBridge();
         token=bridge.begin();
