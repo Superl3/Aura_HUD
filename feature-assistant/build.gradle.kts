@@ -20,6 +20,8 @@ android {
 dependencies {
     implementation(project(":core-contract"))
     implementation(libs.coroutines.android)
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    testImplementation("org.json:json:20240303")
     // Remains excluded from the default build; eligibility review is still required.
     if (mlKitApproved) implementation(libs.mlkit.translate)
     testImplementation(libs.junit)
