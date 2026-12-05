@@ -2,7 +2,10 @@ package io.github.superl3.aurahud.assistant.realtime
 
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.flow
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+import okio.ByteString
 import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -37,12 +40,14 @@ class GatewayConnector(
                     when (response.code) {
                         401, 403 -> throw RealtimeFailure(RealtimeIssue.AUTH)
                         429 -> throw RealtimeFailure(RealtimeIssue.RATE_LIMIT)
+                        400,404 -> throw RealtimeFailure(RealtimeIssue.CONFIGURATION)
                     }
                     if (!response.isSuccessful) throw RealtimeFailure(RealtimeIssue.NETWORK)
                     val body = response.body ?: throw RealtimeFailure(RealtimeIssue.PROTOCOL)
                     val source = body.source()
                     if (source.request(4097)) throw RealtimeFailure(RealtimeIssue.PROTOCOL)
-                    val value = JSONObject(source.readUtf8()).optString("ticket")
+                    val value = try { JSONObject(source.readUtf8()).optString("ticket") }
+                        catch (_: org.json.JSONException) { throw RealtimeFailure(RealtimeIssue.PROTOCOL) }
                     if (!value.matches(Regex("[A-Za-z0-9_-]{32,128}"))) throw RealtimeFailure(RealtimeIssue.AUTH)
                     value
                 }
@@ -59,19 +64,48 @@ class GatewayConnector(
     }
 }
 
-private class GatewaySocket : WebSocketListener(), RealtimeTransport {
-    private val messages = Channel<String>(24)
-    override val events = messages.receiveAsFlow()
+internal class GatewaySocket : WebSocketListener(), RealtimeTransport {
+    private val queuedBytes = AtomicLong()
+    private val fatal = AtomicReference<RealtimeFailure?>()
+    private val messages = Channel<Pair<String,Long>>(4096,
+        onUndeliveredElement = { queuedBytes.addAndGet(-it.second) })
+    override val events = flow {
+        try {
+            for ((text,size) in messages) {
+                queuedBytes.addAndGet(-size)
+                fatal.get()?.let { throw it }
+                emit(text)
+            }
+        } finally { messages.cancel() }
+    }
     val opened = CompletableDeferred<Unit>()
     @Volatile private var socket: WebSocket? = null
     @Volatile private var closed = false
     fun attach(ws: WebSocket) { socket = ws; if (closed) ws.cancel() }
     override fun onOpen(webSocket: WebSocket, response: Response) { opened.complete(Unit) }
+    private fun abort(issue:RealtimeIssue) {
+        val failure=RealtimeFailure(issue)
+        fatal.compareAndSet(null,failure)
+        closed=true
+        messages.close(failure)
+        socket?.cancel()
+    }
     override fun onMessage(webSocket: WebSocket, text: String) {
-        if (text.length > 512_000 || !messages.trySend(text).isSuccess) {
-            messages.close(RealtimeFailure(RealtimeIssue.BACKPRESSURE)); close()
+        if(closed) return
+        if(text.length>512_000) { abort(RealtimeIssue.PROTOCOL); return }
+        val size = text.toByteArray(Charsets.UTF_8).size.toLong()
+        if(size>512_000) { abort(RealtimeIssue.PROTOCOL); return }
+        if(queuedBytes.addAndGet(size)>8_000_000) {
+            queuedBytes.addAndGet(-size)
+            abort(RealtimeIssue.BACKPRESSURE)
+            return
+        }
+        if (!messages.trySend(text to size).isSuccess) {
+            queuedBytes.addAndGet(-size)
+            if(!closed) abort(RealtimeIssue.BACKPRESSURE)
         }
     }
+    override fun onMessage(webSocket:WebSocket,bytes:ByteString) { abort(RealtimeIssue.PROTOCOL) }
     override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
         webSocket.close(code, null)
         messages.close(RealtimeFailure(RealtimeIssue.NETWORK))
@@ -83,20 +117,25 @@ private class GatewaySocket : WebSocketListener(), RealtimeTransport {
         val issue = when (response?.code) {
             401, 403 -> RealtimeIssue.AUTH
             429 -> RealtimeIssue.RATE_LIMIT
+            // This status is the gateway's upgrade, not the upstream model.
+            400,404 -> RealtimeIssue.CONFIGURATION
             else -> RealtimeIssue.NETWORK
         }
         val failure = RealtimeFailure(issue)
         opened.completeExceptionally(failure)
         messages.close(failure)
     }
-    override fun send(json: String): Boolean {
+    override fun send(json: String): Boolean = sendBounded(json,384_000L)
+    override fun sendVisual(json:String):Boolean = (socket?.queueSize() ?: Long.MAX_VALUE) <= 32_000L && sendBounded(json,320_000L)
+    private fun sendBounded(json:String,budget:Long):Boolean {
         val ws = socket ?: return false
-        return !closed && json.length <= 512_000 && ws.queueSize() + json.toByteArray(Charsets.UTF_8).size <= 384_000L && ws.send(json)
+        return !closed && json.length <= 512_000 &&
+            ws.queueSize() + json.toByteArray(Charsets.UTF_8).size <= budget && ws.send(json)
     }
     override fun close() {
         closed = true
         socket?.cancel()
-        messages.close()
+        messages.cancel()
         opened.cancel()
     }
 }

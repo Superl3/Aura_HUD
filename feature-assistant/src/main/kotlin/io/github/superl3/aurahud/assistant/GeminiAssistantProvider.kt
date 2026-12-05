@@ -71,11 +71,17 @@ class GeminiAssistantProvider internal constructor(
 }
 
 /** Normal TLS validation, fixed host, no redirect or retry, bounded response, no payload logs. */
-internal class GeminiHttpTransport : GeminiTransport {
+internal class GeminiHttpTransport(
+    private val open:(URL)->HttpsURLConnection = { it.openConnection() as HttpsURLConnection }
+) : GeminiTransport {
     override suspend fun generate(credential: SessionGeminiSettings.Credential, prompt: String,
         languageTag: String): ProviderResult<AssistantResponse> = runInterruptible(Dispatchers.IO) {
-        val connection = URL("https://generativelanguage.googleapis.com/v1beta/models/" +
-            credential.model + ":generateContent").openConnection() as HttpsURLConnection
+        val endpoint = URL("https://generativelanguage.googleapis.com/v1beta/models/" +
+            credential.model + ":generateContent")
+        val connection = try { open(endpoint) }
+            catch (_: java.io.IOException) {
+                return@runInterruptible ProviderResult.Unavailable(AssistantIssue.NETWORK_UNAVAILABLE.name)
+            }
         try {
             connection.requestMethod = "POST"
             connection.instanceFollowRedirects = false
@@ -93,18 +99,14 @@ internal class GeminiHttpTransport : GeminiTransport {
                 .put("systemInstruction", JSONObject().put("parts", textPart(instructions)))
                 .put("contents", JSONArray().put(JSONObject().put("role", "user")
                     .put("parts", textPart(prompt))))
-                .put("generationConfig", JSONObject().put("maxOutputTokens", 512))
+                .put("generationConfig", geminiGenerationConfig(credential.model))
             val request = json.toString().toByteArray(Charsets.UTF_8)
             connection.setFixedLengthStreamingMode(request.size)
             connection.outputStream.use { it.write(request) }
             val status = connection.responseCode
             if (status !in 200..299) {
                 // Never read/log service error body, which may echo private input.
-                return@runInterruptible when (status) {
-                    401, 403 -> ProviderResult.Unavailable(AssistantIssue.API_KEY_REQUIRED.name)
-                    404 -> ProviderResult.Unavailable(AssistantIssue.MODEL_MISSING.name)
-                    else -> ProviderResult.Failure(AssistantIssue.SERVICE_ERROR.name)
-                }
+                return@runInterruptible geminiHttpIssue(status)
             }
             val bytes = connection.inputStream.use { stream ->
                 val out = ByteArrayOutputStream()
@@ -122,7 +124,9 @@ internal class GeminiHttpTransport : GeminiTransport {
                 .optJSONArray("candidates")?.optJSONObject(0)
             val reason = candidate?.optString("finishReason").orEmpty()
             if (reason !in setOf("", "STOP", "MAX_TOKENS"))
-                return@runInterruptible ProviderResult.Failure(AssistantIssue.SERVICE_ERROR.name)
+                return@runInterruptible ProviderResult.Failure(
+                    if(reason in setOf("SAFETY","RECITATION","BLOCKLIST","PROHIBITED_CONTENT","SPII"))
+                        AssistantIssue.CONTENT_BLOCKED.name else AssistantIssue.SERVICE_ERROR.name)
             val parts = candidate?.optJSONObject("content")?.optJSONArray("parts")
             val answer = buildString {
                 if (parts != null) for (i in 0 until parts.length()) {
@@ -130,11 +134,43 @@ internal class GeminiHttpTransport : GeminiTransport {
                     if (!part.optBoolean("thought", false)) append(part.optString("text", ""))
                 }
             }.trim()
-            if (answer.isBlank()) ProviderResult.Failure(AssistantIssue.SERVICE_ERROR.name)
+            if (answer.isBlank()) ProviderResult.Failure(
+                if(reason=="MAX_TOKENS") AssistantIssue.OUTPUT_LIMIT.name else AssistantIssue.SERVICE_ERROR.name)
             else ProviderResult.Success(AssistantResponse(shortHudText(answer), DataOrigin.REMOTE_SERVICE),
                 DataOrigin.REMOTE_SERVICE)
+        } catch (_: java.net.SocketTimeoutException) {
+            ProviderResult.Unavailable(AssistantIssue.TIMEOUT.name)
+        } catch (_: java.io.IOException) {
+            ProviderResult.Unavailable(AssistantIssue.NETWORK_UNAVAILABLE.name)
         } finally { connection.disconnect() }
     }
+}
+
+/** The operator still chooses the approved model. No fallback or automatic retry.
+ * Only send model-specific fields for known compatible model families. */
+internal fun geminiGenerationConfig(model:String):JSONObject {
+    val config=JSONObject().put("maxOutputTokens",512)
+    val thinking=when {
+        model=="gemini-2.5-flash" || model=="gemini-2.5-flash-lite" ->
+            JSONObject().put("thinkingBudget",0)
+        model=="gemini-2.5-pro" -> JSONObject().put("thinkingBudget",128)
+        model in setOf("gemini-3.6-flash","gemini-3.5-flash","gemini-3.5-flash-lite",
+            "gemini-3.1-flash-lite","gemini-3-flash-preview") -> JSONObject().put("thinkingLevel","minimal")
+        model in setOf("gemini-3.1-pro-preview","gemini-3-pro-preview") ->
+            JSONObject().put("thinkingLevel","low")
+        else -> null
+    }
+    if(thinking!=null) config.put("thinkingConfig",thinking)
+    return config
+}
+
+internal fun geminiHttpIssue(status:Int):ProviderResult<AssistantResponse> = when(status) {
+    401,403 -> ProviderResult.Unavailable(AssistantIssue.API_KEY_REQUIRED.name)
+    404 -> ProviderResult.Unavailable(AssistantIssue.CLOUD_MODEL_MISSING.name)
+    429 -> ProviderResult.Unavailable(AssistantIssue.RATE_LIMIT.name)
+    402 -> ProviderResult.Unavailable(AssistantIssue.BILLING_REQUIRED.name)
+    400 -> ProviderResult.Unavailable(AssistantIssue.CLOUD_CONFIGURATION.name)
+    else -> ProviderResult.Failure(AssistantIssue.SERVICE_ERROR.name)
 }
 
 internal fun shortHudText(text: String, max: Int = 240): String {
