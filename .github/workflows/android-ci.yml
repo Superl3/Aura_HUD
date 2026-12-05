@@ -42,8 +42,6 @@ jobs:
         run: python3 -m unittest discover -s tools/ci -p 'test_hev_provenance.py'
       - name: Build pinned N VPN engine and package upstream licenses
         run: python3 tools/ci/hev_provenance.py build
-      - name: Build and run all module unit tests
-        run: ./gradlew --no-daemon --stacktrace testDebugUnitTest :app:assembleDebug :phone-companion:assembleDebug
       - name: Repeated Linux bridge tests (no retry masking)
         run: bash wireless-bridge/tools/run-r2-loopbacks.sh
       - name: Upload eight-round Linux bridge evidence
@@ -53,6 +51,10 @@ jobs:
           name: integrated-r2-loopbacks-${{ github.sha }}
           path: n-r2-loopback-results/
           if-no-files-found: warn
+      # The repeated filtered runs replace bridge XML. Run the unfiltered
+      # full suite afterwards, forcing that module to execute all tests.
+      - name: Build and run all module unit tests
+        run: ./gradlew --no-daemon --stacktrace :wireless-bridge:testDebugUnitTest --rerun testDebugUnitTest :app:assembleDebug :phone-companion:assembleDebug
       - name: Verify packaged pinned HEV
         run: python3 tools/ci/hev_provenance.py verify-apk --apk app/build/outputs/apk/debug/app-debug.apk
       - name: Record build provenance
