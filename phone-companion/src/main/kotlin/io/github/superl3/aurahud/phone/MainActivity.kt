@@ -54,6 +54,10 @@ class MainActivity : ComponentActivity() {
                 PhoneLink.auxiliaryFailed() -> R.string.aux_failed
                 else -> R.string.aux_idle
             }))
+            status.append("\n" + if (io.github.superl3.puckbridge.BridgeLink.phoneLocalReady())
+                "Wi-Fi Direct: ready" else "Wi-Fi Direct: not ready")
+            status.append("\n" + if (io.github.superl3.puckbridge.BridgeLink.phoneRelayReady())
+                "Internet relay: listening (Puck unverified)" else "Internet relay: off")
             status.append("\n" + getString(if (Lan.internet(this@MainActivity) != null)
                 R.string.internet_validated else R.string.internet_unavailable))
             if (runCatching { RecordingInbox.destination(this@MainActivity).isFile }.getOrDefault(false))
@@ -65,21 +69,61 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         val container = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(24, 24, 24, 24) }
-        fun label(res: Int) = TextView(this).apply { setText(res); container.addView(this) }
+        var section = container
+        val ko = resources.configuration.locales[0].language == "ko"
+        fun t(en: String, kr: String) = if(ko) kr else en
+        fun card(title: String, collapsed: Boolean = false): LinearLayout {
+            val shell = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL; setPadding(16,12,16,12)
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    cornerRadius = 18f * resources.displayMetrics.density
+                    setColor(0xffffffff.toInt())
+                    setStroke((resources.displayMetrics.density+0.5f).toInt().coerceAtLeast(1),0xffd8e2ec.toInt())
+                }
+            }
+            val lp = LinearLayout.LayoutParams(-1,-2).apply { topMargin=16 }
+            container.addView(shell,lp)
+            val heading = TextView(this).apply {
+                text = title; textSize = 19f
+                setTypeface(null,android.graphics.Typeface.BOLD); setPadding(0,4,0,8)
+            }
+            shell.addView(heading)
+            return LinearLayout(this).apply {
+                orientation=LinearLayout.VERTICAL; shell.addView(this)
+                if(collapsed) {
+                    visibility=android.view.View.GONE
+                    heading.text=title+"  +"
+                    heading.setOnClickListener {
+                        visibility=if(visibility==android.view.View.VISIBLE)android.view.View.GONE else android.view.View.VISIBLE
+                        heading.text=title+if(visibility==android.view.View.VISIBLE)"  -" else "  +"
+                    }
+                    heading.isFocusable=true
+                }
+            }
+        }
+        fun label(res: Int) = TextView(this).apply { setText(res); section.addView(this) }
         fun button(res: Int, action: () -> Unit) = Button(this).apply {
-            setText(res); setOnClickListener { action() }; container.addView(this)
+            setText(res); setOnClickListener { action() }; section.addView(this)
         }
         fun check(res: Int, checked: Boolean, update: (Filter, Boolean) -> Filter) {
-            container.addView(CheckBox(this).apply {
+            section.addView(CheckBox(this).apply {
                 setText(res); isChecked = checked
                 setOnCheckedChangeListener { _, value ->
                     runCatching { RelayPolicy.save(this@MainActivity, update(RelayPolicy.read(this@MainActivity), value)) }.onFailure { toast(R.string.failed) }
                 }
             })
         }
-        label(R.string.instructions)
+        TextView(this).apply { text="Aura Companion";textSize=26f;setTypeface(null,android.graphics.Typeface.BOLD);container.addView(this) }
+        Button(this).apply {
+            text=if(resources.configuration.locales[0].language=="ko") "무선 연결 / 인터넷 공유" else "Wireless connection / Internet sharing"
+            isAllCaps=false;setOnClickListener{startActivity(Intent(this@MainActivity,NConnectionActivity::class.java))}
+            container.addView(this)
+        }
         status = TextView(this); container.addView(status)
-        scan = TextView(this); container.addView(scan)
+        status.setPadding(0,12,0,16)
+        section = card(t("Advanced / same-LAN pairing", "고급 / 동일 LAN 페어링"),true)
+        label(R.string.instructions)
+        scan = TextView(this); section.addView(scan)
         button(R.string.search) {
             scan.setText(R.string.searching)
             Thread {
@@ -95,14 +139,14 @@ class MainActivity : ComponentActivity() {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             isSaveEnabled = false
             importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO
-            container.addView(this)
+            section.addView(this)
         }
         endpoint = EditText(this).apply {
             setHint(R.string.manual_endpoint)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             isSaveEnabled = false
             importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO
-            container.addView(this)
+            section.addView(this)
         }
         fun manualHint(): LanEndpoint? {
             val value = endpoint.text.toString()
@@ -155,13 +199,14 @@ class MainActivity : ComponentActivity() {
                     toast(if (ok) R.string.unpaired else R.string.failed)
                 }.setNegativeButton(android.R.string.cancel, null).show()
         }
+        section = card(t("AI and recording transfer", "AI 및 녹화 파일 전송"))
         label(R.string.aux_info)
         gateway = EditText(this).apply {
             setHint(R.string.gateway_origin)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             isSaveEnabled = false
             importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO
-            container.addView(this)
+            section.addView(this)
         }
         button(R.string.arm_ai) {
             val origin = gateway.text.toString()
@@ -194,6 +239,7 @@ class MainActivity : ComponentActivity() {
                     toast(if (ok) R.string.aux_idle else R.string.failed)
                 }.setNegativeButton(android.R.string.cancel, null).show()
         }
+        section = card(t("Notification sync", "알림 동기화"))
         label(R.string.notification_info)
         button(R.string.notification_access) {
             runCatching { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
@@ -204,13 +250,14 @@ class MainActivity : ComponentActivity() {
         check(R.string.body, filter.body) { f, v -> f.copy(body = v) }
         check(R.string.battery, filter.battery) { f, v -> f.copy(battery = v) }
         check(R.string.dismiss, filter.dismiss) { f, v -> f.copy(dismiss = v) }
+        section = card(t("Memo / teleprompter", "메모 / 텔레프롬프터"))
         text = EditText(this).apply {
             setHint(R.string.text_hint)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             isSaveEnabled = false
             importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO
             minLines = 3
-            container.addView(this)
+            section.addView(this)
         }
         fun send(kind: TextKind) {
             val value = text.text.toString()

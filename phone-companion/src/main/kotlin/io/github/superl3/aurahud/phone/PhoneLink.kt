@@ -73,7 +73,9 @@ internal object PhoneLink {
                     try {
                         // Prefer the last pinned/authenticated endpoint or an explicit manual hint.
                         // They remain untrusted and are not persisted; every attempt repeats TLS pinning.
-                        val hints = listOfNotNull(lastEndpoint, manualHint).distinctBy { it.address to it.port }
+                        val groupHint = io.github.superl3.puckbridge.BridgeLink.hint(name(approved))
+                        val discovered = groupHint?.let { LanEndpoint(name(approved), it.address, it.port) }
+                        val hints = listOfNotNull(discovered, lastEndpoint, manualHint).distinctBy { it.address to it.port }
                         val endpoints = sequence {
                             yieldAll(hints)
                             yieldAll(Lan.discover(ctx, name(approved), 3500).filter { candidate ->
@@ -86,7 +88,8 @@ internal object PhoneLink {
                             var socket: Socket? = null
                             var live: Session? = null
                             try {
-                                val secure = Lan.connect(ctx, endpoint, approved) { opening ->
+                                val source = groupHint?.takeIf { it.address == endpoint.address && it.port == endpoint.port }?.source
+                                val secure = Lan.connect(ctx, endpoint, approved, source) { opening ->
                                     synchronized(this) {
                                         if (lifetime != token || policyVersion != policy) false
                                         else { active = opening; true }

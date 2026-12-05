@@ -136,8 +136,16 @@ internal fun orderCandidates(candidates: List<LanEndpoint>, hint: String?): List
 internal object Lan {
     fun wifi(context: Context): Pair<Network, Inet4Address>? {
         val manager = context.getSystemService(ConnectivityManager::class.java) ?: return null
-        for (network in manager.allNetworks) {
-            if (manager.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true) continue
+        val candidates = manager.allNetworks.filter { network ->
+            val caps = manager.getNetworkCapabilities(network)
+            caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true &&
+                !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        }
+        // Prefer the provisioned private group when present; otherwise ordinary Wi-Fi remains usable.
+        val ordered = candidates.sortedByDescending {
+            io.github.superl3.puckbridge.BridgeLink.matchesWifi(context, it)
+        }
+        for (network in ordered) {
             val address = manager.getLinkProperties(network)?.linkAddresses?.map { it.address }
                 ?.filterIsInstance<Inet4Address>()?.firstOrNull { local(it) } ?: continue
             return network to address

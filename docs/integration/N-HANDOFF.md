@@ -1,0 +1,71 @@
+# N — Unified Connectivity & Companion UX
+
+Date: 2026-12-05 KST
+Branch: feature/n-unified-connectivity
+Stacked PR target: feature/m3-contracts (M3 PR #22). Retarget to
+integration/m3-ai-media after M3 accepted; do not merge M3 or main here.
+M3 parent: 583ea5e71083e3068ed7a7daea88a2a9a99e661a.
+Prior bridge: 8cdebbc99113dc43f3199e1ee8098db03b9a8453.
+Status: N source candidate / physical acceptance pending. See PR checks and
+exact build evidence; no release or device success inferred.
+
+## Implemented
+- Shared wireless-bridge module, role-specific manifest/services/secure screens.
+- Local group creation independent of cellular/Internet relay; bounded group
+  creation, query, uplink validation, startup and recovery states.
+- Bidirectional secure Bluetooth exchange PB3 and AH1 (or saved marker).
+- Stored profile via Keystore AES-GCM; no cleartext profile logs, no secret
+  Intent or UDP discovery. Existing AUH3 pin+generation remain authoritative.
+- Exact provisioned SSID, DHCP/current route and source-bound discovery hints;
+  NSD and same-LAN fallback. No system proxy config.
+- Companion status and cards; E3 notification, memo/script, AI, transfer
+  controls retained. Internet sharing separate. No automatic file upload or
+  model requests. No new remote-control commands in N; existing commands only.
+- Optional public-destination, cellular-bound TCP/UDP SOCKS + isolated VPN,
+  separate explicit approvals; current authenticated peer must match current
+  private host before VPN start. Closing relay revokes pending connects.
+  DNS request already dispatched may complete after revoke; no new sockets.
+- Wi-Fi settings fallback and secure credentials dialog, no silent permission
+  grants. Android 9 phone remains same-LAN only; compile/target SDK36 unchanged.
+- Existing native OpenXR lifecycle/ownership, media/AI gates unchanged.
+
+## Test / artifact provenance
+Local Windows JDK17 / Gradle9.6.0 / SDK36 / NDK27 OpenXR; generated HEV from
+prior exact verified successful CI run 47299160757, artifact 15822897519.
+Source APK SHA256 2f8325ae16fbae53e2c4d4884b719125172b65e6d6a47fee969e37435cf418fc.
+arm64 HEV 428f8fce87caf7bcbcbd926aa3d93f047942f9d7af92f41bef269cae7c233d42.
+armeabi-v7a 3c6947ae8b6f846a4292c650117912a92264fcead8888cc56cf4c0fe5035cf6b.
+x86_64 423c76c2c8454ed6bd46965d2bd709eb334891b7b89b7514c2aedcaa5086b206.
+Pinned HEV commit file and unchanged JNI adapter checked.
+This is reused native binary provenance, not a claim of local HEV rebuild.
+Remote Linux CI independently builds the pinned HEV source.
+
+Local intermediate build 3: 262 tests passed, both APKs and manifest gate PASS.
+After route/egress hardening: both APKs compiled; 17 bridge tests include 4 new
+route/egress tests. Windows loopback SOCKS tests intermittently reset/timeout
+across test cases (including with -Djava.net.preferIPv4Stack=true).
+No failures removed or ignored; final CI and exact test outcomes must be read.
+
+## Device acceptance matrix (not run unless evidence recorded)
+D01 exact signed paired APKs, package/version/hash and backup/rollback.
+D02 private group without cellular, actual group/IP, no unexpected hotspot.
+D03 paired Bluetooth both directions, wrong bond, timeout, cancel, saved mismatch.
+D04 Android save/join, exact SSID, permissions denied, reboot reconnect.
+D05 AUH3 pinned TLS and UDP hint on real P2P; wrong pin/secret, same-LAN fallback.
+D06 synthetic notification/add/change/delete, memo, recording transfer hash,
+    E3 approved AI relay (no provider charge without separate approval).
+D07 separately approved mobile relay and VPN; real DNS/HTTPS from another
+    Puck app, UDP/QUIC, IPv6, alternate VPN/revoke, and no accidental bypass
+    claims. VPN interface/health probe is not Internet proof.
+D08 loss/reconnect cellular and Wi-Fi, changed GO address, group stop while
+    VPN/AI off/on, stale generation, no unintended uplink or silent consent.
+D09 5/30 min screen-off, throughput, battery and thermal vs hotspot.
+D10 exact UX on Puck optical view, notification and real state, Korean labels.
+
+Observed read-only in N: Puck and Galaxy ADB attached, both report
+android.hardware.wifi.direct and android.hardware.bluetooth. Old 0.5 bridge
+installed on both. Puck had live M3 ControlsActivity; phone actively used.
+Both ADB paths wireless. No device install/permission changes/network switch
+or new physical pairing attempt in N so far. Old 0.5 failure not reproduced;
+do not claim D01-D10 or Internet success. S7 still owns existing device trial.
+Reserve both devices and obtain independent ADB/recovery before D02/D04.

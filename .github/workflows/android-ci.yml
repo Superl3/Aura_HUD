@@ -23,7 +23,7 @@ jobs:
       - name: Set up Android SDK and install pinned packages
         uses: android-actions/setup-android@v4
         with:
-          packages: 'platform-tools platforms;android-36 build-tools;36.0.0 ndk;27.0.12077973 cmake;3.22.1'
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0 ndk;27.0.12077973 ndk;29.0.14206865 cmake;3.22.1'
           log-accepted-android-sdk-licenses: 'false'
       - uses: gradle/actions/setup-gradle@v4
         with:
@@ -37,6 +37,8 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/aura-gateway-test"
           "$RUNNER_TEMP/aura-gateway-test/bin/python" -m pip install -r requirements.txt
           "$RUNNER_TEMP/aura-gateway-test/bin/python" -m unittest -v
+      - name: Build pinned N VPN engine and package upstream licenses
+        run: bash wireless-bridge/native/build.sh
       - name: Build and run all module unit tests
         run: gradle --no-daemon --stacktrace testDebugUnitTest :app:assembleDebug :phone-companion:assembleDebug
       - name: Record build provenance

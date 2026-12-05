@@ -13,11 +13,12 @@ android {
         applicationId = "io.github.superl3.aurahud.phone"
         minSdk = libs.versions.phoneMinSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 1
-        versionName = "0.1.0-companion"
+        versionCode = 2
+        versionName = "0.4.0-n-companion-candidate"
     }
 }
 dependencies {
+    implementation(project(":wireless-bridge"))
     implementation(project(":core-contract"))
     implementation(libs.activity)
     implementation(libs.coroutines.android)

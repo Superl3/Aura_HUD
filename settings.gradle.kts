@@ -9,4 +9,4 @@ rootProject.name = "AuraHUD"
 include(":app", ":core-contract", ":hud-renderer", ":hardware",
     ":feature-utility", ":feature-assistant", ":companion-transport", ":phone-companion")
 
-include(":system-control")
+include(":system-control", ":wireless-bridge")

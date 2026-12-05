@@ -36,7 +36,7 @@ def artifact(module, name):
                                   for p in e.findall("property")]} for e in app.findall("activity")]
     services = [{"name": e.get(ANDROID + "name"), "exported": e.get(ANDROID + "exported"),
                  "permission": e.get(ANDROID + "permission"),
-                 "foreground_service_type": e.get(ANDROID + "foregroundServiceType")}
+                 "foreground_service_type": e.get(ANDROID + "foregroundServiceType"), "process": e.get(ANDROID + "process")}
                 for e in app.findall("service")]
     native_declarations = [{"name": e.get(ANDROID + "name"), "required": e.get(ANDROID + "required")}
                            for e in app.findall("uses-native-library")]
@@ -97,6 +97,7 @@ for name, mode, exported in [
     ("MainActivity", "FULL_SPACE_UNMANAGED", "true"),
     ("ManagedHudActivity", "FULL_SPACE_MANAGED", "false"),
     ("ControlsActivity", "HOME_SPACE", "false"),
+    ("NConnectionActivity", "HOME_SPACE", "false"),
 ]:
     a = by_name.get(name)
     verify(a is not None and a["exported"] == exported and
@@ -129,4 +130,17 @@ verify(phone_services.get("RelayService", {}).get("foreground_service_type") == 
        phone_services.get("RelayService", {}).get("exported") == "false", "Phone relay manifest drift")
 verify(phone_services.get("RelayListener", {}).get("permission") == "android.permission.BIND_NOTIFICATION_LISTENER_SERVICE",
        "Phone notification listener permission drift")
+vpn = puck_services.get("PuckVpnService", {})
+verify(vpn.get("permission") == "android.permission.BIND_VPN_SERVICE" and vpn.get("process") == ":n_vpn" and
+       vpn.get("foreground_service_type") == "specialUse", "VPN must be Android-authorized and process isolated")
+verify("BridgeService" not in puck_services and "PuckVpnService" not in phone_services,
+       "Wrong role service packaged")
+verify(phone_services.get("BridgeService", {}).get("exported") == "false" and
+       phone_services.get("BridgeService", {}).get("foreground_service_type") == "connectedDevice", "Phone group service drift")
+verify("lib/arm64-v8a/libhev-socks5-tunnel.so" in puck["native_libraries"], "Missing HEV engine in Puck")
+verify(not any("libhev-socks5-tunnel.so" in x for x in phone["native_libraries"]), "VPN native engine should not be in phone")
+with zipfile.ZipFile(ROOT / "app/build/outputs/apk/debug/app-debug.apk") as archive:
+    verify(archive.read("assets/native-licenses/hev-commit.txt").decode().strip() == "0a05221275a51a884d93328c55fc2fbc9e9b6974", "HEV pin mismatch")
+    verify("assets/native-licenses/LICENSE" in archive.namelist(), "Missing HEV license")
+verify(sum(s["tests"] for s in suites if s["module"] == "wireless-bridge") >= 13, "Missing N bridge tests")
 print("AURAHUD_MANIFEST_GATES PASS")
