@@ -233,6 +233,44 @@ class TrackingControllerTest {
         assertEquals(5L,batch.frames.single().frame.receivedElapsedRealtimeNanos)
         assertTrue(batch.frames.single().leftJoints.isEmpty())
     }
+    @Test fun expandedPacketThroughRealControllerSelectsBothHandsAndPublishesExactReceiptFirst() {
+        fun joint(x:Float,y:Float,z:Float)=NativePoseSample(x,y,z,0f,0f,0f,1f,true,true,true,true)
+        for(side in HandSide.entries) {
+            val r=Rig(pinch=PinchConfig(enabled=true,naturalInteraction=true))
+            r.tracker.start(); val g=r.start()
+            val mailbox=NativeTrackingMailbox()
+            mailbox.reset(1); val sink=mailbox.sink(1)
+            sink.onTrackingStarted(NativeTrackingSession(g,true,true))
+            val sign=if(side==HandSide.LEFT) 1f else -1f
+            val joints=mapOf("PALM" to joint(0f,0f,-.4f),"WRIST" to joint(0f,-.07f,-.4f),
+                "INDEX_METACARPAL" to joint(sign*.018f,.01f,-.376f),
+                "LITTLE_METACARPAL" to joint(-sign*.018f,.01f,-.424f),
+                "MIDDLE_TIP" to joint(0f,.09f,-.4f),"RING_TIP" to joint(-sign*.01f,.08f,-.4f),
+                "LITTLE_TIP" to joint(-sign*.025f,.07f,-.4f))
+            fun send(ms:Long,distance:Float,expanded:Boolean=true) {
+                r.now=ns(ms)
+                val hand=NativeHandSample(true,joint(-distance/2,.05f,-.4f),joint(distance/2,.05f,-.4f))
+                val frame=NativeTrackingFrame(g,r.now,null,joint(0f,0f,0f),
+                    if(side==HandSide.LEFT) hand else null,if(side==HandSide.RIGHT) hand else null)
+                if(expanded) sink.onTrackingFrameWithJoints(frame,
+                    if(side==HandSide.LEFT) joints else emptyMap(),if(side==HandSide.RIGHT) joints else emptyMap())
+                else sink.onTrackingFrame(frame)
+                mailbox.drain().frames.forEach(r.tracker::onTrackingPacket)
+            }
+            for(ms in 0L..300L step 100) send(ms,.06f)
+            send(310,.01f); send(440,.01f); send(460,.06f)
+            assertEquals(listOf(InputKind.SELECT),r.events)
+            val receipt=r.snapshot.naturalGesture!!.receipt!!
+            assertEquals(side,receipt.side); assertEquals(ns(460),receipt.monotonicNanos)
+            assertTrue(r.snapshot.naturalGesture!!.matches(InputEvent(InputSource.HAND_TRACKING,
+                InputKind.SELECT,ns(460)),ns(460),setOf(side)))
+            send(470,.06f,expanded=false)
+            assertNull(r.snapshot.naturalGesture!!.receipt)
+            val next=r.start()
+            assertSame(next,r.snapshot.generation)
+            assertNull(r.snapshot.naturalGesture!!.receipt)
+        }
+    }
     @Test fun naturalModeNeverFallsBackToLegacyPinchOnMissingJoints() {
         val r=Rig(pinch=PinchConfig(enabled=true,naturalInteraction=true,wristInvocation=true))
         r.tracker.start(); val g=r.start()
