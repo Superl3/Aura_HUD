@@ -1,0 +1,372 @@
+12-05 13:44:19.633 19912 19912 I AuraHudXProbe: PERMISSION_UI home-space head=false hand=false
+12-05 13:44:25.159 19912 19912 I AuraHudXProbe: PERMISSION_UI home-space head=true hand=false
+12-05 13:44:50.464 19912 19912 I AuraHudXProbe: PERMISSION_UI home-space head=true hand=true
+12-05 13:45:01.784 19912 19912 I AuraHudXProbe: PERMISSION_UI home-space head=true hand=true
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXTENSION_COUNT 99
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_KHR_android_create_instance 3
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_KHR_android_surface_swapchain 4
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_KHR_android_thread_settings 6
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_KHR_binding_modification 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_KHR_composition_layer_color_scale_bias 5
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_KHR_composition_layer_cube 8
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_KHR_composition_layer_cylinder 4
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_KHR_composition_layer_depth 6
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_KHR_composition_layer_equirect2 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_KHR_convert_timespec_time 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_KHR_extended_struct_name_lengths 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_KHR_loader_init 2
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_KHR_loader_init_android 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_KHR_locate_spaces 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_KHR_maintenance1 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_KHR_opengl_es_enable 10
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_KHR_swapchain_usage_input_attachment_bit 3
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_KHR_visibility_mask 2
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_KHR_vulkan_enable 10
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_KHR_vulkan_enable2 4
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_EXT_interaction_profile_battery_state_display 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_EXT_body_tracking 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_EXT_composition_layer_inverted_alpha 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_EXT_debug_utils 5
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_EXT_dpad_binding 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_EXT_eye_gaze_interaction 2
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_EXT_frame_synthesis 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_EXT_future 2
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_EXT_hand_interaction 2
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_EXT_hand_tracking 4
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_EXT_hand_tracking_data_source 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_EXT_local_floor 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_EXT_palm_pose 3
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_EXT_performance_settings 4
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_EXT_spatial_anchor 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_EXT_spatial_container 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_EXT_spatial_container_conformance_automation 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_EXT_spatial_container_self_rendering 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_EXT_spatial_entity 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_EXT_spatial_entity_archetypes 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_EXT_spatial_image_tracking 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_EXT_spatial_marker_tracking 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_EXT_spatial_mesh_tracking 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_EXT_spatial_object_tracking 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_EXT_spatial_persistence 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_EXT_spatial_persistence_operations 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_EXT_spatial_plane_tracking 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_EXT_stationary_reference_space 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_EXT_user_presence 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_EXT_uuid 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_ANDROID_anchor_sharing_export 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_ANDROID_composition_layer_passthrough_mesh 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_ANDROID_device_anchor_persistence 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_ANDROID_depth_texture 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_ANDROID_enumerate_system_extension_properties 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_ANDROID_eye_tracking 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_ANDROID_face_tracking 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_ANDROID_face_tracking_data_source 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_ANDROID_geospatial 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_ANDROID_geospatial_anchor 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_ANDROID_global_passthrough_dimming 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_ANDROID_google_cloud_auth 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_ANDROID_hand_mesh 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_ANDROID_light_estimation 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_ANDROID_light_estimation_cubemap 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_ANDROID_mouse_interaction 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_ANDROID_passthrough_camera_state 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_ANDROID_performance_metrics 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_ANDROID_raycast 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_ANDROID_recommended_resolution 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_ANDROID_recommended_settings 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_ANDROID_scene_meshing 3
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_ANDROID_spatial_anchor_space 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_ANDROID_spatial_annotation_tracking 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_ANDROID_spatial_component_subsumed_by 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_ANDROID_spatial_discovery_bounds 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_ANDROID_spatial_discovery_raycast 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_ANDROID_spatial_entity_bound_anchor 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_ANDROID_spatial_object_tracking 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_ANDROID_trackables 2
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_ANDROID_trackables_image 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_ANDROID_trackables_marker 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_ANDROID_trackables_object 2
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_ANDROID_trackables_qr_code 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_ANDROID_unbounded_reference_space 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_ANDROID_viewport_feathering 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_QCOM_adaptive_planar_reprojection 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_QCOM_trackables_qr_code_operations 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_FB_color_space 3
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_FB_composition_layer_depth_test 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_FB_composition_layer_image_layout 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_FB_composition_layer_secure_content 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_FB_display_refresh_rate 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_FB_hand_tracking_aim 2
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_FB_hand_tracking_mesh 3
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_FB_space_warp 2
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_FB_swapchain_update_state 3
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_META_vulkan_swapchain_create_info 1
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP EXT XR_MND_headless 3
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP ENABLED XR_KHR_android_create_instance
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP ENABLED XR_KHR_opengl_es_enable
+12-05 13:45:07.187 19912 20237 I AuraHudNative: XR_CAP ENABLED XR_EXT_hand_tracking
+12-05 13:45:07.204 19912 20237 I AuraHudNative: XR_CAP SYSTEM vendor=13080 name=Aura maxLayerCount=16 maxSwapchain=16384x16384 position=1 orientation=1 hands=1
+12-05 13:45:07.204 19912 20237 I AuraHudNative: XR_CAP RUNTIME Android XR 1.0.0
+12-05 13:45:07.204 19912 20237 I AuraHudNative: XR_CAP VIEW_CONFIG 2 fovMutable=1
+12-05 13:45:07.204 19912 20237 I AuraHudNative: XR_CAP VIEW 2 0 recommended=1920x1200 max=1920x1200 samples=2/2
+12-05 13:45:07.204 19912 20237 I AuraHudNative: XR_CAP VIEW 2 1 recommended=1920x1200 max=1920x1200 samples=2/2
+12-05 13:45:07.204 19912 20237 I AuraHudNative: XR_CAP ACTION_SYMBOL xrCreateActionSet result=0 resolved=1
+12-05 13:45:07.204 19912 20237 I AuraHudNative: XR_CAP ACTION_SYMBOL xrCreateAction result=0 resolved=1
+12-05 13:45:07.204 19912 20237 I AuraHudNative: XR_CAP ACTION_SYMBOL xrSuggestInteractionProfileBindings result=0 resolved=1
+12-05 13:45:07.204 19912 20237 I AuraHudNative: XR_CAP ACTION_SYMBOL xrAttachSessionActionSets result=0 resolved=1
+12-05 13:45:07.204 19912 20237 I AuraHudNative: XR_CAP ACTION_SYMBOL xrSyncActions result=0 resolved=1
+12-05 13:45:07.204 19912 20237 I AuraHudNative: XR_CAP ACTION_SYMBOL xrGetCurrentInteractionProfile result=0 resolved=1
+12-05 13:45:07.204 19912 20237 I AuraHudNative: XR_CAP ACTION_SYMBOL xrGetActionStatePose result=0 resolved=1
+12-05 13:45:07.204 19912 20237 I AuraHudNative: XR_CAP ACTION_SYMBOL xrCreateActionSpace result=0 resolved=1
+12-05 13:45:07.204 19912 20237 I AuraHudNative: XR_CAP BLEND 1
+12-05 13:45:07.204 19912 20237 I AuraHudNative: XR_CAP BLEND 2
+12-05 13:45:07.204 19912 20237 I AuraHudNative: XR_CAP BLEND 3
+12-05 13:45:07.204 19912 20237 I AuraHudNative: BLEND_SELECTED 2
+12-05 13:45:07.217 19912 20237 I AuraHudNative: XR_CAP SPACE 1
+12-05 13:45:07.217 19912 20237 I AuraHudNative: XR_CAP SPACE 2
+12-05 13:45:07.217 19912 20237 I AuraHudNative: XR_CAP SPACE 3
+12-05 13:45:07.217 19912 20237 I AuraHudNative: TRACKING_SUPPORT head=1 hand=1
+12-05 13:45:07.217 19912 20237 I AuraHudNative: XR_CAP FORMAT 0x8c43
+12-05 13:45:07.217 19912 20237 I AuraHudNative: XR_CAP FORMAT 0x8058
+12-05 13:45:07.217 19912 20237 I AuraHudNative: XR_CAP FORMAT 0x8059
+12-05 13:45:07.217 19912 20237 I AuraHudNative: XR_CAP FORMAT 0x81a6
+12-05 13:45:07.217 19912 20237 I AuraHudNative: XR_CAP FORMAT 0x81a5
+12-05 13:45:07.217 19912 20237 I AuraHudNative: XR_CAP FORMAT 0x88f0
+12-05 13:45:07.217 19912 20237 I AuraHudNative: XR_CAP FORMAT 0x8cac
+12-05 13:45:07.217 19912 20237 I AuraHudNative: XR_CAP FORMAT 0x881a
+12-05 13:45:07.217 19912 20237 I AuraHudNative: XR_CAP FORMAT 0x93b0
+12-05 13:45:07.217 19912 20237 I AuraHudNative: XR_CAP FORMAT 0x93d0
+12-05 13:45:07.217 19912 20237 I AuraHudNative: XR_CAP FORMAT 0x93b1
+12-05 13:45:07.217 19912 20237 I AuraHudNative: XR_CAP FORMAT 0x93d1
+12-05 13:45:07.217 19912 20237 I AuraHudNative: XR_CAP FORMAT 0x93b2
+12-05 13:45:07.217 19912 20237 I AuraHudNative: XR_CAP FORMAT 0x93d2
+12-05 13:45:07.217 19912 20237 I AuraHudNative: XR_CAP FORMAT 0x93b3
+12-05 13:45:07.217 19912 20237 I AuraHudNative: XR_CAP FORMAT 0x93d3
+12-05 13:45:07.217 19912 20237 I AuraHudNative: XR_CAP FORMAT 0x93b4
+12-05 13:45:07.217 19912 20237 I AuraHudNative: XR_CAP FORMAT 0x93d4
+12-05 13:45:07.217 19912 20237 I AuraHudNative: XR_CAP FORMAT 0x93b5
+12-05 13:45:07.217 19912 20237 I AuraHudNative: XR_CAP FORMAT 0x93d5
+12-05 13:45:07.217 19912 20237 I AuraHudNative: XR_CAP FORMAT 0x93b6
+12-05 13:45:07.217 19912 20237 I AuraHudNative: XR_CAP FORMAT 0x93d6
+12-05 13:45:07.217 19912 20237 I AuraHudNative: XR_CAP FORMAT 0x93b7
+12-05 13:45:07.217 19912 20237 I AuraHudNative: XR_CAP FORMAT 0x93d7
+12-05 13:45:07.217 19912 20237 I AuraHudNative: XR_CAP FORMAT 0x93b8
+12-05 13:45:07.217 19912 20237 I AuraHudNative: XR_CAP FORMAT 0x93d8
+12-05 13:45:07.217 19912 20237 I AuraHudNative: XR_CAP FORMAT 0x93b9
+12-05 13:45:07.217 19912 20237 I AuraHudNative: XR_CAP FORMAT 0x93d9
+12-05 13:45:07.217 19912 20237 I AuraHudNative: XR_CAP FORMAT 0x93ba
+12-05 13:45:07.217 19912 20237 I AuraHudNative: XR_CAP FORMAT 0x93da
+12-05 13:45:07.217 19912 20237 I AuraHudNative: XR_CAP FORMAT 0x93bb
+12-05 13:45:07.217 19912 20237 I AuraHudNative: XR_CAP FORMAT 0x93db
+12-05 13:45:07.217 19912 20237 I AuraHudNative: XR_CAP FORMAT 0x93bc
+12-05 13:45:07.217 19912 20237 I AuraHudNative: XR_CAP FORMAT 0x93dc
+12-05 13:45:07.217 19912 20237 I AuraHudNative: XR_CAP FORMAT 0x93bd
+12-05 13:45:07.217 19912 20237 I AuraHudNative: XR_CAP FORMAT 0x93dd
+12-05 13:45:07.217 19912 20237 I AuraHudNative: XR_CAP FORMAT_SELECTED 0x8058
+12-05 13:45:07.219 19912 20237 I AuraHudNative: XR_CAP SWAPCHAIN images=4 width=1024 height=512
+12-05 13:45:07.219 19912 20237 I AuraHudNative: SESSION_READY_FOR_EVENTS
+12-05 13:45:07.219 19912 20237 I AuraHudNative: STATE 1
+12-05 13:45:07.219 19912 20237 I AuraHudNative: STATE 2
+12-05 13:45:07.228 19912 19912 I AuraHudXProbe: START visible=true tracking=true
+12-05 13:45:07.241 19912 20237 I AuraHudNative: STATE 3
+12-05 13:45:07.241 19912 20237 I AuraHudNative: STATE 4
+12-05 13:45:07.241 19912 20237 I AuraHudNative: STATE 5
+12-05 13:45:07.249 19912 20237 I AuraHudXProbe: TRACK_START head=true hand=true
+12-05 13:45:11.399 19912 20237 I AuraHudNative: XR_PERF frames=300 layers=299 skipped=1 focused=299 uploads=1 period_us=13875 wait_us=13195 begin_us=15 track_us=371 track_max_us=889 upload_us=1440 upload_max_us=1440 end_us=293 end_max_us=2195
+12-05 13:45:15.566 19912 20237 I AuraHudNative: XR_PERF frames=300 layers=300 skipped=0 focused=300 uploads=0 period_us=13888 wait_us=13177 begin_us=14 track_us=382 track_max_us=814 upload_us=0 upload_max_us=0 end_us=294 end_max_us=592
+12-05 13:45:17.330 19912 20237 I AuraHudXProbe: TRACK_END frames=725 head_orientation=725 left_pinches_usable=725 right_pinches_usable=725 palm_samples=1450 wrist_samples=1450 all26_position_samples=1450
+12-05 13:45:17.330 19912 20237 I AuraHudNative: STATE 4
+12-05 13:45:17.399 19912 20237 I AuraHudNative: STATE 3
+12-05 13:45:17.399 19912 20237 I AuraHudNative: STATE 6
+12-05 13:45:17.399 19912 20237 I AuraHudNative: XR_PERF frames=132 layers=131 skipped=0 focused=127 uploads=0 period_us=13888 wait_us=13188 begin_us=14 track_us=365 track_max_us=662 upload_us=0 upload_max_us=0 end_us=292 end_max_us=589
+12-05 13:45:17.399 19912 20237 I AuraHudNative: END frames=732 layers=730 uploads=1
+12-05 13:45:17.425 19912 20237 I AuraHudXProbe: END result=0
+12-05 13:45:24.176 19912 19912 I AuraHudXProbe: PERMISSION_UI home-space head=true hand=true
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXTENSION_COUNT 99
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_KHR_android_create_instance 3
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_KHR_android_surface_swapchain 4
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_KHR_android_thread_settings 6
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_KHR_binding_modification 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_KHR_composition_layer_color_scale_bias 5
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_KHR_composition_layer_cube 8
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_KHR_composition_layer_cylinder 4
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_KHR_composition_layer_depth 6
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_KHR_composition_layer_equirect2 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_KHR_convert_timespec_time 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_KHR_extended_struct_name_lengths 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_KHR_loader_init 2
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_KHR_loader_init_android 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_KHR_locate_spaces 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_KHR_maintenance1 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_KHR_opengl_es_enable 10
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_KHR_swapchain_usage_input_attachment_bit 3
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_KHR_visibility_mask 2
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_KHR_vulkan_enable 10
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_KHR_vulkan_enable2 4
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_EXT_interaction_profile_battery_state_display 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_EXT_body_tracking 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_EXT_composition_layer_inverted_alpha 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_EXT_debug_utils 5
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_EXT_dpad_binding 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_EXT_eye_gaze_interaction 2
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_EXT_frame_synthesis 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_EXT_future 2
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_EXT_hand_interaction 2
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_EXT_hand_tracking 4
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_EXT_hand_tracking_data_source 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_EXT_local_floor 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_EXT_palm_pose 3
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_EXT_performance_settings 4
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_EXT_spatial_anchor 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_EXT_spatial_container 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_EXT_spatial_container_conformance_automation 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_EXT_spatial_container_self_rendering 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_EXT_spatial_entity 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_EXT_spatial_entity_archetypes 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_EXT_spatial_image_tracking 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_EXT_spatial_marker_tracking 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_EXT_spatial_mesh_tracking 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_EXT_spatial_object_tracking 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_EXT_spatial_persistence 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_EXT_spatial_persistence_operations 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_EXT_spatial_plane_tracking 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_EXT_stationary_reference_space 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_EXT_user_presence 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_EXT_uuid 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_ANDROID_anchor_sharing_export 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_ANDROID_composition_layer_passthrough_mesh 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_ANDROID_device_anchor_persistence 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_ANDROID_depth_texture 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_ANDROID_enumerate_system_extension_properties 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_ANDROID_eye_tracking 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_ANDROID_face_tracking 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_ANDROID_face_tracking_data_source 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_ANDROID_geospatial 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_ANDROID_geospatial_anchor 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_ANDROID_global_passthrough_dimming 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_ANDROID_google_cloud_auth 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_ANDROID_hand_mesh 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_ANDROID_light_estimation 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_ANDROID_light_estimation_cubemap 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_ANDROID_mouse_interaction 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_ANDROID_passthrough_camera_state 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_ANDROID_performance_metrics 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_ANDROID_raycast 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_ANDROID_recommended_resolution 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_ANDROID_recommended_settings 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_ANDROID_scene_meshing 3
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_ANDROID_spatial_anchor_space 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_ANDROID_spatial_annotation_tracking 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_ANDROID_spatial_component_subsumed_by 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_ANDROID_spatial_discovery_bounds 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_ANDROID_spatial_discovery_raycast 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_ANDROID_spatial_entity_bound_anchor 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_ANDROID_spatial_object_tracking 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_ANDROID_trackables 2
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_ANDROID_trackables_image 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_ANDROID_trackables_marker 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_ANDROID_trackables_object 2
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_ANDROID_trackables_qr_code 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_ANDROID_unbounded_reference_space 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_ANDROID_viewport_feathering 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_QCOM_adaptive_planar_reprojection 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_QCOM_trackables_qr_code_operations 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_FB_color_space 3
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_FB_composition_layer_depth_test 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_FB_composition_layer_image_layout 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_FB_composition_layer_secure_content 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_FB_display_refresh_rate 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_FB_hand_tracking_aim 2
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_FB_hand_tracking_mesh 3
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_FB_space_warp 2
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_FB_swapchain_update_state 3
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_META_vulkan_swapchain_create_info 1
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP EXT XR_MND_headless 3
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP ENABLED XR_KHR_android_create_instance
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP ENABLED XR_KHR_opengl_es_enable
+12-05 13:45:30.287 19912 20317 I AuraHudNative: XR_CAP ENABLED XR_EXT_hand_tracking
+12-05 13:45:30.303 19912 19912 I AuraHudXProbe: START visible=true tracking=true
+12-05 13:45:30.305 19912 20317 I AuraHudNative: XR_CAP SYSTEM vendor=13080 name=Aura maxLayerCount=16 maxSwapchain=16384x16384 position=1 orientation=1 hands=1
+12-05 13:45:30.305 19912 20317 I AuraHudNative: XR_CAP RUNTIME Android XR 1.0.0
+12-05 13:45:30.305 19912 20317 I AuraHudNative: XR_CAP VIEW_CONFIG 2 fovMutable=1
+12-05 13:45:30.305 19912 20317 I AuraHudNative: XR_CAP VIEW 2 0 recommended=1920x1200 max=1920x1200 samples=2/2
+12-05 13:45:30.305 19912 20317 I AuraHudNative: XR_CAP VIEW 2 1 recommended=1920x1200 max=1920x1200 samples=2/2
+12-05 13:45:30.305 19912 20317 I AuraHudNative: XR_CAP ACTION_SYMBOL xrCreateActionSet result=0 resolved=1
+12-05 13:45:30.305 19912 20317 I AuraHudNative: XR_CAP ACTION_SYMBOL xrCreateAction result=0 resolved=1
+12-05 13:45:30.305 19912 20317 I AuraHudNative: XR_CAP ACTION_SYMBOL xrSuggestInteractionProfileBindings result=0 resolved=1
+12-05 13:45:30.305 19912 20317 I AuraHudNative: XR_CAP ACTION_SYMBOL xrAttachSessionActionSets result=0 resolved=1
+12-05 13:45:30.305 19912 20317 I AuraHudNative: XR_CAP ACTION_SYMBOL xrSyncActions result=0 resolved=1
+12-05 13:45:30.305 19912 20317 I AuraHudNative: XR_CAP ACTION_SYMBOL xrGetCurrentInteractionProfile result=0 resolved=1
+12-05 13:45:30.305 19912 20317 I AuraHudNative: XR_CAP ACTION_SYMBOL xrGetActionStatePose result=0 resolved=1
+12-05 13:45:30.305 19912 20317 I AuraHudNative: XR_CAP ACTION_SYMBOL xrCreateActionSpace result=0 resolved=1
+12-05 13:45:30.305 19912 20317 I AuraHudNative: XR_CAP BLEND 1
+12-05 13:45:30.305 19912 20317 I AuraHudNative: XR_CAP BLEND 2
+12-05 13:45:30.305 19912 20317 I AuraHudNative: XR_CAP BLEND 3
+12-05 13:45:30.305 19912 20317 I AuraHudNative: BLEND_SELECTED 2
+12-05 13:45:30.322 19912 20317 I AuraHudNative: XR_CAP SPACE 1
+12-05 13:45:30.322 19912 20317 I AuraHudNative: XR_CAP SPACE 2
+12-05 13:45:30.322 19912 20317 I AuraHudNative: XR_CAP SPACE 3
+12-05 13:45:30.322 19912 20317 I AuraHudNative: TRACKING_SUPPORT head=1 hand=1
+12-05 13:45:30.322 19912 20317 I AuraHudNative: XR_CAP FORMAT 0x8c43
+12-05 13:45:30.322 19912 20317 I AuraHudNative: XR_CAP FORMAT 0x8058
+12-05 13:45:30.322 19912 20317 I AuraHudNative: XR_CAP FORMAT 0x8059
+12-05 13:45:30.322 19912 20317 I AuraHudNative: XR_CAP FORMAT 0x81a6
+12-05 13:45:30.322 19912 20317 I AuraHudNative: XR_CAP FORMAT 0x81a5
+12-05 13:45:30.322 19912 20317 I AuraHudNative: XR_CAP FORMAT 0x88f0
+12-05 13:45:30.322 19912 20317 I AuraHudNative: XR_CAP FORMAT 0x8cac
+12-05 13:45:30.322 19912 20317 I AuraHudNative: XR_CAP FORMAT 0x881a
+12-05 13:45:30.322 19912 20317 I AuraHudNative: XR_CAP FORMAT 0x93b0
+12-05 13:45:30.322 19912 20317 I AuraHudNative: XR_CAP FORMAT 0x93d0
+12-05 13:45:30.322 19912 20317 I AuraHudNative: XR_CAP FORMAT 0x93b1
+12-05 13:45:30.322 19912 20317 I AuraHudNative: XR_CAP FORMAT 0x93d1
+12-05 13:45:30.322 19912 20317 I AuraHudNative: XR_CAP FORMAT 0x93b2
+12-05 13:45:30.322 19912 20317 I AuraHudNative: XR_CAP FORMAT 0x93d2
+12-05 13:45:30.322 19912 20317 I AuraHudNative: XR_CAP FORMAT 0x93b3
+12-05 13:45:30.322 19912 20317 I AuraHudNative: XR_CAP FORMAT 0x93d3
+12-05 13:45:30.322 19912 20317 I AuraHudNative: XR_CAP FORMAT 0x93b4
+12-05 13:45:30.322 19912 20317 I AuraHudNative: XR_CAP FORMAT 0x93d4
+12-05 13:45:30.322 19912 20317 I AuraHudNative: XR_CAP FORMAT 0x93b5
+12-05 13:45:30.322 19912 20317 I AuraHudNative: XR_CAP FORMAT 0x93d5
+12-05 13:45:30.322 19912 20317 I AuraHudNative: XR_CAP FORMAT 0x93b6
+12-05 13:45:30.322 19912 20317 I AuraHudNative: XR_CAP FORMAT 0x93d6
+12-05 13:45:30.322 19912 20317 I AuraHudNative: XR_CAP FORMAT 0x93b7
+12-05 13:45:30.322 19912 20317 I AuraHudNative: XR_CAP FORMAT 0x93d7
+12-05 13:45:30.322 19912 20317 I AuraHudNative: XR_CAP FORMAT 0x93b8
+12-05 13:45:30.322 19912 20317 I AuraHudNative: XR_CAP FORMAT 0x93d8
+12-05 13:45:30.322 19912 20317 I AuraHudNative: XR_CAP FORMAT 0x93b9
+12-05 13:45:30.322 19912 20317 I AuraHudNative: XR_CAP FORMAT 0x93d9
+12-05 13:45:30.322 19912 20317 I AuraHudNative: XR_CAP FORMAT 0x93ba
+12-05 13:45:30.322 19912 20317 I AuraHudNative: XR_CAP FORMAT 0x93da
+12-05 13:45:30.322 19912 20317 I AuraHudNative: XR_CAP FORMAT 0x93bb
+12-05 13:45:30.322 19912 20317 I AuraHudNative: XR_CAP FORMAT 0x93db
+12-05 13:45:30.322 19912 20317 I AuraHudNative: XR_CAP FORMAT 0x93bc
+12-05 13:45:30.322 19912 20317 I AuraHudNative: XR_CAP FORMAT 0x93dc
+12-05 13:45:30.322 19912 20317 I AuraHudNative: XR_CAP FORMAT 0x93bd
+12-05 13:45:30.322 19912 20317 I AuraHudNative: XR_CAP FORMAT 0x93dd
+12-05 13:45:30.322 19912 20317 I AuraHudNative: XR_CAP FORMAT_SELECTED 0x8058
+12-05 13:45:30.325 19912 20317 I AuraHudNative: XR_CAP SWAPCHAIN images=4 width=1024 height=512
+12-05 13:45:30.325 19912 20317 I AuraHudNative: SESSION_READY_FOR_EVENTS
+12-05 13:45:30.325 19912 20317 I AuraHudNative: STATE 1
+12-05 13:45:30.325 19912 20317 I AuraHudNative: STATE 2
+12-05 13:45:30.338 19912 20317 I AuraHudNative: STATE 3
+12-05 13:45:30.338 19912 20317 I AuraHudNative: STATE 4
+12-05 13:45:30.338 19912 20317 I AuraHudNative: STATE 5
+12-05 13:45:30.346 19912 20317 I AuraHudXProbe: TRACK_START head=true hand=true
+12-05 13:45:34.497 19912 20317 I AuraHudNative: XR_PERF frames=300 layers=299 skipped=1 focused=299 uploads=1 period_us=13875 wait_us=13203 begin_us=14 track_us=353 track_max_us=779 upload_us=1616 upload_max_us=1616 end_us=304 end_max_us=2167
+12-05 13:45:38.663 19912 20317 I AuraHudNative: XR_PERF frames=300 layers=300 skipped=0 focused=300 uploads=0 period_us=13888 wait_us=13200 begin_us=14 track_us=346 track_max_us=595 upload_us=0 upload_max_us=0 end_us=304 end_max_us=724
+12-05 13:45:42.313 19912 19912 I AuraHudXProbe: HIDE
+12-05 13:45:42.830 19912 20317 I AuraHudNative: XR_PERF frames=300 layers=262 skipped=0 focused=300 uploads=0 period_us=13888 wait_us=13206 begin_us=14 track_us=356 track_max_us=802 upload_us=0 upload_max_us=0 end_us=291 end_max_us=661
+12-05 13:45:44.261 19912 20317 I AuraHudNative: STATE 4
+12-05 13:45:44.261 19912 20317 I AuraHudXProbe: TRACK_END frames=1002 head_orientation=1002 left_pinches_usable=1001 right_pinches_usable=503 palm_samples=1504 wrist_samples=1504 all26_position_samples=1504
+12-05 13:45:46.441 19912 20317 I AuraHudNative: STATE 5
+12-05 13:45:46.456 19912 20317 I AuraHudXProbe: TRACK_START head=true hand=true
+12-05 13:45:46.997 19912 20317 I AuraHudNative: XR_PERF frames=300 layers=0 skipped=0 focused=143 uploads=0 period_us=13888 wait_us=13504 begin_us=14 track_us=167 track_max_us=767 upload_us=0 upload_max_us=0 end_us=183 end_max_us=439
+12-05 13:45:51.164 19912 20317 I AuraHudNative: XR_PERF frames=300 layers=0 skipped=0 focused=300 uploads=0 period_us=13888 wait_us=13333 begin_us=14 track_us=338 track_max_us=522 upload_us=0 upload_max_us=0 end_us=183 end_max_us=441
+12-05 13:45:55.316 19912 20317 I AuraHudXProbe: TRACK_END frames=638 head_orientation=638 left_pinches_usable=610 right_pinches_usable=88 palm_samples=698 wrist_samples=698 all26_position_samples=698
+12-05 13:45:55.317 19912 20317 I AuraHudNative: EXIT_REQUESTED
+12-05 13:45:55.330 19912 20317 I AuraHudNative: XR_PERF frames=300 layers=0 skipped=1 focused=300 uploads=0 period_us=13888 wait_us=13295 begin_us=14 track_us=354 track_max_us=786 upload_us=0 upload_max_us=0 end_us=200 end_max_us=444
+12-05 13:45:55.330 19912 20317 I AuraHudNative: STATE 4
+12-05 13:45:55.330 19912 20317 I AuraHudNative: STATE 3
+12-05 13:45:55.330 19912 20317 I AuraHudNative: STATE 6
+12-05 13:45:55.330 19912 20317 I AuraHudNative: END frames=1800 layers=861 uploads=1
+12-05 13:45:55.354 19912 20317 I AuraHudXProbe: END result=0

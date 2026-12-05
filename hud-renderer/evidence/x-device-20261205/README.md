@@ -94,3 +94,54 @@ At 13:44:19 the separate PermissionActivity resumed in home-space, both permissi
 denied; 13:44:25 resumed with head=true, hand=false (confirmed via dumpsys).
 This verifies the head permission flow; full-hand grant and joint trial still pending
 at this observation. The previous v0.1 capability/submission logs remain valid.
+
+## Full-hand tracking and focus recovery (probe v0.2)
+
+Implementation/probe source: 9814445ec3a68f178277c88122ad840e18698021;
+native binary unchanged. Head and hand permissions manually allowed in Home Space.
+Raw evidence: tracking-19912.log, only probe/native aggregate diagnostics.
+No raw positions, orientations, images or audio retained.
+
+Two same-process native runs (workers 20237 and 20317) ended with result=0.
+Run A ended after ~10.2 seconds on focus/lifecycle change, not the full timer.
+Run B completed the ~25-second timer and included hide plus focus loss/recovery.
+
+| Tracking generation | Delivered frames | Head orientation valid+tracked | Left tip pair usable | Right tip pair usable | Both palm and wrist counts (each) | Complete 26-position hand samples |
+|---|---:|---:|---:|---:|---:|---:|
+| A | 725 | 725 | 725 | 725 | 1450 | 1450 |
+| B before loss | 1002 | 1002 | 1001 | 503 | 1504 | 1504 |
+| B after recovery | 638 | 638 | 610 | 88 | 698 | 698 |
+
+Complete means every one of the 26 joint positions on an active hand has
+POSITION_VALID and POSITION_TRACKED. Counts are hand samples, at most twice
+the frame count, not a claim that all joint orientations are valid. B confirms
+availability varies with hand visibility/conditions; missing frames are not filled.
+A and B use the Java probe JNI callbacks, not the integrated B/U gesture pipeline.
+No gesture recognition success rate or human accuracy claim.
+
+B: focus lost 13:45:44.261 (TRACK_END), recovered 13:45:46.441
+(TRACK_START 13:45:46.456). New tracking generation started after recovery;
+counters reset. Native session retained; no new concurrent session.
+HIDE 13:45:42.313, subsequent complete frame windows submitted zero layers.
+Both runs ended in STOPPING and normal teardown.
+
+| Worker elapsed metrics | A | B |
+|---|---:|---:|
+| Frame iterations | 732 | 1800 |
+| Layers | 730 | 861 |
+| Texture uploads | 1 | 1 |
+| Focused frames | 726 | 1642 |
+| Predicted period mean (us) | 13882.67 | 13885.83 |
+| Tracking phase mean (us) | 374.43 | 319.00 |
+| Tracking phase max (us) | 889 | 802 |
+| Upload max (us) | 1440 | 1616 |
+| End-frame mean (us) | 293.23 | 244.17 |
+
+These are frame-count-weighted wall-clock window means (including no-op/lost
+focus frames), not CPU cycle measurements or GPU timings. Comparison with
+previous no-tracking test (~46 us tracking phase) is descriptive, not isolated
+sidecar overhead or controlled before/after renderer benchmark.
+A later thermalservice query returned Thermal Status: 2; earlier no-tracking
+trial returned 0. Do not attribute heat to the probe alone; no controlled thermal
+or media/AI co-load test performed. M3/S7 must verify sustained concurrent load,
+optical quality, actual U routing and optional extension use.
