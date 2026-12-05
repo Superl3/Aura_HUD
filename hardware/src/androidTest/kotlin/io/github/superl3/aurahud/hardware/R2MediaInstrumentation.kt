@@ -27,35 +27,106 @@ class R2MediaInstrumentation : Instrumentation() {
 
     override fun onStart() {
         val output = Bundle()
+        val report = StringBuilder("\n")
         val root = File(targetContext.cacheDir, "r2-media-${System.nanoTime()}")
+        var stage = "create synthetic directory"
+        var passed = false
         try {
             check(root.mkdirs())
             runBlocking {
+                stage = "original failing Puck fixture"
+                val fixture = File(root, "s7-original.mp4")
+                targetContext.assets.open("r3-03-synthetic.mp4").use { input ->
+                    fixture.outputStream().use { input.copyTo(it) }
+                }
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(fixture.readBytes()).joinToString("") { "%02x".format(it.toInt() and 0xff) }
+                check(digest == "dbc697d7c9dc6fc6f584157aba4ac4af31fad4f413b91d5ba529e5d7ce1e4e5b")
+                report.appendLine("fixture sha256=$digest")
+                // Reproduce the old terminal-duration predicate using the real
+                // Android extractor, independently of the corrected validator.
+                val tail = describeTrack(fixture, MediaFormat.MIMETYPE_AUDIO_AAC)
+                report.appendLine("fixture AAC: $tail")
+                check(tail.endUs - tail.lastUs > 100_000L) {
+                    "Original 100 ms rejection not reproduced: $tail"
+                }
+                checkFile(fixture, report)
+                stage = "negative validation"
+                check(!inspectMp4(fixture, true, 10_000_000L, 10_000_000L)) {
+                    "Known PTS span falsely accepted"
+                }
+                val truncated = File(root, "truncated.mp4")
+                fixture.inputStream().use { input ->
+                    truncated.outputStream().use { it.write(input.readBytes().copyOf(64)) }
+                }
+                check(!inspectMp4(truncated, true)) { "Truncated container falsely accepted" }
+                report.appendLine("PASS negative known-span and truncated-file validation")
+                stage = "EOS fault salvage"
                 val salvaged = record(root, "salvaged", collision = false)
-                check(inspectMp4(salvaged, true))
-                check(decodeTrack(salvaged, MediaFormat.MIMETYPE_VIDEO_AVC) > 0)
-                check(decodeTrack(salvaged, MediaFormat.MIMETYPE_AUDIO_AAC) > 0)
+                checkFile(salvaged, report)
+                stage = "rename collision"
                 val retained = record(root, "collision", collision = true)
-                check(inspectMp4(retained, true))
-                check(decodeTrack(retained, MediaFormat.MIMETYPE_VIDEO_AVC) > 0)
-                check(decodeTrack(retained, MediaFormat.MIMETYPE_AUDIO_AAC) > 0)
-                // Simulate missing producer-close acknowledgement, not an actual
-                // camera or microphone operation. The real codec/muxer path runs
-                // with the GL producer still bound, no EOS or codec release.
+                checkFile(retained, report)
+                // Simulated missing acknowledgement, not physical camera/mic failure.
                 for ((camera, mic) in listOf(false to true, true to false)) {
+                    stage = "prefix camera=$camera mic=$mic"
                     val prefix = record(root, "prefix-$camera-$mic", collision = false,
                         cameraConfirmed = camera, micConfirmed = mic)
-                    check(inspectMp4(prefix, true))
-                    check(decodeTrack(prefix, MediaFormat.MIMETYPE_VIDEO_AVC) > 0)
-                    check(decodeTrack(prefix, MediaFormat.MIMETYPE_AUDIO_AAC) > 0)
+                    checkFile(prefix, report)
                 }
             }
-            output.putString("stream", "\nPASS R2-004 actual AVC/AAC muxer EOS fault and rename collision; both prefixes decode; R3-02 camera/mic unconfirmed prefix cases decode.\n")
-            finish(Activity.RESULT_OK, output)
+            passed = true
         } catch (error: Throwable) {
-            output.putString("stream", "\nFAIL R2-004: ${error.javaClass.simpleName}: ${error.message}\n")
-            finish(Activity.RESULT_CANCELED, output)
-        } finally { root.deleteRecursively() }
+            report.appendLine("FAIL R2-004/R3-03 stage=$stage: ${error.javaClass.simpleName}: ${error.message}")
+            report.appendLine(error.stackTrace.take(8).joinToString("\n"))
+        } finally {
+            // finish() may immediately kill the instrumentation process. Cleanup
+            // and verify it BEFORE reporting a terminal result, on both paths.
+            val clean = runCatching { root.deleteRecursively() && !root.exists() }.getOrDefault(false)
+            report.appendLine("synthetic cleanup=${if (clean) "PASS" else "FAIL"}")
+            passed = passed && clean
+        }
+        if (passed) report.appendLine("PASS R2-004/R3-03 fixture, AVC/AAC EOS fault, rename collision, both unconfirmed-close prefixes and cleanup")
+        output.putString("stream", report.toString())
+        finish(if (passed) Activity.RESULT_OK else Activity.RESULT_CANCELED, output)
+    }
+
+    private data class TrackTail(val firstUs: Long, val previousUs: Long?, val lastUs: Long,
+        val endUs: Long, val count: Int)
+
+    private fun describeTrack(file: File, mime: String): TrackTail {
+        val extractor = MediaExtractor()
+        try {
+            extractor.setDataSource(file.absolutePath)
+            val track = (0 until extractor.trackCount).first {
+                extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME) == mime
+            }
+            val duration = extractor.getTrackFormat(track).getLong(MediaFormat.KEY_DURATION)
+            extractor.selectTrack(track)
+            val first = extractor.sampleTime
+            var previous: Long? = null
+            var last = first
+            var count = 0
+            do {
+                val pts = extractor.sampleTime
+                check(pts >= 0 && count < 1024)
+                if (count > 0) previous = last
+                last = pts
+                count++
+            } while (extractor.advance())
+            return TrackTail(first, previous, last, Math.addExact(first, duration), count)
+        } finally { extractor.release() }
+    }
+
+    private fun checkFile(file: File, report: StringBuilder) {
+        val label = file.name
+        report.appendLine("$label bytes=${file.length()} video=${describeTrack(file, MediaFormat.MIMETYPE_VIDEO_AVC)} audio=${describeTrack(file, MediaFormat.MIMETYPE_AUDIO_AAC)}")
+        check(inspectMp4(file, true)) { "$label strict extractor validation failed" }
+        val video = decodeTrack(file, MediaFormat.MIMETYPE_VIDEO_AVC)
+        check(video > 0) { "$label AVC decode returned no samples" }
+        val audio = decodeTrack(file, MediaFormat.MIMETYPE_AUDIO_AAC)
+        check(audio > 0) { "$label AAC decode returned no samples" }
+        report.appendLine("PASS $label strict validation and decoder EOS video=$video audio=$audio")
     }
 
     private suspend fun record(root: File, name: String, collision: Boolean,

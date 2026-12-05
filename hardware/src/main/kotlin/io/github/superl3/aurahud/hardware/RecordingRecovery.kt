@@ -42,6 +42,25 @@ internal fun mp4Structure(file: File): Mp4Structure = try {
     }
 } catch (_: Exception) { Mp4Structure.UNKNOWN }
 
+/** KEY_DURATION is the end of the last sample, not its presentation timestamp.
+ * Android's MP4 writer can extend its last sample by the preceding PTS interval.
+ * Preserve the legacy 100 ms allowance for ordinary tails, but accept a longer
+ * terminal sample only when a readable, monotonic, preceding sample corroborates
+ * its exact duration (within muxer rounding). The 250 ms ceiling is a conservative
+ * recovery policy, not a claim of valid real-time cadence. Uncertain files stay
+ * private. The caller must reach extractor EOS after reading the actual last sample. */
+internal fun unknownSpanTailMatches(firstUs: Long, endUs: Long, previousUs: Long?,
+    lastUs: Long, reachedEnd: Boolean): Boolean {
+    if (!reachedEnd || firstUs < 0 || endUs <= firstUs || lastUs !in firstUs..endUs)
+        return false
+    if (previousUs != null && previousUs !in firstUs until lastUs) return false
+    val remaining = endUs - lastUs
+    if (remaining <= 100_000L) return true
+    val interval = previousUs?.let { lastUs - it } ?: return false
+    return remaining <= 250_000L && interval in 1..250_000L &&
+        kotlin.math.abs(remaining - interval) <= 5_000L
+}
+
 /** Validate both track types and readable first/tail samples. This is structural/extractor
  * validation, NOT a claim that all samples decode on Puck. Never export partial paths. */
 internal fun inspectMp4(file: File, audioRequired: Boolean = false,
@@ -72,21 +91,47 @@ internal fun inspectMp4(file: File, audioRequired: Boolean = false,
                 val expectedDuration = if (isVideo) videoDurationUs else audioDurationUs
                 // MP4 muxer can shift track PTS to start at zero. Compare span, not
                 // the session-origin absolute timestamp.
-                val tail = if (expectedDuration != null) first + expectedDuration
-                    else if (format.containsKey(MediaFormat.KEY_DURATION))
-                        first + format.getLong(MediaFormat.KEY_DURATION) else return false
-                val toleranceUs = if (expectedDuration != null) 5_000L else 100_000L
-                extractor.seekTo(tail, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-                var readableTail = false
-                for (sample in 0 until 1024) {
-                    if (extractor.sampleTrackIndex != i) break
-                    if (extractor.sampleTime >= tail - toleranceUs && readable()) {
-                        readableTail = true
-                        break
+                if (first < 0) return false
+                val duration = expectedDuration ?: if (format.containsKey(MediaFormat.KEY_DURATION))
+                    format.getLong(MediaFormat.KEY_DURATION) else return false
+                if (duration < 0 || (expectedDuration == null && duration == 0L)) return false
+                val tail = Math.addExact(first, duration)
+                if (expectedDuration != null) {
+                    // Live muxer PTS span is authoritative; do not relax the 5 ms gate.
+                    extractor.seekTo(tail, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                    var readableTail = false
+                    for (sample in 0 until 1024) {
+                        if (extractor.sampleTrackIndex != i) break
+                        if (extractor.sampleTime >= tail - 5_000L && readable()) {
+                            readableTail = true
+                            break
+                        }
+                        if (!extractor.advance()) break
                     }
-                    if (!extractor.advance()) break
+                    if (!readableTail) return false
+                } else {
+                    // Seek earlier than the declared end to observe terminal cadence.
+                    // Never stop at the first near-tail sample: require readable samples
+                    // through EOS, including the actual last one. Keep the scan bounded.
+                    extractor.seekTo(maxOf(first, tail - 1_000_000L),
+                        MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                    var previous: Long? = null
+                    var last: Long? = null
+                    var reachedEnd = false
+                    for (sample in 0 until 1024) {
+                        val pts = extractor.sampleTime
+                        if (pts < first || (last != null && pts <= last) || !readable())
+                            return false
+                        previous = last
+                        last = pts
+                        if (!extractor.advance()) {
+                            reachedEnd = extractor.sampleTrackIndex == -1 && extractor.sampleTime == -1L
+                            break
+                        }
+                    }
+                    if (!unknownSpanTailMatches(first, tail, previous, last ?: return false, reachedEnd))
+                        return false
                 }
-                if (!readableTail) return false
                 if (isVideo) video = true else audio = true
             } finally { extractor.unselectTrack(i) }
         }
