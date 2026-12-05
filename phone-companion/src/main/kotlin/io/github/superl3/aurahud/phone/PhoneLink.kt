@@ -143,8 +143,15 @@ internal object PhoneLink {
                                         true
                                     }
                                 }.run()
-                            } catch (_: Exception) {
-                                step(token, if (socket == null) "TCP_OR_ROUTE_FAILED" else "TLS_OR_SESSION_FAILED")
+                            } catch (e: Exception) {
+                                val diagnostic = when {
+                                    e is LanConnectionFailure -> e.diagnostic
+                                    socket == null -> "TCP_OR_ROUTE_FAILED/" + e.javaClass.simpleName
+                                    else -> "TLS_OR_SESSION_FAILED/" + e.javaClass.simpleName
+                                }
+                                step(token, diagnostic)
+                                android.util.Log.i("AuraNLink", diagnostic) // phase/type only, never addresses, pin or secret
+
                                 // Wrong pin/secret, stale epoch, timeout or broken link. Try next hint.
                             } finally {
                                 runCatching { socket?.close() }

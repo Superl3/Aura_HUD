@@ -177,6 +177,10 @@ internal data class LanEndpoint(val name: String, val address: Inet4Address, val
 internal fun orderCandidates(candidates: List<LanEndpoint>, hint: String?): List<LanEndpoint> =
     candidates.distinctBy { it.address to it.port }.sortedBy { if (it.name == hint) 0 else 1 }
 
+internal class LanConnectionFailure(val phase: String, cause: Exception) :
+    IOException(phase, cause) {
+    val diagnostic: String get() = phase + "/" + (cause?.javaClass?.simpleName ?: "Unknown")
+}
 internal object Lan {
     fun wifi(context: Context): Pair<Network, Inet4Address>? {
         val manager = context.getSystemService(ConnectivityManager::class.java) ?: return null
@@ -230,49 +234,69 @@ internal object Lan {
     fun connect(context: Context, endpoint: LanEndpoint, code: PairCode,
         source: Inet4Address? = null, opening: (Socket) -> Boolean): SSLSocket {
         require(local(endpoint.address) && endpoint.port in 1..65535)
-        val manager = context.getSystemService(ConnectivityManager::class.java)
-            ?: throw IOException("Network unavailable")
-        val exposed = manager.allNetworks.flatMap { network ->
-            val caps = manager.getNetworkCapabilities(network)
-            if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true &&
-                caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) != true) emptyList()
-            else manager.getLinkProperties(network)?.linkAddresses.orEmpty().mapNotNull {
-                val address = it.address as? Inet4Address ?: return@mapNotNull null
-                LocalIpv4(address, it.prefixLength, network)
-            }
-        }
-        val route = selectLocalIpv4(exposed, endpoint.address, source)
-        val localAddress: Inet4Address
-        val plain: Socket
-        if (route != null) {
-            localAddress = route.address
-            plain = route.route.socketFactory.createSocket()
-        } else {
-            if (exposed.any { selectLocalIpv4(listOf(it), endpoint.address, source) != null })
-                throw IOException("Ambiguous LAN route")
-            val interfaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
-                .filter { it.isUp && !it.isLoopback }.flatMap { iface ->
-                    iface.interfaceAddresses.mapNotNull {
-                        val address = it.address as? Inet4Address ?: return@mapNotNull null
-                        LocalIpv4(address, it.networkPrefixLength.toInt(), iface.name)
-                    }
-                }
-            localAddress = selectLocalIpv4(interfaces, endpoint.address, source)?.address
-                ?: throw IOException("On-link LAN unavailable")
-            plain = Socket()
-        }
+        var phase = "ROUTE_LOOKUP"
+        var plain: Socket? = null
         try {
+            val manager = context.getSystemService(ConnectivityManager::class.java)
+                ?: throw IOException("Network unavailable")
+            val exposed = manager.allNetworks.flatMap { network ->
+                val caps = manager.getNetworkCapabilities(network)
+                if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true &&
+                    caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) != true) emptyList()
+                else manager.getLinkProperties(network)?.linkAddresses.orEmpty().mapNotNull {
+                    val address = it.address as? Inet4Address ?: return@mapNotNull null
+                    LocalIpv4(address, it.prefixLength, network)
+                }
+            }
+            val route = selectLocalIpv4(exposed, endpoint.address, source)
+            fun interfaceSource(): Inet4Address {
+                phase = "INTERFACE_LOOKUP"
+                val interfaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+                    .filter { it.isUp && !it.isLoopback }.flatMap { iface ->
+                        iface.interfaceAddresses.mapNotNull {
+                            val address = it.address as? Inet4Address ?: return@mapNotNull null
+                            LocalIpv4(address, it.networkPrefixLength.toInt(), iface.name)
+                        }
+                    }
+                return selectLocalIpv4(interfaces, endpoint.address, source)?.address
+                    ?: throw IOException("On-link LAN unavailable")
+            }
+            val localAddress: Inet4Address
+            var networkBound = false
+            if (route != null) {
+                localAddress = route.address
+                phase = "NETWORK_SOCKET"
+                plain = try {
+                    route.route.socketFactory.createSocket().also { networkBound = true }
+                } catch (e: java.net.SocketException) {
+                    // Some P2P group-owner networks are enumerated but not usable by
+                    // Network.bindSocket (OEM netd policy). Only a captured, exact
+                    // on-link source may use the ordinary explicitly bound socket.
+                    if (source == null || source != localAddress || interfaceSource() != source) throw e
+                    phase = "LOCAL_SOCKET"
+                    Socket()
+                }
+            } else {
+                if (exposed.any { selectLocalIpv4(listOf(it), endpoint.address, source) != null })
+                    throw IOException("Ambiguous LAN route")
+                localAddress = interfaceSource()
+                phase = "LOCAL_SOCKET"
+                plain = Socket()
+            }
+            phase = "OPENING_GATE"
             if (!opening(plain)) throw IOException("Connection cancelled")
+            phase = if (networkBound) "NETWORK_BIND" else "LOCAL_BIND"
             plain.bind(InetSocketAddress(localAddress, 0))
+            phase = if (networkBound) "NETWORK_CONNECT" else "LOCAL_CONNECT"
             plain.connect(InetSocketAddress(endpoint.address, endpoint.port), 4000)
+            phase = "SOURCE_CHECK"
             if (plain.localAddress != localAddress) throw IOException("LAN source changed")
-            val socket = Tls.client(code.pin).socketFactory.createSocket(
+            phase = "TLS_LAYER"
+            return Tls.client(code.pin).socketFactory.createSocket(
                 plain, endpoint.address.hostAddress, endpoint.port, true) as SSLSocket
-            // Caller registers the layered socket then uses Tls.authenticatePhone.
-            return socket
         } catch (e: Exception) {
-            runCatching { plain.close() }
-            throw e
+            runCatching { plain?.close() }
+            throw LanConnectionFailure(phase, e)
         }
     }
     @Suppress("DEPRECATION")
