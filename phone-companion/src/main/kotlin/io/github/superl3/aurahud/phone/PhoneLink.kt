@@ -8,6 +8,8 @@ import io.github.superl3.aurahud.contract.*
 import io.github.superl3.aurahud.transport.wire.*
 import java.io.IOException
 import java.net.Socket
+import java.net.Inet4Address
+import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
@@ -28,6 +30,21 @@ internal object PhoneLink {
         val mailbox = Mailbox()
         val snapshots = SnapshotPublisher(mailbox)
         var access: Boolean? = null
+        val consent = AuxiliaryConsent { android.os.SystemClock.elapsedRealtimeNanos() }
+        var armedGateway: String? = null
+        var group: Group? = null
+        val endedGroups = HashSet<UUID>()
+        var auxiliaryFailed = false
+        fun closeGroup() {
+            val old = group ?: return
+            group = null
+            endedGroups.add(old.gate.id)
+            old.lanes.values.forEach { it.close() }
+            old.lanes.clear()
+        }
+    }
+    private class Group(val gate: AuxiliaryGroupGate) {
+        val lanes = HashMap<Int, PhoneAuxiliary>()
     }
     private var session: Session? = null
     private val main = Handler(Looper.getMainLooper())
@@ -37,7 +54,7 @@ internal object PhoneLink {
     @Synchronized fun currentGeneration() = session?.generation
     @Synchronized fun isCurrent(generation: CompanionGeneration) = session?.generation === generation
 
-    @Synchronized fun start(context: Context, pairing: PairCode?) {
+    @Synchronized fun start(context: Context, pairing: PairCode?, manualHint: LanEndpoint? = null) {
         stop()
         val ctx = context.applicationContext
         val token = ++lifetime
@@ -49,11 +66,20 @@ internal object PhoneLink {
                 val approved = code ?: throw IOException("No approved pairing")
                 var confirmed = pairing == null
                 var delayMs = 1000L
+                var lastEndpoint: LanEndpoint? = null
                 val deadline = android.os.SystemClock.elapsedRealtime() + 180_000L
                 fun allowed() = confirmed || android.os.SystemClock.elapsedRealtime() < deadline
                 while (lifetime == token && allowed()) {
                     try {
-                        val endpoints = Lan.discover(ctx, name(approved), 3500)
+                        // Prefer the last pinned/authenticated endpoint or an explicit manual hint.
+                        // They remain untrusted and are not persisted; every attempt repeats TLS pinning.
+                        val hints = listOfNotNull(lastEndpoint, manualHint).distinctBy { it.address to it.port }
+                        val endpoints = sequence {
+                            yieldAll(hints)
+                            yieldAll(Lan.discover(ctx, name(approved), 3500).filter { candidate ->
+                                hints.none { it.address == candidate.address && it.port == candidate.port }
+                            })
+                        }
                         for (endpoint in endpoints) {
                             if (lifetime != token || !allowed() || Thread.currentThread().isInterrupted) break
                             val policy = policyVersion
@@ -72,7 +98,7 @@ internal object PhoneLink {
                                     active = secure
                                 }
                                 // All DNS-SD candidates are untrusted. No secret sent before pin verification.
-                                val (input, output) = Tls.authenticatePhone(secure, approved)
+                                val (input, output) = Tls.authenticatePhone(secure, approved, auxiliaryProtocol = true)
                                 val authenticated = synchronized(this) {
                                     if (lifetime != token || policyVersion != policy || active !== secure || !allowed())
                                         throw IOException("Cancelled")
@@ -84,9 +110,17 @@ internal object PhoneLink {
                                     }
                                 }
                                 live = authenticated
+                                lastEndpoint = endpoint
                                 delayMs = 1000L
                                 main.post { refreshSnapshot(ctx, authenticated.generation) }
                                 WireSession(secure, input, output, authenticated.mailbox) { payload ->
+                                    if (payload is Payload.Auxiliary) {
+                                        // Denial is not a control-link failure; a refused lane times out independently.
+                                        return@WireSession acceptAuxiliary(ctx, authenticated, endpoint, approved, payload)
+                                    }
+                                    if (payload is Payload.AuxiliaryEnd) {
+                                        return@WireSession endAuxiliary(authenticated, payload.group)
+                                    }
                                     val dismiss = ((payload as? Payload.Core)?.message as? CompanionMessage.DismissNotification)
                                     if (!isCurrent(authenticated.generation) || dismiss == null) false
                                     else {
@@ -103,6 +137,7 @@ internal object PhoneLink {
                             } finally {
                                 runCatching { socket?.close() }
                                 synchronized(this) {
+                                    live?.closeGroup()
                                     live?.mailbox?.discardPending()
                                     if (lifetime == token && policyVersion == policy) {
                                         if (session === live && live != null) session = null
@@ -150,6 +185,7 @@ internal object PhoneLink {
                     return
                 }
                 live.access = access
+                expireGroup(live)
                 live.snapshots.publish(if (access) items.orEmpty() else emptyList())
                 if (filter.battery) live.snapshots.dashboard(battery, System.currentTimeMillis())
             }
@@ -158,6 +194,81 @@ internal object PhoneLink {
         }
     }
 
+    private fun now() = android.os.SystemClock.elapsedRealtimeNanos()
+    private fun expireGroup(live: Session) {
+        if (live.group?.gate?.expired(now()) == true) live.closeGroup()
+    }
+
+    @Synchronized fun armAuxiliary(kind: AuxKind, origin: String? = null): Boolean {
+        val live = session ?: return false
+        expireGroup(live)
+        if (live.group != null || state != ConnectionState.CONNECTED || live.endedGroups.size >= 1024) return false
+        val host = if (kind == AuxKind.AI) GatewayOrigin.host(origin.orEmpty()) ?: return false else null
+        live.auxiliaryFailed = false
+        live.armedGateway = host
+        live.consent.arm(kind)
+        return true
+    }
+    @Synchronized fun auxiliaryState(): Pair<AuxKind?, AuxKind?> =
+        session?.let { expireGroup(it); it.consent.pending() to it.group?.gate?.kind } ?: (null to null)
+    @Synchronized fun auxiliaryFailed(): Boolean = session?.auxiliaryFailed == true
+    @Synchronized fun cancelAuxiliary() {
+        session?.let {
+            it.consent.clear(); it.armedGateway = null; it.auxiliaryFailed = false; it.closeGroup()
+        }
+    }
+    @Synchronized private fun endAuxiliary(expected: Session, group: UUID): Boolean {
+        if (session !== expected) return false
+        if (expected.group?.gate?.id == group) expected.closeGroup()
+        if (expected.endedGroups.size < 1024) expected.endedGroups.add(group)
+        return true
+    }
+    @Synchronized private fun acceptAuxiliary(context: Context, expected: Session, endpoint: LanEndpoint,
+        code: PairCode, offer: Payload.Auxiliary): Boolean {
+        if (session !== expected) return false
+        expireGroup(expected)
+        if (expected.endedGroups.size >= 1024 || offer.group in expected.endedGroups) return true
+        // First offer consumes separate, short-lived consent. The next lane must belong to the
+        // exact same gateway session, in order, and cannot change the independently approved host.
+        val group = expected.group ?: run {
+            if (offer.index != 0 || expected.armedGateway != offer.gatewayHost ||
+                !expected.consent.consume(offer.kind)) return true
+            expected.armedGateway = null
+            Group(AuxiliaryGroupGate(offer.group, offer.kind, offer.gatewayHost, now()))
+                .also { expected.group = it }
+        }
+        if (!group.gate.accepts(offer, now())) return true
+        val operation = PhoneAuxiliary(offer.kind)
+        expected.auxiliaryFailed = false
+        group.lanes[offer.index] = operation
+        Thread {
+            try {
+                operation.run(context, endpoint, expected.socket.localAddress as? Inet4Address, code, offer) { temp ->
+                    synchronized(this) {
+                        session === expected && expected.group === group &&
+                            group.lanes[offer.index] === operation && !operation.closed() &&
+                            !group.gate.expired(now()) && RecordingInbox.commit(context, temp)
+                    }
+                }
+            } catch (_: Exception) {
+                // No endpoint, credentials, recording contents or provider payload in logs.
+                synchronized(this) {
+                    if (session === expected && expected.group === group && !operation.cancelled) {
+                        expected.auxiliaryFailed = true
+                        expected.closeGroup()
+                    }
+                }
+            } finally {
+                synchronized(this) {
+                    if (expected.group === group) {
+                        group.lanes.remove(offer.index)
+                        if (group.lanes.isEmpty() && group.gate.allUsed()) expected.closeGroup()
+                    }
+                }
+            }
+        }.apply { isDaemon = true; start() }
+        return true
+    }
     /** Explicit user text only. Never enqueue a notification delta or retry text into a new epoch. */
     @Synchronized fun send(payload: Payload): Boolean {
         val live = session ?: return false
@@ -173,6 +284,7 @@ internal object PhoneLink {
         if (worker?.isAlive == true) status.value = Status(ConnectionState.CONNECTING)
         runCatching { active?.close() }
         active = null
+        previous?.closeGroup()
         previous?.mailbox?.discardPending()
     }
     @Synchronized fun stop(keepFailure: Boolean = false) {
@@ -183,6 +295,7 @@ internal object PhoneLink {
         if (!keepFailure || state != ConnectionState.FAILED) status.value = Status(ConnectionState.DISCONNECTED)
         paired = false
         runCatching { active?.close() }; active = null
+        previous?.closeGroup()
         previous?.mailbox?.discardPending()
         worker?.interrupt(); worker = null
     }

@@ -49,6 +49,7 @@ internal class AuthenticatedInbox {
                 dashboard != null && dashboard.origin == DataOrigin.COMPANION &&
                     store.replaceDashboard(expected, dashboard)
             }
+            is Payload.Auxiliary, is Payload.AuxiliaryEnd -> false // Puck is the only offer initiator.
             is Payload.Text -> {
                 if (previews.size >= 16 || payload.text.isBlank() || payload.text.length > 4096) return false
                 val text = CompanionText(

@@ -3,6 +3,10 @@ package io.github.superl3.aurahud.transport.wire
 import io.github.superl3.aurahud.contract.*
 import java.io.*
 import java.net.Socket
+import java.net.URI
+import java.net.InetAddress
+import java.net.Inet4Address
+import java.util.Locale
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
@@ -30,35 +34,94 @@ internal class PairCode private constructor(val pin: ByteArray, val secret: Byte
     }
 }
 
+enum class AuxKind(internal val code: Int) {
+    AI(1), RECORDING(2);
+    internal companion object {
+        fun fromCode(code: Int) = entries.firstOrNull { it.code == code } ?: throw IOException("Unsupported lane")
+    }
+}
+
+internal const val MAX_RECORDING_BYTES = 2L * 1024 * 1024 * 1024
+internal const val MAX_GATEWAY_LANES = 2
+
+/** Operator-configured exact HTTPS origin. No model-selected URL, IP literal, credential or path. */
+internal object GatewayOrigin {
+    fun validHost(host: String): Boolean =
+        host.length in 3..253 && host == host.lowercase(Locale.ROOT) &&
+            host.split('.').let { labels -> labels.size >= 2 &&
+                labels.last().any { it in 'a'..'z' } && labels.all {
+                    it.length in 1..63 && it.first().isLetterOrDigit() && it.last().isLetterOrDigit() &&
+                        it.all { c -> c in 'a'..'z' || c in '0'..'9' || c == '-' }
+                }
+            }
+    fun host(origin: String): String? = runCatching {
+        val uri = URI(origin.trim())
+        val host = uri.host?.lowercase(Locale.ROOT) ?: return null
+        if (uri.scheme?.lowercase(Locale.ROOT) != "https" || uri.rawUserInfo != null ||
+            uri.port !in listOf(-1, 443) || uri.rawPath !in listOf("", "/") ||
+            uri.rawQuery != null || uri.rawFragment != null || !validHost(host)) null else host
+    }.getOrNull()
+
+    /** Resolve on the approved phone egress and refuse local/private/multicast/loopback destinations.
+     * No generic LAN proxy and no DNS re-resolution after checking the numeric address.
+     */
+    fun publicAddress(address: InetAddress): Boolean {
+        if (address.isAnyLocalAddress || address.isLoopbackAddress || address.isLinkLocalAddress ||
+            address.isSiteLocalAddress || address.isMulticastAddress) return false
+        val b = address.address.map { it.toInt() and 255 }
+        return if (address is Inet4Address) {
+            b[0] in 1..223 && !(b[0] == 100 && b[1] in 64..127) &&
+                !(b[0] == 192 && b[1] == 0 && b[2] == 0) &&
+                !(b[0] == 198 && b[1] in 18..19)
+        } else b.size == 16 && (b[0] and 0xe0) == 0x20 // global unicast only
+    }
+}
+
 internal enum class TextKind { MEMO, TELEPROMPTER }
 internal sealed interface Payload {
     class Core(val message: CompanionMessage) : Payload
     class Text(val kind: TextKind, val text: String) : Payload
     /** Whole filtered notification set, including empty; revision is local to one socket. */
     class Snapshot(val revision: Long, val items: List<NotificationData>) : Payload
+    // Only on the authenticated control socket. Each offer authorizes one ephemeral TLS lane.
+    class Auxiliary(val kind: AuxKind, val port: Int, val nonce: UUID, val length: Long = 0,
+        val group: UUID = nonce, val index: Int = 0, val gatewayHost: String? = null) : Payload {
+        init {
+            require(port in 1..65535)
+            if (kind == AuxKind.AI) {
+                require(length == 0L && index in 0 until MAX_GATEWAY_LANES &&
+                    gatewayHost != null && GatewayOrigin.validHost(gatewayHost))
+            } else require(length in 1..MAX_RECORDING_BYTES && index == 0 && gatewayHost == null)
+        }
+        override fun toString() = "Auxiliary(redacted)"
+    }
+    class AuxiliaryEnd(val group: UUID) : Payload {
+        override fun toString() = "AuxiliaryEnd(redacted)"
+    }
 }
 
 internal object Wire {
     const val SERVICE_TYPE = "_aurahud._tcp."
     private const val MAGIC = 0x41554831 // AUH1
     private const val SNAPSHOT_MAGIC = 0x41554832 // AUH2
+    private const val AUXILIARY_MAGIC = 0x41554833 // AUH3: same authentication, explicit auxiliary version gate
     const val MAX_NOTIFICATIONS = 24
     private const val MAX = 256 * 1024 // bounded full snapshot (24 * max modified-UTF record)
     private const val LEGACY_MAX = 32 * 1024
     fun same(a: ByteArray, b: ByteArray): Boolean = MessageDigest.isEqual(a, b)
     fun fingerprint(cert: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(cert)
     fun authenticateClient(input: DataInputStream, output: DataOutputStream, secret: ByteArray,
-        snapshotProtocol: Boolean = false) {
+        snapshotProtocol: Boolean = false, auxiliaryProtocol: Boolean = false) {
         require(secret.size == 32)
-        val magic = if (snapshotProtocol) SNAPSHOT_MAGIC else MAGIC
+        val magic = if (auxiliaryProtocol) AUXILIARY_MAGIC else if (snapshotProtocol) SNAPSHOT_MAGIC else MAGIC
         output.writeInt(magic)
         output.write(secret)
         output.flush()
         if (input.readInt() != magic) throw IOException("Authentication rejected")
     }
     fun authenticateServer(input: DataInputStream, output: DataOutputStream,
-        snapshotProtocol: Boolean = false, approve: (ByteArray) -> Boolean) {
-        val magic = if (snapshotProtocol) SNAPSHOT_MAGIC else MAGIC
+        snapshotProtocol: Boolean = false, auxiliaryProtocol: Boolean = false, approve: (ByteArray) -> Boolean) {
+        val magic = if (auxiliaryProtocol) AUXILIARY_MAGIC else if (snapshotProtocol) SNAPSHOT_MAGIC else MAGIC
         if (input.readInt() != magic) throw IOException("Protocol mismatch")
         val candidate = ByteArray(32)
         input.readFully(candidate)
@@ -101,6 +164,21 @@ internal object Wire {
                     out.writeInt(payload.items.size)
                     payload.items.forEach { out.notification(it) }
                 }
+                is Payload.Auxiliary -> {
+                    out.writeByte(7)
+                    out.writeByte(payload.kind.code)
+                    out.writeInt(payload.port)
+                    out.writeLong(payload.nonce.mostSignificantBits)
+                    out.writeLong(payload.nonce.leastSignificantBits)
+                    out.writeLong(payload.length)
+                    out.id(payload.group)
+                    out.writeByte(payload.index)
+                    out.field(payload.gatewayHost.orEmpty(), 253)
+                }
+                is Payload.AuxiliaryEnd -> {
+                    out.writeByte(8)
+                    out.id(payload.group)
+                }
             }
         }
         return buffer.toByteArray().also { require(it.size in 1..(if (payload is Payload.Snapshot) MAX else LEGACY_MAX)) }
@@ -131,6 +209,10 @@ internal object Wire {
                 require(items.map { it.id }.distinct().size == items.size)
                 Payload.Snapshot(revision, items)
             }
+            7 -> Payload.Auxiliary(AuxKind.fromCode(input.readUnsignedByte()), input.readInt(),
+                input.id(), input.readLong(), input.id(), input.readUnsignedByte(),
+                input.field(253).takeIf { it.isNotEmpty() })
+            8 -> Payload.AuxiliaryEnd(input.id())
             else -> throw IOException("Unsupported payload")
         }
         require(input.available() == 0)
@@ -191,7 +273,7 @@ internal object Wire {
 internal class Mailbox(private val capacity: Int = 64, private val history: Int = 1024) {
     private val pending = LinkedHashMap<UUID, Pair<Long, Wire.Frame.Data>>()
     private val seen = LinkedHashSet<UUID>()
-    private val seenTexts = HashSet<UUID>()
+    private val seenOneShot = HashSet<UUID>()
     private val receiveLock = Any()
     private var opened = false
     private var latestSnapshot: Wire.Frame.Data? = null
@@ -213,14 +295,16 @@ internal class Mailbox(private val capacity: Int = 64, private val history: Int 
         latestDashboard = Wire.Frame.Data(UUID.randomUUID(), Wire.encode(Payload.Core(payload)))
         signal()
     }
-    @Synchronized fun enqueue(payload: Payload): Boolean {
+    @Synchronized fun enqueue(payload: Payload): Boolean = enqueueTracked(payload) != null
+    @Synchronized fun enqueueTracked(payload: Payload): UUID? {
         expire()
-        if (pending.size >= capacity) return false
+        if (pending.size >= capacity) return null
         val id = UUID.randomUUID()
         pending[id] = System.nanoTime() to Wire.Frame.Data(id, Wire.encode(payload))
         signal()
-        return true
+        return id
     }
+    @Synchronized fun discard(id: UUID) { pending.remove(id); signal() }
     @Synchronized fun snapshot(): List<Wire.Frame.Data> {
         expire()
         return listOfNotNull(latestSnapshot, latestDashboard) + pending.values.map { it.second }
@@ -239,11 +323,13 @@ internal class Mailbox(private val capacity: Int = 64, private val history: Int 
     }
     // Never hold the sender queue monitor while invoking a transport callback.
     fun accept(frame: Wire.Frame.Data, receive: (Payload) -> Boolean): Boolean = synchronized(receiveLock) {
-        if (frame.id in seen || frame.id in seenTexts) return@synchronized true
+        if (frame.id in seen || frame.id in seenOneShot) return@synchronized true
         val payload = Wire.decode(frame.bytes)
-        if (payload is Payload.Text && seenTexts.size >= history) return@synchronized false
+        val oneShot = payload is Payload.Text || payload is Payload.Auxiliary || payload is Payload.AuxiliaryEnd
+        if (oneShot && seenOneShot.size >= history)
+            return@synchronized payload !is Payload.Text // fail closed, no lane, keep HUD control
         if (!receive(payload)) return@synchronized false
-        if (payload is Payload.Text) seenTexts.add(frame.id)
+        if (oneShot) seenOneShot.add(frame.id)
         else {
             seen.add(frame.id)
             if (seen.size > history) seen.remove(seen.first())
@@ -252,7 +338,7 @@ internal class Mailbox(private val capacity: Int = 64, private val history: Int 
     }
     fun clear() {
         discardPending()
-        synchronized(receiveLock) { seen.clear(); seenTexts.clear() }
+        synchronized(receiveLock) { seen.clear(); seenOneShot.clear() }
     }
     @Synchronized private fun signal() { if (wake.availablePermits() == 0) wake.release() }
 }
@@ -265,6 +351,7 @@ internal class WireSession(
     private fun write(frame: Wire.Frame) = synchronized(output) { Wire.write(output, frame) }
     fun run() {
         mailbox.beginSession()
+        socket.tcpNoDelay = true
         socket.soTimeout = 25_000
         val writer = Thread {
             val sent = HashSet<UUID>()
