@@ -101,7 +101,7 @@ class NConnectionActivity : ComponentActivity() {
         ui.button(local,t("Connect private Wi-Fi (app only)", "전용 Wi-Fi 직접 연결 (앱 전용)")){
             withPermissions(wifiPermissions()){
                 val result=transport.requestPrivateWifi()
-                message(if(result is ProviderResult.Success)t("Approve Android local Wi-Fi. A lost ready connection waits up to 90 seconds for the same Wi-Fi, then requests it once. Denied/expired requests need your action.", "Android 로컬 Wi-Fi 연결을 승인하세요. 연결이 끊기면 같은 Wi-Fi가 돌아올 때까지 최대 90초 기다린 뒤 한 번 다시 요청합니다. 거절되거나 시간이 초과되면 다시 연결해 주세요.")
+                message(if(result is ProviderResult.Success)t("Approve Android local Wi-Fi. A lost ready connection checks the same Wi-Fi and makes one Android request, even if scan results are missing. Denied/expired requests need your action.", "Android 로컬 Wi-Fi 연결을 승인하세요. 연결이 끊기면 같은 Wi-Fi를 검색한 뒤 Android에 한 번 다시 요청합니다. 검색 결과가 없어도 제한 시간 후 요청하며, 거절 또는 시간 초과 시 다시 연결해 주세요.")
                     else t("Direct Wi-Fi unavailable. Disconnect existing AuraHUD/VPN or use saved Wi-Fi.", "직접 Wi-Fi 연결 불가. 기존 AuraHUD/VPN 연결을 종료하거나 저장된 Wi-Fi를 이용하세요."))
             }
         }

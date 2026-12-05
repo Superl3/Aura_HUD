@@ -24,6 +24,8 @@ class NConnectionActivity : ComponentActivity() {
     private lateinit var status: TextView
     private lateinit var pairing: TextView
     private lateinit var start: Button
+    private lateinit var band: Button
+    private var compatibility=true
     private lateinit var internet: Button
     private lateinit var currentInternet: Button
     private var busy = false
@@ -51,7 +53,9 @@ class NConnectionActivity : ComponentActivity() {
             if (!foreground) return
             status.text = BridgeLink.phoneStatus() + "\nDiscovery: " + BridgeLink.phoneDiscoveryStatus() + "\nAUH3: " + PhoneLink.state.name + " / " + PhoneLink.connectionStep +
                 "\n" + t("Pairing: ", "페어링: ") + if (PhoneLink.saved(this@NConnectionActivity)) t("saved", "저장됨") else t("not saved", "미등록")
-            start.text = if (BridgeLink.phoneRunning()) t("Stop local connection", "로컬 연결 종료") else t("Start local connection", "로컬 연결 시작")
+            start.isEnabled = !BridgeLink.phoneStopping()
+            band.isEnabled = !BridgeLink.phoneRunning() && !BridgeLink.phoneStopping()
+            start.text = if (BridgeLink.phoneStopping()) t("Stopping local group", "로컬 그룹 종료 중") else if (BridgeLink.phoneRunning()) t("Stop local connection", "로컬 연결 종료") else t("Start local connection", "로컬 연결 시작")
             internet.text = if (BridgeLink.phoneInternetRequested()) t("Stop Internet sharing only", "인터넷 공유만 종료") else t("Enable Internet sharing", "인터넷 공유 시작")
             internet.isEnabled = BridgeLink.phoneLocalReady()
             currentInternet.isEnabled = BridgeLink.phoneLocalReady() && !BridgeLink.phoneInternetRequested()
@@ -64,6 +68,15 @@ class NConnectionActivity : ComponentActivity() {
         ui = ConnectionUi(this,"XREAL Aura / phone")
         val connection = ui.card(t("01  Local connection", "01  로컬 연결"))
         status = ui.label(connection,"",15)
+        compatibility=getSharedPreferences("n-connection",MODE_PRIVATE).getBoolean("compatibility",true)
+        fun bandText()=if(compatibility)t("Wi-Fi band: 2.4GHz compatibility", "Wi-Fi 대역: 2.4GHz 호환") else t("Wi-Fi band: automatic", "Wi-Fi 대역: 자동")
+        band=ui.button(connection,bandText()){
+            if(!BridgeLink.phoneRunning()&&!BridgeLink.phoneStopping()){
+                compatibility=!compatibility
+                getSharedPreferences("n-connection",MODE_PRIVATE).edit().putBoolean("compatibility",compatibility).apply()
+                band.text=bandText()
+            }
+        }
         start = ui.button(connection,t("Start local connection", "로컬 연결 시작")) {
             if (BridgeLink.phoneRunning()) {
                 cancelPair()
@@ -71,7 +84,7 @@ class NConnectionActivity : ComponentActivity() {
                 BridgeLink.stopPhone(this)
             } else withPermissions(wifiPermissions()+notifications()) {
                 runCatching {
-                    BridgeLink.startPhone(this)
+                    BridgeLink.startPhone(this,compatibility)
                     if (PhoneLink.saved(this)) RelayService.begin(this,null)
                 }.onFailure { message(t("Local start failed", "로컬 연결 시작 실패")) }
             }

@@ -43,10 +43,11 @@ final class PrivateWifiRequest {
         ssid=p.ssid;profile=p;
         requestLocked(epoch);
     }
-    private void requestLocked(long epoch){
+    private void requestLocked(long epoch){requestLocked(epoch,false);}
+    private void requestLocked(long epoch,boolean recovery){
         if(!lease.current(epoch)||cm==null||profile==null)return;
         PairingProfile p=profile;
-        status="REQUESTING";
+        status=recovery?"RECOVERING_REQUEST":"REQUESTING";
         try{
             NetworkRequest request=new NetworkRequest.Builder()
                 .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
@@ -84,12 +85,12 @@ final class PrivateWifiRequest {
                 }}
             }
             callback=Build.VERSION.SDK_INT>=31?new Listener(ConnectivityManager.NetworkCallback.FLAG_INCLUDE_LOCATION_INFO):new Listener();
-            cm.requestNetwork(request,callback,main,45000);
+            cm.requestNetwork(request,callback,main,recovery?90000:45000);
         }catch(RuntimeException e){failLocked(epoch,"REQUEST_FAILED");throw e;}
     }
-    /** Never spend the single replacement request before the exact saved AP has
-     * actually returned. Fresh scan evidence is only an availability hint; Android
-     * still owns consent and association, and AUH3 still authenticates the peer. */
+    /** Prefer fresh scan evidence, but a missing cached result is not proof
+     * that the AP is absent. One exact Android request after a bounded delay
+     * allows the framework to do its own scan. No retries after denial. */
     @SuppressWarnings("deprecation")
     private void scheduleRecoveryLocked(long epoch){
         LocalWifiRecovery window=new LocalWifiRecovery(SystemClock.elapsedRealtime());
@@ -106,25 +107,26 @@ final class PrivateWifiRequest {
                     main.postDelayed(this,LocalWifiRecovery.POLL_MS);return;
                 }
                 status="RECOVERING_WAIT_AP";
+                boolean visible=false;
                 try{
                     WifiManager manager=app.getSystemService(WifiManager.class);
-                    if(manager==null){failLocked(epoch,"RECOVERY_SCAN_UNAVAILABLE");return;}
-                    boolean visible=false;
-                    // Read only the exact saved SSID. Do not retain or report scan lists.
-                    for(ScanResult result:manager.getScanResults()){
-                        if(window.freshMatch(now,ssid,result.SSID,result.timestamp)){
-                            visible=true;break;
+                    if(manager!=null){
+                        for(ScanResult result:manager.getScanResults()){
+                            if(window.freshMatch(now,ssid,result.SSID,result.timestamp)){
+                                visible=true;break;
+                            }
                         }
+                        if(!window.shouldRequest(now,visible)&&window.takeScan(now))manager.startScan();
                     }
-                    if(visible){
-                        retry=null;
-                        try{requestLocked(epoch);}catch(RuntimeException ignored){}
-                        return;
-                    }
-                    // Honor Android scan limits. Never modify scanning or location settings.
-                    if(window.takeScan(now))manager.startScan();
-                }catch(SecurityException denied){failLocked(epoch,"RECOVERY_SCAN_UNAVAILABLE");return;}
-                catch(RuntimeException failure){failLocked(epoch,"RECOVERY_SCAN_FAILED");return;}
+                }catch(RuntimeException ignored){
+                    // Scan permission/cache may be unavailable although the exact
+                    // specifier is permitted. Do not change permissions or settings.
+                }
+                if(window.shouldRequest(now,visible)){
+                    retry=null;
+                    try{requestLocked(epoch,true);}catch(RuntimeException ignored){}
+                    return;
+                }
                 main.postDelayed(this,LocalWifiRecovery.POLL_MS);
             }}
         };

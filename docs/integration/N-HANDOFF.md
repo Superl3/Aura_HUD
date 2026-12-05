@@ -188,3 +188,22 @@ regressions. Device recovery confirmation pending.
 N9 exact app-only Wi-Fi READY and both AUH3 authenticated on the physical devices. Phone local group stopped via UI; Puck automatic replacement REQUESTING and AUH3 CONNECTING; phone DISCONNECTED / IDLE. Phone group recreated and address ready; Puck replacement ended UNAVAILABLE_OR_DENIED. This reproduces the unattended recovery gap, not a successful N9 fix. Exact framework failure reason not captured; timing of AP return is a candidate cause, not proven.
 N10 does not spend a replacement before fresh exact SSID scan evidence after loss. Foreground-only wait bounded to 90 s, three scan attempts at most and 30 s spacing, no location/settings changes, no retained scan list. Scan result is availability evidence only; Android approval and AUH3 certificate/secret validation unchanged. Failure or denial remains terminal until explicit retry. Existing lease generation prevents stale callback revival; explicit release cancels wait. Three pure regressions for stale/unrelated observations, bounded scanning and delayed return. Physical N10 verification remains required.
 All physical actions after shared-device instruction use individually queued Shubi ADB shell calls; no hidden Python ADB scripts. No other app/VPN changes.
+
+## N11 / platform fallback and serialized phone group shutdown
+N10 failure reproduced. Read-only physical investigation: phone group
+formed, GO frequency 5745 MHz; Puck cached scans lacked the project AP but
+included other APs at 5745 MHz. Channel 149 unsupported is not established.
+A single explicit retry of the exact saved app-only network then reached
+READY and AUH3 CONNECTED on the same installed N10, without new credentials.
+Therefore public scan cache absence is not treated as proof of AP absence.
+N11 preserves exact SSID/passphrase, uses fresh scan evidence as acceleration
+only, and after 20 s makes one Android specifier request even without a scan
+match (90 s request timeout; no automatic retry after denial/unavailable).
+The 90 s foreground wait remains bounded. Stop/forget invalidates callbacks.
+Phone stop now revokes relay immediately, serializes group query/removal
+until verified absent or 20 s timeout, then closes only its own channel.
+No delayed remove from a dead service. Start button disabled during teardown.
+Unconfirmed removal is explicitly reported. Compatibility 2.4 GHz is the
+new default, automatic band selectable before start; actual GO frequency
+and client count shown. No other group removal, no consent bypass.
+Physical N11 validation required. Both APKs built; three new regressions.

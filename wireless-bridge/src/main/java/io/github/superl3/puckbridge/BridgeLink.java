@@ -35,6 +35,7 @@ public final class BridgeLink {
         Rendezvous r=BridgeService.rendezvous;return r==null?"OFF":r.diagnostics();
     }
     public static boolean phoneRunning(){return BridgeService.running;}
+    public static boolean phoneStopping(){return BridgeService.teardownPending;}
     public static boolean phoneLocalReady(){return BridgeService.running && BridgeService.wifiReady && !BridgeService.pairingCode.isEmpty();}
     public static boolean phoneInternetRequested(){return BridgeService.internetRequested;}
     public static boolean phoneRelayReady(){return BridgeService.internetRequested && BridgeService.relay!=null;}
@@ -45,12 +46,16 @@ public final class BridgeLink {
     }
     public static String phoneStatus(){
         return BridgeService.status + "\nWi-Fi: " + (phoneLocalReady()?"Group/address ready":"Not ready")
+            + " / "+BridgeService.groupResult+(BridgeService.groupFrequency>0?" / "+BridgeService.groupFrequency+" MHz / clients="+BridgeService.groupClients:"")
             + "\nUplink: " + BridgeService.uplinkMode + " / " + (BridgeService.cellularReady?"Verified":BridgeService.internetRequested?BridgeService.cellularStage:"Off")
             + "\nUplink result: "+BridgeService.uplinkNotice+"\nInternet relay: " + (phoneRelayReady()?"Listening; Puck internet unverified":"Not listening")+"\n"+phoneRelayStats();
     }
     public static String phoneProfile(){return phoneLocalReady()?BridgeService.pairingCode:null;}
-    public static void startPhone(Context c){c.startForegroundService(new Intent(c,BridgeService.class).setAction("LOCAL_START"));}
-    public static void stopPhone(Context c){c.stopService(new Intent(c,BridgeService.class));}
+    public static void startPhone(Context c,boolean compatibility){
+        if(phoneRunning()||phoneStopping())throw new IllegalStateException("Group busy");
+        c.startForegroundService(new Intent(c,BridgeService.class).setAction("LOCAL_START").putExtra("compatibility",compatibility));
+    }
+    public static void stopPhone(Context c){if(phoneRunning()&&!phoneStopping())c.startService(new Intent(c,BridgeService.class).setAction("STOP"));}
     public static void setInternet(Context c,boolean enabled){
         if(!phoneRunning())throw new IllegalStateException("Local group not started");
         c.startService(new Intent(c,BridgeService.class).setAction(enabled?"INTERNET_ON":"INTERNET_OFF"));
