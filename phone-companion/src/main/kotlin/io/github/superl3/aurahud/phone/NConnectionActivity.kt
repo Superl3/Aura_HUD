@@ -51,7 +51,7 @@ class NConnectionActivity : ComponentActivity() {
     private val refresh = object : Runnable {
         override fun run() {
             if (!foreground) return
-            status.text = BridgeLink.phoneStatus() + "\nDiscovery: " + BridgeLink.phoneDiscoveryStatus() + "\nAUH3: " + PhoneLink.state.name + " / " + PhoneLink.connectionStep +
+            status.text = BridgeLink.phoneStatus() + "\nDiscovery: " + BridgeLink.phoneDiscoveryStatus() + "\nAUH4: " + PhoneLink.state.name + " / " + PhoneLink.connectionStep +
                 "\n" + t("Pairing: ", "페어링: ") + if (PhoneLink.saved(this@NConnectionActivity)) t("saved", "저장됨") else t("not saved", "미등록")
             start.isEnabled = !BridgeLink.phoneStopping()
             band.isEnabled = !BridgeLink.phoneRunning() && !BridgeLink.phoneStopping()
@@ -96,7 +96,7 @@ class NConnectionActivity : ComponentActivity() {
             }
         }
         val enroll=ui.card(t("02  First setup", "02  최초 설정"))
-        ui.label(enroll,t("Start the private group, then listen here and connect from Puck. Only choose your own bonded device. For existing AUH3 pairs, the same setup updates Wi-Fi only.", "전용 그룹을 시작한 뒤 스마트폰에서 대기하고 Puck에서 연결하세요. 등록된 본인 기기만 선택하세요. 기존 AUH3 페어링은 Wi-Fi 정보만 갱신합니다."),14)
+        ui.label(enroll,t("Start the private group, then listen here and connect from Puck. Only choose your own bonded device. For existing AUH4 pairs, the same setup updates Wi-Fi only.", "전용 그룹을 시작한 뒤 스마트폰에서 대기하고 Puck에서 연결하세요. 등록된 본인 기기만 선택하세요. 기존 AUH4 페어링은 Wi-Fi 정보만 갱신합니다."),14)
         pairing=ui.label(enroll,"",15)
         ui.button(enroll,t("Pair / phone listens", "페어링 · 스마트폰 대기")) { pair(true) }
         ui.button(enroll,t("Reverse / phone connects", "역방향 · 스마트폰 연결")) { pair(false) }
@@ -137,7 +137,7 @@ class NConnectionActivity : ComponentActivity() {
         ui.button(advanced,t("Wi-Fi settings", "Wi-Fi 설정")) { open(Settings.ACTION_WIFI_SETTINGS) }
         ui.button(advanced,t("Reset both saved credentials on phone", "스마트폰 연결 정보 초기화")) {
             if(BridgeLink.phoneRunning()){message(t("Stop the local group first", "로컬 연결을 먼저 종료하세요"));return@button}
-            AlertDialog.Builder(this).setMessage(t("Forget AUH3 and rotate the private Wi-Fi/SOCKS profile at next start. Forget the phone on Puck too. This does not delete recordings.", "AUH3와 Wi-Fi/SOCKS 연결 정보를 초기화합니다. Puck에서도 등록을 해제하세요. 녹화 파일은 삭제하지 않습니다."))
+            AlertDialog.Builder(this).setMessage(t("Forget AUH4 and rotate the private Wi-Fi/SOCKS profile at next start. Forget the phone on Puck too. This does not delete recordings.", "AUH4와 Wi-Fi/SOCKS 연결 정보를 초기화합니다. Puck에서도 등록을 해제하세요. 녹화 파일은 삭제하지 않습니다."))
                 .setPositiveButton(android.R.string.ok) { _,_->
                     cancelPair();RelayService.cancelPending();stopService(Intent(this,RelayService::class.java))
                     val ok=PhoneLink.forget(this)
@@ -170,7 +170,7 @@ class NConnectionActivity : ComponentActivity() {
                                     if(started)runCatching{BridgeLink.saveRecoveryPeer(this,true,device)}
                                     started
                                 }.getOrDefault(false)
-                                message(if(result)t("Profile exchanged. Waiting for authenticated Puck.", "연결 정보 교환 완료. Puck 인증 대기 중.") else t("AUH3 start failed", "AUH3 연결 시작 실패"))
+                                message(if(result)t("Profile exchanged. Waiting for authenticated Puck.", "연결 정보 교환 완료. Puck 인증 대기 중.") else t("AUH4 start failed", "AUH4 연결 시작 실패"))
                             }
                         }
                     })

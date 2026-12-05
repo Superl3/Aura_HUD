@@ -155,13 +155,14 @@ public final class BridgeLink {
         return false;
     }
     public static boolean nativeAvailable(){return NativeTunnel.available();}
+    public static String vpnAvailability(Context c,InetAddress peer){
+        if(privateWifi.active())return VpnWifiState.Reason.APP_ONLY.message;
+        VpnWifiState.Reason reason=WifiIdentity.vpnState(c,profile(c),peer==null?null:peer.getHostAddress());
+        return peer==null&&reason==VpnWifiState.Reason.READY?VpnWifiState.Reason.NO_AUTH.message:reason.message;
+    }
     public static boolean approvedPeer(Context c,InetAddress peer){
-        PairingProfile p=profile(c);
-        ConnectivityManager cm=c.getSystemService(ConnectivityManager.class);
-        if(p==null||peer==null||cm==null||privateWifi.active())return false;
-        int matches=0;
-        for(Network n:cm.getAllNetworks())if(peer.equals(WifiIdentity.currentHost(c,n,p)))matches++;
-        return matches==1;
+        return !privateWifi.active()&&peer!=null&&
+            WifiIdentity.vpnState(c,profile(c),peer.getHostAddress())==VpnWifiState.Reason.READY;
     }
     public static void startVpn(Context c,InetAddress peer){
         if(!approvedPeer(c,peer))throw new IllegalStateException("Private authenticated peer unavailable");

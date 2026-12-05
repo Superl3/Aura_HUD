@@ -58,6 +58,7 @@ internal class CompanionAuxiliary(
 ) : Closeable {
     private var closed = false
     private var active: Operation? = null
+    private val groupIds = OrderedIds()
 
     @Synchronized fun kind() = active?.kind
     override fun close() {
@@ -74,7 +75,7 @@ internal class CompanionAuxiliary(
     }
 
     internal inner class Operation(val kind: AuxKind, val host: String?) : Closeable {
-        val group = UUID.randomUUID()
+        val group = groupIds.next()
         private val resources = LaneResources()
         private val lanes = ArrayList<Request>()
         private var nextIndex = 0

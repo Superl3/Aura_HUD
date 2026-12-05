@@ -80,6 +80,32 @@ final class WifiIdentity {
             return found.size()==1?found.iterator().next():null;
         }catch(Exception e){return null;}
     }
+    /** Diagnostics do not authorize anything. Reuse the exact existing identity/host checks. */
+    static VpnWifiState.Reason vpnState(Context ctx,PairingProfile profile,String approvedHost){
+        if(profile==null)return VpnWifiState.Reason.NO_PROFILE;
+        boolean location=true,hasWifi=false,hidden=false,exact=false,host=false,match=false;
+        int matches=0;
+        try{
+            android.location.LocationManager lm=ctx.getSystemService(android.location.LocationManager.class);
+            if(lm!=null)location=lm.isLocationEnabled();
+            ConnectivityManager cm=ctx.getSystemService(ConnectivityManager.class);
+            if(cm==null)return VpnWifiState.Reason.NO_WIFI;
+            for(Network n:cm.getAllNetworks()){
+                NetworkCapabilities caps=cm.getNetworkCapabilities(n);
+                if(caps==null||!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)||caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN))continue;
+                hasWifi=true;
+                String reported=caps.getTransportInfo() instanceof WifiInfo?((WifiInfo)caps.getTransportInfo()).getSSID():null;
+                if(redacted(reported))hidden=true;
+                if(!matches(ctx,n,caps,profile.ssid))continue;
+                exact=true;
+                Inet4Address h=hostFromLinks(cm.getLinkProperties(n),profile);
+                if(h!=null){host=true;if(approvedHost==null||approvedHost.equals(h.getHostAddress())){match=true;matches++;}}
+            }
+        }catch(SecurityException e){return VpnWifiState.Reason.SSID_HIDDEN;}
+        catch(RuntimeException e){return VpnWifiState.Reason.OBSERVATION_UNAVAILABLE;}
+        if(matches>1)return VpnWifiState.Reason.AMBIGUOUS;
+        return VpnWifiState.classify(hasWifi,location,hidden,exact,host,match);
+    }
     static boolean joined(Context ctx,String ssid){
         ConnectivityManager cm=ctx.getSystemService(ConnectivityManager.class);
         if(cm==null)return false;

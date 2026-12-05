@@ -171,11 +171,11 @@ class SnapshotRegressionTest {
         val inbox = AuthenticatedInbox()
         val generation = inbox.begin()
         val receiver = Mailbox(history = 2)
-        val frame = Wire.Frame.Data(UUID.randomUUID(), Wire.encode(Payload.Text(TextKind.MEMO, "once")))
+        val frame = Wire.Frame.Data(OrderedIds().next(), Wire.encode(Payload.Text(TextKind.MEMO, "once")))
         assertTrue(receiver.accept(frame) { inbox.receive(generation, it) })
         val delivery = inbox.imports.first()
         assertTrue(inbox.approve(delivery))
-        // Churn snapshot dedup history. Text IDs have a separate bounded non-evicting history.
+        // Churn snapshot dedup history. Text IDs have a separate constant-space high-water mark.
         for (rev in 1L..5L) {
             assertTrue(receiver.accept(Wire.Frame.Data(UUID.randomUUID(), Wire.encode(Payload.Snapshot(rev, emptyList())))) {
                 inbox.receive(generation, it)

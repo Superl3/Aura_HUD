@@ -10,7 +10,7 @@ import java.util.UUID;
 import java.util.concurrent.*;
 import java.util.function.BooleanSupplier;
 
-/** Optional secure selected-bond readiness channel. Never changes Wi-Fi, VPN or AUH3 state. */
+/** Optional secure selected-bond readiness channel. Never changes Wi-Fi, VPN or AUH4 state. */
 final class RecoveryBeacon {
     private static final UUID SERVICE=UUID.fromString("eb3a8486-d2ae-4de0-907d-9313b3a7fd2d");
     private static final long IO_MS=6000;

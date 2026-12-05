@@ -104,7 +104,7 @@ internal object Wire {
     const val SERVICE_TYPE = "_aurahud._tcp."
     private const val MAGIC = 0x41554831 // AUH1
     private const val SNAPSHOT_MAGIC = 0x41554832 // AUH2
-    private const val AUXILIARY_MAGIC = 0x41554833 // AUH3: same authentication, explicit auxiliary version gate
+    private const val AUXILIARY_MAGIC = 0x41554834 // AUH4: same pinned TLS/AH1, ordered one-shot IDs; no AUH3 fallback
     const val MAX_NOTIFICATIONS = 24
     private const val MAX = 256 * 1024 // bounded full snapshot (24 * max modified-UTF record)
     private const val LEGACY_MAX = 32 * 1024
@@ -270,10 +270,12 @@ internal object Wire {
 // Production creates a new mailbox for EVERY authenticated socket. Explicit text and
 // replaceable snapshot/dashboard slots are independent. Legacy fixture mailbox reuse
 // can retry text but never notification/dismiss/dashboard data across sockets.
-internal class Mailbox(private val capacity: Int = 64, private val history: Int = 1024) {
+internal class Mailbox(private val capacity: Int = 64, private val history: Int = 1024,
+    private val clock: () -> Long = System::nanoTime) {
     private val pending = LinkedHashMap<UUID, Pair<Long, Wire.Frame.Data>>()
     private val seen = LinkedHashSet<UUID>()
-    private val seenOneShot = HashSet<UUID>()
+    private val oneShotIds = OrderedIds()
+    private val seenOneShot = OrderedReplay()
     private val receiveLock = Any()
     private var opened = false
     private var latestSnapshot: Wire.Frame.Data? = null
@@ -299,8 +301,11 @@ internal class Mailbox(private val capacity: Int = 64, private val history: Int 
     @Synchronized fun enqueueTracked(payload: Payload): UUID? {
         expire()
         if (pending.size >= capacity) return null
-        val id = UUID.randomUUID()
-        pending[id] = System.nanoTime() to Wire.Frame.Data(id, Wire.encode(payload))
+        val encoded = Wire.encode(payload)
+        val id = if (oneShot(payload)) oneShotIds.next() else UUID.randomUUID()
+        val lifetime = if (payload is Payload.Auxiliary) TimeUnit.SECONDS.toNanos(20)
+            else TimeUnit.MINUTES.toNanos(2)
+        pending[id] = clock() + lifetime to Wire.Frame.Data(id, encoded)
         signal()
         return id
     }
@@ -310,8 +315,12 @@ internal class Mailbox(private val capacity: Int = 64, private val history: Int 
         return listOfNotNull(latestSnapshot, latestDashboard) + pending.values.map { it.second }
     }
     private fun expire() {
-        val now = System.nanoTime()
-        pending.entries.removeAll { now - it.value.first > TimeUnit.MINUTES.toNanos(2) }
+        val now = clock()
+        pending.entries.removeAll { now - it.value.first >= 0L }
+    }
+    @Synchronized fun stillPending(id: UUID): Boolean {
+        expire()
+        return pending.containsKey(id) || latestSnapshot?.id == id || latestDashboard?.id == id
     }
     @Synchronized fun discardPending() {
         pending.clear(); latestSnapshot = null; latestDashboard = null; signal()
@@ -321,16 +330,23 @@ internal class Mailbox(private val capacity: Int = 64, private val history: Int 
         if (latestSnapshot?.id == id) latestSnapshot = null
         if (latestDashboard?.id == id) latestDashboard = null
     }
+    private fun oneShot(payload: Payload) =
+        payload is Payload.Text || payload is Payload.Auxiliary || payload is Payload.AuxiliaryEnd
+
     // Never hold the sender queue monitor while invoking a transport callback.
     fun accept(frame: Wire.Frame.Data, receive: (Payload) -> Boolean): Boolean = synchronized(receiveLock) {
-        if (frame.id in seen || frame.id in seenOneShot) return@synchronized true
         val payload = Wire.decode(frame.bytes)
-        val oneShot = payload is Payload.Text || payload is Payload.Auxiliary || payload is Payload.AuxiliaryEnd
-        if (oneShot && seenOneShot.size >= history)
-            return@synchronized payload !is Payload.Text // fail closed, no lane, keep HUD control
-        if (!receive(payload)) return@synchronized false
-        if (oneShot) seenOneShot.add(frame.id)
-        else {
+        if (oneShot(payload)) {
+            when (seenOneShot.inspect(frame.id)) {
+                OrderedReplay.Result.INVALID -> return@synchronized false
+                OrderedReplay.Result.REPLAY -> return@synchronized true // ACK only; never deliver again.
+                OrderedReplay.Result.NEW -> Unit
+            }
+            if (!receive(payload)) return@synchronized false
+            check(seenOneShot.consume(frame.id))
+        } else {
+            if (frame.id in seen) return@synchronized true
+            if (!receive(payload)) return@synchronized false
             seen.add(frame.id)
             if (seen.size > history) seen.remove(seen.first())
         }
@@ -365,6 +381,7 @@ internal class WireSession(
                     val frames = mailbox.snapshot()
                     sent.retainAll(frames.map { it.id }.toSet())
                     frames.filter { sent.add(it.id) }.forEach {
+                        if (!mailbox.stillPending(it.id)) return@forEach
                         write(it)
                         lastWrite = System.nanoTime()
                     }

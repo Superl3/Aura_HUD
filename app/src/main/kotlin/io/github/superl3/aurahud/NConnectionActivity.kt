@@ -19,7 +19,7 @@ import io.github.superl3.aurahud.transport.PuckCompanionTransport
 import io.github.superl3.puckbridge.*
 import kotlinx.coroutines.*
 
-/** Home Space only; the parent owns the live AUH3 transport and XR lifetime. */
+/** Home Space only; the parent owns the live AUH4 transport and XR lifetime. */
 class NConnectionActivity : ComponentActivity() {
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
     private val bt=BluetoothPairing()
@@ -81,7 +81,7 @@ class NConnectionActivity : ComponentActivity() {
                 "\n"+t("Exact Wi-Fi joined: ", "전용 Wi-Fi 연결: ")+(if(BridgeLink.joined(this@NConnectionActivity))t("yes", "연결됨")else t("not confirmed", "미확인"))+
                 "\n"+t("App-only Wi-Fi: ", "앱 전용 Wi-Fi: ")+BridgeLink.privateWifiStatus()+
                 "\n"+t("BT recovery: ", "장기 재연결: ")+(if(recoveryConfigured)t("configured","설정됨")else t("not configured","미설정"))+
-                "\nDiscovery: "+BridgeLink.puckDiscoveryStatus()+"\nAUH3: "+transport.authenticatedState.value.connection.name
+                "\nDiscovery: "+BridgeLink.puckDiscoveryStatus()+"\nAUH4: "+transport.authenticatedState.value.connection.name
             if(!BridgeLink.vpnRunning(this@NConnectionActivity))vpnDetail.text=t("VPN not running. Internet is not verified.", "VPN 꺼짐. 인터넷 연결은 검증되지 않았습니다.")
             handler.postDelayed(this,1000)
         }
@@ -218,7 +218,7 @@ class NConnectionActivity : ComponentActivity() {
                                                 recoveryConfigured=BridgeLink.recoveryPeerConfigured(this@NConnectionActivity,false)
                                                 offerCode=null // Keep authorized offer alive while Android Wi-Fi settings are open.
                                                 if(saved)transport.startPaired()
-                                                message(t("Profile saved. Save/join Wi-Fi to complete AUH3.", "연결 정보 저장됨. Wi-Fi 저장 및 연결 후 AUH3 인증을 완료하세요."))
+                                                message(t("Profile saved. Save/join Wi-Fi to complete AUH4.", "연결 정보 저장됨. Wi-Fi 저장 및 연결 후 AUH4 인증을 완료하세요."))
                                                 if(foreground)saveNetwork()
                                             }else {cancelExchange(true);message(t("Profile save failed", "연결 정보 저장 실패"))}
                                         }
@@ -248,7 +248,7 @@ class NConnectionActivity : ComponentActivity() {
         if(BridgeLink.vpnRunning(this))return
         val peer=transport.authenticatedPeerAddress()
         if(!BridgeLink.approvedPeer(this,peer)){
-            message(t("Authenticate the phone over private Wi-Fi before starting VPN.", "전용 Wi-Fi에서 스마트폰 인증을 완료한 후 VPN을 시작하세요."));return
+            message(t("VPN unavailable: ", "VPN 시작 불가: ")+BridgeLink.vpnAvailability(this,peer));return
         }
         vpnApprovalPeer=peer
         AlertDialog.Builder(this).setMessage(t("Start a device VPN for other apps? Android may stop an existing VPN. Only the private phone relay will be used.", "다른 앱을 위한 기기 VPN을 시작할까요? 기존 VPN이 종료될 수 있습니다. 전용 스마트폰 중계만 사용합니다."))
@@ -262,7 +262,10 @@ class NConnectionActivity : ComponentActivity() {
         if(approved==null||approved!=now||!BridgeLink.approvedPeer(this,now)){
             message(t("Private authenticated peer changed. Approve again.", "인증된 전용 연결이 변경되었습니다. 다시 승인하세요."));return
         }
-        runCatching{BridgeLink.startVpn(this,approved)}.onFailure{message(t("VPN start failed", "VPN 시작 실패"))}
+        runCatching{BridgeLink.startVpn(this,approved)}.onFailure{e->
+            message(t("VPN start failed: ", "VPN 시작 실패: ")+
+                if(BridgeLink.approvedPeer(this,approved))e.javaClass.simpleName else BridgeLink.vpnAvailability(this,approved))
+        }
     }
     override fun onStart(){
         super.onStart()

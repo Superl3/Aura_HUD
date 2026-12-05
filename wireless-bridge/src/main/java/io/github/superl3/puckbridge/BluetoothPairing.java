@@ -49,7 +49,7 @@ public final class BluetoothPairing {
                                 BluetoothDevice remote=socket.getRemoteDevice();
                                 if(remote==null||!peer.getAddress().equals(remote.getAddress())||remote.getBondState()!=BluetoothDevice.BOND_BONDED)continue;
                                 String incoming=transfer(epoch,socket,phone,saved,outgoing,false);
-                                complete(epoch,result,incoming,"Bluetooth exchange complete; AUH3 authentication pending");return;
+                                complete(epoch,result,incoming,"Bluetooth exchange complete; AUH4 authentication pending");return;
                             }catch(IOException|RuntimeException e){if(live(epoch))progress(epoch,progress,"Exchange failed: "+e.getClass().getSimpleName());}
                         }
                     }
@@ -59,7 +59,7 @@ public final class BluetoothPairing {
                         try(BluetoothSocket socket=peer.createRfcommSocketToServiceRecord(SERVICE)){
                             if(!track(epoch,socket,false))return;
                             String incoming=transfer(epoch,socket,phone,saved,outgoing,true);
-                            complete(epoch,result,incoming,"Bluetooth exchange complete; AUH3 authentication pending");return;
+                            complete(epoch,result,incoming,"Bluetooth exchange complete; AUH4 authentication pending");return;
                         }catch(IOException|RuntimeException e){
                             if(live(epoch))progress(epoch,progress,"RFCOMM/exchange: "+e.getClass().getSimpleName());
                             if(attempt<5&&live(epoch))Thread.sleep(Math.min(2500,400L<<attempt));

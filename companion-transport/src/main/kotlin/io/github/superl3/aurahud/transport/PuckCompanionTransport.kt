@@ -69,6 +69,8 @@ class PuckCompanionTransport(context: Context) : AuthenticatedCompanionTransport
     private var worker: Thread? = null
     private var server: SSLServerSocket? = null
     private var active: Socket? = null
+    private class Authenticated(val input: DataInputStream, val output: DataOutputStream)
+    private var preAuth: PreAuthPool<Authenticated>? = null
     @Volatile private var lifetime = 0L
 
     /** Internal source check for the optional N VPN; never display or persist this address. */
@@ -170,7 +172,7 @@ class PuckCompanionTransport(context: Context) : AuthenticatedCompanionTransport
                     try {
                         listener.enabledProtocols = listener.supportedProtocols.filter { it == "TLSv1.2" || it == "TLSv1.3" }.toTypedArray()
                         listener.bind(InetSocketAddress(address, 0), 4)
-                        listener.soTimeout = 2000
+                        listener.soTimeout = 500
                         synchronized(this) {
                             if (!current(token)) return@Thread
                             server = listener
@@ -209,33 +211,60 @@ class PuckCompanionTransport(context: Context) : AuthenticatedCompanionTransport
                             // Keep the pinned listener usable for an explicit local endpoint
                             // even if Android/OEM multicast discovery fails.
                             while (current(token) && allowed(deadline) && Lan.wifi(context) == selected) {
-                                selected?.first?.let { network ->
-                                    io.github.superl3.puckbridge.BridgeLink.announce(context, network, address, name(code.pin), listener.localPort)
+                                val handshakes = PreAuthPool<Authenticated>()
+                                val admitted = synchronized(this) {
+                                    if (!current(token)) false
+                                    else { preAuth = handshakes; true }
                                 }
-                                val socket = try { listener.accept() as SSLSocket } catch (_: java.net.SocketTimeoutException) { continue }
-                                var accepted: Session? = null
+                                if (!admitted) { handshakes.close(); return@Thread }
+                                var winner: Pair<Socket, Authenticated>? = null
                                 try {
-                                    synchronized(this) {
-                                        if (!current(token)) return@Thread
-                                        if (Lan.wifi(context) != selected) throw IOException("Local link changed")
-                                        active = socket
-                                    }
-                                    Tls.configure(socket)
-                                    socket.startHandshake()
-                                    val input = DataInputStream(socket.inputStream)
-                                    val output = DataOutputStream(socket.outputStream)
-                                    Wire.authenticateServer(input, output, snapshotProtocol = true, auxiliaryProtocol = true) { candidate ->
-                                        synchronized(this) {
-                                            if (!current(token) || !Wire.same(candidate, code.secret) || !allowed(deadline)) false
-                                            else {
-                                                if (!paired.value) { vault.save(code.encode()); paired.value = true }
-                                                offer.value = null
-                                                true
+                                    var lastAnnouncement = 0L
+                                    while (current(token) && allowed(deadline) && Lan.wifi(context) == selected) {
+                                        winner = handshakes.take()
+                                        if (winner != null) break
+                                        val now = SystemClock.elapsedRealtime()
+                                        if (now - lastAnnouncement >= 2000 || lastAnnouncement == 0L) {
+                                            selected?.first?.let { network ->
+                                                io.github.superl3.puckbridge.BridgeLink.announce(context, network, address, name(code.pin), listener.localPort)
                                             }
+                                            lastAnnouncement = now
+                                        }
+                                        val candidateSocket = try { listener.accept() as SSLSocket }
+                                            catch (_: java.net.SocketTimeoutException) { continue }
+                                        handshakes.submit(candidateSocket) { raw ->
+                                            val candidate = raw as SSLSocket
+                                            Tls.configure(candidate)
+                                            candidate.startHandshake()
+                                            val input = DataInputStream(candidate.inputStream)
+                                            val output = DataOutputStream(candidate.outputStream)
+                                            Wire.authenticateServer(input, output, snapshotProtocol = true, auxiliaryProtocol = true) { secret ->
+                                                synchronized(this) {
+                                                    if (!current(token) || !allowed(deadline) ||
+                                                        !Wire.same(secret, code.secret) || Lan.wifi(context) != selected ||
+                                                        !handshakes.claim(candidate)) false
+                                                    else {
+                                                        if (!paired.value) { vault.save(code.encode()); paired.value = true }
+                                                        offer.value = null
+                                                        true
+                                                    }
+                                                }
+                                            }
+                                            Authenticated(input, output)
                                         }
                                     }
+                                } finally {
+                                    handshakes.close()
+                                    synchronized(this) { if (preAuth === handshakes) preAuth = null }
+                                }
+                                val (socket, authenticated) = winner ?: break
+                                var accepted: Session? = null
+                                try {
                                     val live = synchronized(this) {
-                                        if (!current(token) || active !== socket) return@Thread
+                                        if (!current(token)) return@Thread
+                                        if (Lan.wifi(context) != selected || session != null)
+                                            throw IOException("Local link changed")
+                                        active = socket
                                         Session(inbox.begin(), socket, Mailbox(), tls).also {
                                             session = it
                                             status.value = ConnectionState.CONNECTED
@@ -243,7 +272,7 @@ class PuckCompanionTransport(context: Context) : AuthenticatedCompanionTransport
                                     }
                                     accepted = live
                                     // Callback uses captured authenticated identity, never the current generation.
-                                    WireSession(socket, input, output, live.mailbox) { payload ->
+                                    WireSession(socket, authenticated.input, authenticated.output, live.mailbox) { payload ->
                                         current(token) && inbox.receive(live.generation, payload)
                                     }.run()
                                 } catch (_: Exception) {
@@ -361,6 +390,7 @@ class PuckCompanionTransport(context: Context) : AuthenticatedCompanionTransport
         session?.auxiliary?.close()
         session?.mailbox?.discardPending()
         session = null
+        preAuth?.close(); preAuth = null
         runCatching { active?.close() }; active = null
         runCatching { server?.close() }; server = null
         worker?.interrupt(); worker = null

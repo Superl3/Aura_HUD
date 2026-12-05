@@ -36,8 +36,7 @@ public final class BridgeService extends Service {
     private final GroupShutdown shutdown=new GroupShutdown();
     private String stopReason;
     private boolean stoppedCleanly;
-    private boolean createPendingAtStop;
-    private long createStopDeadline;
+    private int stoppedCreateEpoch;
     private final Runnable stopPoll=this::pollStop;
     static volatile String groupInterface = "";
     static volatile Rendezvous rendezvous;
@@ -277,7 +276,11 @@ public final class BridgeService extends Service {
         long now=SystemClock.elapsedRealtime();
         if(!wifiReady&&now>=groupDeadline){fatal("Wi-Fi Direct timeout: "+(lastWifiFailure.isEmpty()?wifiStage:lastWifiFailure));return;}
         if(internetRequested&&!cellularReady&&now>=cellularDeadline){disableInternet("Selected uplink timeout: "+cellularStage);}
-        if(creating&&now>=createDeadline){creating=false;createEpoch++;retries++;lastWifiFailure="Group creation callback timeout";wifiStage="그룹 생성 응답 없음 · 재시도";retryAfter=now+1500;}
+        if(creating&&now>=createDeadline){
+            // Unknown create completion is not a failed create. Starting another
+            // request here would leave two platform operations unaccounted for.
+            fatal("Group creation not confirmed; verifying removal");return;
+        }
         if(polling){schedulePoll(1000);return;}
         polling=true;
         int epoch=++pollEpoch;
@@ -339,13 +342,13 @@ public final class BridgeService extends Service {
             WifiP2pConfig cfg=builder.build();wifiStage="무선 그룹 생성 중 ("+band+", "+(retries+1)+"회)";
             p2p.createGroup(channel,cfg,new WifiP2pManager.ActionListener(){
                 @Override public void onSuccess(){
-                    if(stopping){scheduleStop(0);return;}
+                    if(stopping){if(epoch==stoppedCreateEpoch)scheduleStop(0);return;}
                     if(epoch!=createEpoch)return;
                     // Action success only means the request was accepted, not group/IP readiness.
                     wifiStage="그룹 요청 성공 · 실제 그룹 확인";schedulePoll(800);
                 }
                 @Override public void onFailure(int reason){
-                    if(stopping){createPendingAtStop=false;scheduleStop(0);return;}
+                    if(stopping){if(epoch==stoppedCreateEpoch){shutdown.creationFailed();scheduleStop(0);}return;}
                     if(epoch!=createEpoch)return;creating=false;retries++;
                     String why=reason==WifiP2pManager.BUSY?"BUSY":reason==WifiP2pManager.P2P_UNSUPPORTED?"P2P_UNSUPPORTED":reason==WifiP2pManager.ERROR?"ERROR":"code "+reason;
                     lastWifiFailure=why;wifiStage="그룹 생성 실패 ("+why+")";
@@ -418,13 +421,13 @@ public final class BridgeService extends Service {
     private void beginStop(String reason){
         if(stopping)return;
         stopping=true;teardownPending=true;stopReason=reason;closeRecovery();
-        createPendingAtStop=creating;createStopDeadline=createDeadline;
+        boolean pendingCreate=creating;stoppedCreateEpoch=createEpoch;
         creating=false;createEpoch++;polling=false;pollEpoch++;
         handler.removeCallbacksAndMessages(null);
         wifiReady=false;local=null;groupFrequency=0;groupClients=0;
         disableInternet(reason);clearGroup();
         groupResult="Stopping private group";status=reason;
-        shutdown.begin(SystemClock.elapsedRealtime());
+        shutdown.begin(SystemClock.elapsedRealtime(),pendingCreate);
         if(p2p==null||channel==null||profile==null){finishStop(true);return;}
         scheduleStop(0);
     }
@@ -443,24 +446,27 @@ public final class BridgeService extends Service {
         try{
             p2p.requestGroupInfo(channel,g->{
                 if(!shutdown.current(token))return;
-                if(g==null||!g.isGroupOwner()||!profile.ssid.equals(g.getNetworkName())){
-                    if(createPendingAtStop&&SystemClock.elapsedRealtime()<createStopDeadline){
-                        shutdown.next();scheduleStop(1000);return;
-                    }
-                    finishStop(true);return;
+                boolean ours=g!=null&&g.isGroupOwner()&&profile.ssid.equals(g.getNetworkName());
+                GroupShutdown.Decision decision=shutdown.observe(SystemClock.elapsedRealtime(),ours);
+                if(decision==GroupShutdown.Decision.WAIT){shutdown.next();scheduleStop(1000);return;}
+                if(decision!=GroupShutdown.Decision.REMOVE){
+                    finishStop(decision==GroupShutdown.Decision.VERIFIED);return;
                 }
-                int removeToken=shutdown.next();
-                handler.postDelayed(()->{if(shutdown.current(removeToken))scheduleStop(0);},2500);
+                shutdown.next(); // invalidate the group-query callback
+                int removeToken=shutdown.beginRemoval();
+                // Never issue a second removal while a previous request is unresolved.
+                // Its callback owns a separate epoch from subsequent verification queries.
+                scheduleStop(2500);
                 try{
                     p2p.removeGroup(channel,new WifiP2pManager.ActionListener(){
                         @Override public void onSuccess(){
-                            if(shutdown.current(removeToken)){shutdown.next();scheduleStop(500);}
+                            if(shutdown.removalResult(removeToken,true))scheduleStop(500);
                         }
                         @Override public void onFailure(int reason){
-                            if(shutdown.current(removeToken)){shutdown.next();scheduleStop(1000);}
+                            if(shutdown.removalResult(removeToken,false))scheduleStop(1000);
                         }
                     });
-                }catch(RuntimeException e){if(shutdown.current(removeToken)){shutdown.next();scheduleStop(1000);}}
+                }catch(RuntimeException e){if(shutdown.removalResult(removeToken,false))scheduleStop(1000);}
             });
         }catch(RuntimeException e){if(shutdown.current(token)){shutdown.next();scheduleStop(1000);}}
     }
