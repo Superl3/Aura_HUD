@@ -82,6 +82,33 @@ internal object HudRaster {
             headerLine(feedback.detail,rightLeft,top+headerHeight*.54f,rightWidth,headerHeight*.46f,32f,color)
             10+headerHeight+8
         }
+        if (page.menuGrid) {
+            // Two-column grid preserves utility order and selected item ownership.
+            val cellWidth = (WIDTH - 2 * MARGIN - 20) / 2
+            val cellHeight = (HEIGHT - 16 - y) / 4
+            if (cellHeight > 0) page.rows.take(7).forEachIndexed { index, row ->
+                val left = MARGIN + (index % 2) * (cellWidth + 20)
+                val top = y + (index / 2) * cellHeight
+                paint.textSize = 42f
+                paint.typeface = Typeface.create("sans-serif", if (row.selected) Typeface.BOLD else Typeface.NORMAL)
+                paint.color = if (row.selected) Color.WHITE else Color.rgb(170,255,180)
+                val label = if (row.selected) "›  " + row.text else row.text
+                val layout = StaticLayout.Builder.obtain(label, 0, label.length, paint, cellWidth - 16)
+                    .setAlignment(Layout.Alignment.ALIGN_CENTER).setIncludePad(false)
+                    .setEllipsize(TextUtils.TruncateAt.END).setMaxLines(1).build()
+                if (layout.height <= cellHeight - 8) {
+                    canvas.save()
+                    canvas.translate(left + 8f, top + (cellHeight-layout.height)/2f)
+                    layout.draw(canvas)
+                    canvas.restore()
+                    if (row.selected) canvas.drawLine(left+16f, top+cellHeight-5f,
+                        left+cellWidth-16f, top+cellHeight-5f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color=Color.WHITE; strokeWidth=3f
+                        })
+                }
+            }
+            return bitmap
+        }
         for (row in page.rows) {
             paint.textSize = if (dense) 43f else 53f
             paint.typeface = Typeface.create("sans-serif", if (row.selected) Typeface.BOLD else Typeface.NORMAL)

@@ -15,7 +15,8 @@ internal data class HudRow(val text: String, val selected: Boolean = false, val 
 enum class HudFeedbackTone { NEUTRAL, CANDIDATE, RECOGNIZED, UNAVAILABLE }
 data class HudGestureFeedback(val label: String, val detail: String, val tone: HudFeedbackTone)
 internal data class HudPage(val title: String, val rows: List<HudRow>,
-                            val gestureFeedback: HudGestureFeedback? = null)
+                            val gestureFeedback: HudGestureFeedback? = null,
+                            val menuGrid: Boolean = false)
 
 /** Pure display projection. Equality of pages, not time ticks or pose, invalidates pixels. */
 internal class HudPresentation(private val locale: Locale, private val zone: TimeZone = TimeZone.getDefault()) {
@@ -51,7 +52,7 @@ internal class HudPresentation(private val locale: Locale, private val zone: Tim
         is HudContent.Menu -> {
             HudPage(l("Menu", "메뉴"), c.items.take(7).mapIndexed { i, id ->
                 HudRow(featureName(id), selected = i == 0)
-            })
+            }, menuGrid = true)
         }
         is HudContent.Notifications -> HudPage(l("Notifications", "알림"),
             if (c.items.isEmpty()) listOf(HudRow(l("No notifications", "알림 없음")))
