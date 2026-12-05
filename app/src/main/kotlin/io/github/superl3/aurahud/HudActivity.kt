@@ -22,7 +22,9 @@ import io.github.superl3.aurahud.assistant.SessionGeminiSettings
 import io.github.superl3.aurahud.contract.*
 import io.github.superl3.aurahud.renderer.HudPlacement
 import io.github.superl3.aurahud.renderer.HudGestureFeedback
-import io.github.superl3.aurahud.hardware.HardwareModule
+import io.github.superl3.aurahud.hardware.*
+import io.github.superl3.aurahud.assistant.realtime.*
+import io.github.superl3.aurahud.renderer.*
 import io.github.superl3.aurahud.hardware.LiveHardware
 import io.github.superl3.aurahud.hardware.GestureConfig
 import io.github.superl3.aurahud.hardware.PinchConfig
@@ -60,7 +62,15 @@ abstract class HudActivity : ComponentActivity() {
     private val s6Indicator = S6GestureIndicator()
     protected var s6GestureFeedback: HudGestureFeedback? = null
         private set
-    private val gestureTrial get() = BuildConfig.DEBUG && BuildConfig.S6_GESTURES && !managed
+    private val naturalTrial get() = BuildConfig.DEBUG && BuildConfig.M3_NATURAL_TRIAL && !managed
+    private val gestureTrial get() = BuildConfig.DEBUG && (BuildConfig.S6_GESTURES || naturalTrial) && !managed
+    private val naturalRouting=NaturalHudRouting()
+    private val naturalFeedback=NaturalGestureFeedbackPresenter()
+    private var mediaStatusJob:Job?=null
+    private var realtime:M3RealtimeSession?=null
+    private class ToolApproval(val lease:HudOwnerLease,val request:HudToolRequest,
+                               val accepted:CompletableDeferred<Boolean>)
+    private var toolApproval:ToolApproval?=null
     private var phone: PuckCompanionTransport? = null
     private val phoneOwner = Any()
     private var speechConsent: HudOwnerLease? = null
@@ -96,7 +106,8 @@ abstract class HudActivity : ComponentActivity() {
         hardware = HardwareModule.create(this, ProcessResources.microphone,
             if (gestureTrial) GestureConfig(lookUp=true, nod=true, requireCalibration=true,
                 nodAction=InputKind.BACK, neutralDegrees=8f, lookUpDegrees=16f, dwellMs=250) else GestureConfig(),
-            if (gestureTrial) PinchConfig(enabled=true, dwellMs=120,
+            if (naturalTrial) PinchConfig(enabled=true,naturalInteraction=true,wristInvocation=true)
+            else if (gestureTrial) PinchConfig(enabled=true, dwellMs=120,
                 leftAction=InputKind.NEXT, rightAction=InputKind.SELECT) else PinchConfig())
         phone = ProcessPhone.acquire(this, phoneOwner)
         bindings = ProductionBindings(hardware = hardware, companion = phone)
@@ -138,8 +149,22 @@ abstract class HudActivity : ComponentActivity() {
     protected fun localized(en: String, ko: String) = if (settings.language == "ko-KR") ko else en
     protected fun placement(): HudPlacement = settings.placement
     /** Called on Main by A2 at each new foreground epoch, not on the XR worker. */
-    protected fun nativeTrackingSink(): NativeTrackingSink? =
-        hardware?.let { it.nativeTrackingSink(it.start()) }
+    protected fun nativeTrackingSink(): NativeTrackingSink? {
+        val hw=hardware ?: return null
+        val target=hw.nativeTrackingSink(hw.start())
+        if(!naturalTrial || target !is NaturalTrackingSink) return target
+        return object:FullHandTrackingSink {
+            override fun onTrackingStarted(session:NativeTrackingSession)=target.onTrackingStarted(session)
+            override fun onTrackingEnded(generation:TrackingGeneration)=target.onTrackingEnded(generation)
+            override fun onTrackingFrame(frame:NativeTrackingFrame)=target.onTrackingFrame(frame)
+            override fun onTrackingFrameWithJoints(frame:NativeTrackingFrame,left:NativeHandJoints?,right:NativeHandJoints?) {
+                fun map(j:NativeHandJoints?)=j?.let { joints ->
+                    NativeHandJoint.entries.associate { it.name to joints[it] }
+                }.orEmpty()
+                target.onTrackingFrameWithJoints(frame,map(left),map(right))
+            }
+        }
+    }
     protected abstract fun activateBackend()
     protected abstract fun drawBackend(state: HudState)
     protected abstract fun applyPlacement(value: HudPlacement)
@@ -192,6 +217,13 @@ abstract class HudActivity : ComponentActivity() {
                 }
             }
         }
+        mediaStatusJob?.cancel()
+        mediaStatusJob=uiScope.launch {
+            while(foreground && ready && !switching) {
+                refreshS6Indicator()
+                delay(250)
+            }
+        }
         s6CalibrationJob?.cancel()
         if (gestureTrial) s6CalibrationJob = hardware?.let { hw ->
             uiScope.launch {
@@ -199,11 +231,12 @@ abstract class HudActivity : ComponentActivity() {
                 var waiting = false
                 while (foreground && ready && !switching) {
                     val s = hw.tracking.value
+                    if(naturalTrial) routeWrist(s)
                     if (s.headCalibrated && s.generation != null) {
                         neutral.reset()
                         waiting = false
                         refreshS6Indicator()
-                        delay(if (composition.state.mode == HudMode.HIDDEN) 500 else 80)
+                        delay(if (!naturalTrial && composition.state.mode == HudMode.HIDDEN) 500 else 80)
                         continue
                     }
                     if (!waiting) { Log.i("AuraHudS6", "CALIBRATION_WAIT upright-still"); waiting = true }
@@ -213,7 +246,7 @@ abstract class HudActivity : ComponentActivity() {
                         Log.i("AuraHudS6", "CALIBRATION_ARMED")
                         // Once per explicit S6 launch, let the user SEE that the app is ready.
                         // Do not auto-wake after subsequent tracking recovery or idle.
-                        if (!s6FeedbackShown) {
+                        if (!naturalTrial && !s6FeedbackShown) {
                             s6FeedbackShown = true
                             if (composition.state.mode == HudMode.HIDDEN && pending == null) {
                                 composition.showDashboard()
@@ -237,10 +270,17 @@ abstract class HudActivity : ComponentActivity() {
                     val routed = if (gesture) {
                         if (!gestureTrial) return@collect
                         val now=SystemClock.elapsedRealtimeNanos()
-                        val action=S6GestureNavigation.route(event, before, composition.lease.owner,
-                            s.generation != null, s.headCalibrated && s.headOrientationUsable,
-                            s6Indicator.handReady(event,s), now)
-                        s6Indicator.record(event,action?.kind,s,now)
+                        val action=if(naturalTrial && event.source==InputSource.HAND_TRACKING) {
+                            val routed=s.generation?.let { generation ->
+                                naturalRouting.hand(event,s,generation,now,composition.state,composition.lease.owner)
+                            }
+                            naturalFeedback.recordHand(event,s,routed!=null,now)
+                            routed
+                        } else {
+                            S6GestureNavigation.route(event,before,composition.lease.owner,s.generation!=null,
+                                s.headCalibrated && s.headOrientationUsable,s6Indicator.handReady(event,s),now)
+                                .also { s6Indicator.record(event,it?.kind,s,now) }
+                        }
                         if(action==null) {
                             refreshS6Indicator()
                             return@collect
@@ -270,6 +310,7 @@ abstract class HudActivity : ComponentActivity() {
             errorCode = code
             failed = true
             ready = false
+            mediaStatusJob?.cancel(); mediaStatusJob=null
             s6CalibrationJob?.cancel(); s6CalibrationJob = null
             s6ProbeJob?.cancel(); s6ProbeJob = null
             hardwareInput?.cancel(); hardwareInput = null
@@ -286,14 +327,70 @@ abstract class HudActivity : ComponentActivity() {
         if (::composition.isInitialized && composition.state.mode != HudMode.HIDDEN) composition.hide()
     }
 
-    private fun feedbackFor(state: HudState): HudGestureFeedback? =
-        if (gestureTrial && foreground && ready && !switching && state.mode != HudMode.HIDDEN)
-            hardware?.let { s6Indicator.current(it.tracking.value,
-                SystemClock.elapsedRealtimeNanos(), settings.language == "ko-KR") }
-        else null
+    private fun routeWrist(s:TrackingSnapshot) {
+        val g=s.generation ?: return
+        val now=SystemClock.elapsedRealtimeNanos()
+        val target=naturalRouting.wrist(s,g,now) ?: return
+        val allowed=foreground && ready && !switching && composition.lease.owner!=HudOwner.ASSISTANT
+        naturalFeedback.recordWrist(s,allowed,now)
+        if(allowed) when(target) {
+            WristHudTarget.DASHBOARD -> composition.showDashboard()
+            WristHudTarget.QUICK_MENU -> composition.showQuickMenu()
+        }
+    }
+    private fun activityStatus():HudActivityStatus {
+        val m=ProcessMedia.state.value
+        val ai=realtime?.state?.value
+        val actualSpeaker=ProcessMedia.engine(this).speaker.state.value
+        val rec=when {
+            m?.recordingActive==true -> HudRecordingState.RECORDING
+            ProcessMedia.recordingRequested() && m?.phase==MediaPhase.STOPPING -> HudRecordingState.STOPPING
+            ProcessMedia.recordingRequested() -> HudRecordingState.STARTING
+            m?.phase==MediaPhase.FAILED && ProcessMedia.lastWasRecording -> HudRecordingState.ERROR
+            else -> HudRecordingState.STOPPED
+        }
+        val mic=when {
+            m?.microphoneActive==true -> HudMicState.ACTIVE
+            m?.microphoneIssue!=null -> HudMicState.ERROR
+            ProcessResources.microphone.owner!=null -> HudMicState.UNKNOWN
+            else -> HudMicState.OFF
+        }
+        val tx=when {
+            ai?.phase==RealtimeStatus.Phase.FAILED -> HudTransferState.ERROR
+            realtime?.live()!=true -> HudTransferState.OFF
+            ai?.lastMediaAcceptedNanos?.let { SystemClock.elapsedRealtimeNanos()-it in 0..750_000_000L }==true &&
+                ai.phase !in setOf(RealtimeStatus.Phase.STOPPED,RealtimeStatus.Phase.FAILED) -> HudTransferState.SENDING
+            else -> HudTransferState.OFF
+        }
+        val aiState=when(ai?.phase) {
+            RealtimeStatus.Phase.FAILED -> HudAiState.ERROR
+            RealtimeStatus.Phase.CONNECTING,RealtimeStatus.Phase.THINKING -> HudAiState.PROCESSING
+            RealtimeStatus.Phase.LISTENING -> if(m?.microphoneActive==true) HudAiState.LISTENING else HudAiState.UNKNOWN
+            RealtimeStatus.Phase.SPEAKING -> if(actualSpeaker.playing) HudAiState.SPEAKING else HudAiState.PROCESSING
+            else -> HudAiState.IDLE
+        }
+        val net=when {
+            ai?.phase==RealtimeStatus.Phase.FAILED && ai.issue==RealtimeIssue.NETWORK -> HudNetworkState.ERROR
+            ai?.phase in setOf(RealtimeStatus.Phase.LISTENING,RealtimeStatus.Phase.THINKING,RealtimeStatus.Phase.SPEAKING) -> HudNetworkState.ONLINE
+            phone?.hasValidatedInternet()==true -> HudNetworkState.ONLINE
+            else -> HudNetworkState.UNKNOWN
+        }
+        return HudActivityStatus(rec,tx,mic,aiState,net)
+    }
+    private fun feedbackFor(state:HudState):HudGestureFeedback? {
+        if(!foreground || !ready || switching || state.mode==HudMode.HIDDEN) return null
+        val s=hardware?.tracking?.value
+        val now=SystemClock.elapsedRealtimeNanos()
+        val f=if(naturalTrial && s!=null) {
+            val n=naturalFeedback.current(s,now,Locale.forLanguageTag(settings.language))
+            HudGestureFeedback(n.label,n.detail,HudFeedbackTone.valueOf(n.tone.name))
+        } else if(gestureTrial && s!=null) s6Indicator.current(s,now,settings.language=="ko-KR")
+        else HudGestureFeedback()
+        return f.copy(activity=activityStatus())
+    }
 
     private fun refreshS6Indicator() {
-        if (!gestureTrial || !foreground || !ready || switching || composition.state.mode == HudMode.HIDDEN) return
+        if (!foreground || !ready || switching || composition.state.mode == HudMode.HIDDEN) return
         val next=feedbackFor(composition.state)
         if(next != s6GestureFeedback) {
             s6GestureFeedback=next
@@ -305,7 +402,7 @@ abstract class HudActivity : ComponentActivity() {
 
     private fun present(state: HudState) {
         s6GestureFeedback=feedbackFor(state)
-        if (state.mode == HudMode.HIDDEN) s6Indicator.reset()
+        if (state.mode == HudMode.HIDDEN) { s6Indicator.reset(); naturalFeedback.reset() }
         if (ready) drawBackend(state)
         if (!foreground || !ready || state.mode == HudMode.HIDDEN) {
             ticker?.cancel()
@@ -413,10 +510,133 @@ abstract class HudActivity : ComponentActivity() {
             ControlsExchange.Action.DASHBOARD -> composition.showDashboard()
             ControlsExchange.Action.FEATURE -> value.feature?.let(composition::openFeature)
             ControlsExchange.Action.QUESTION -> sendApprovedQuestion(value)
+            ControlsExchange.Action.START_REALTIME -> value.gateway?.let(::startApprovedRealtime)
             ControlsExchange.Action.START_SPEECH -> value.feature?.let(::startApprovedSpeech)
             ControlsExchange.Action.IMPORT -> importApproved(value)
             ControlsExchange.Action.HIDE -> composition.hide()
             else -> Unit
+        }
+    }
+
+    private fun startApprovedRealtime(approval:GatewayApproval) {
+        val feature=when(approval.mode) {
+            RealtimeMode.ASSISTANT -> FeatureId.ASSISTANT
+            RealtimeMode.SUMMARY -> FeatureId.CONVERSATE
+            else -> FeatureId.TRANSLATION
+        }
+        composition.openRealtime(feature)
+        val captured=composition.lease
+        fun error(code:String) {
+            composition.publishAssistant(captured,HudContent.Message(code,DataOrigin.DEVICE))
+        }
+        if(!foreground || !ready || !approval.validInput() ||
+            SystemClock.elapsedRealtime()>approval.expiresAt) { error("APPROVAL_EXPIRED"); return }
+        if(M3RealtimeSession.busy() || assistant.busy) { error("PREVIOUS_SESSION_FINISHING"); return }
+        if(approval.relayGeneration!=null &&
+            phone?.authenticatedState?.value?.generation!==approval.relayGeneration) {
+            error("PHONE_GENERATION_CHANGED"); return
+        }
+        val pair=ProcessMedia.startExternal(this,approval.source==VisualSource.REAL_CAMERA)
+            ?: run { error(ProcessMedia.issue.value ?: "MEDIA_BUSY"); return }
+        val session=M3RealtimeSession.launch(this,pair.first,pair.second,approval,phone,
+            HudToolDispatcher { req -> dispatchRealtimeTool(captured,req) })
+        if(session==null) { ProcessMedia.revoke(pair.first,pair.second); error("AI_START_DENIED"); return }
+        realtime=session
+        assistantJob?.cancel()
+        assistantJob=uiScope.launch {
+            session.state.collect { status ->
+                if(realtime===session && toolApproval==null)
+                    publishRealtimeStatus(captured,status)
+            }
+        }
+    }
+    private fun publishRealtimeStatus(captured:HudOwnerLease,status:RealtimeStatus) {
+        val text=when {
+            status.issue!=null -> "AI: "+status.issue?.name
+            status.caption.isNotBlank() -> status.caption.take(1000)
+            else -> "AI: "+status.phase.name+
+                if(status.phase==RealtimeStatus.Phase.SPEAKING) "\nEnter: interrupt" else ""
+        }
+        composition.publishAssistant(captured,
+            if(status.caption.isNotBlank() && status.issue==null)
+                HudContent.Assistant(AssistantResponse(text,DataOrigin.REMOTE_SERVICE))
+            else HudContent.Message(text,DataOrigin.DEVICE))
+    }
+    /** All tool requests remain subject to the exact current assistant lease.
+     * User-confirmed local UI only; no arbitrary shell, intent, or permission action. */
+    private fun toolCurrent(captured:HudOwnerLease,req:HudToolRequest)=
+        foreground && ready && !switching && captured===composition.lease &&
+            captured.owner==HudOwner.ASSISTANT && req.isCurrent()
+    private suspend fun confirmRealtimeTool(captured:HudOwnerLease,req:HudToolRequest,
+                                            message:String):Boolean {
+        if(!toolCurrent(captured,req) || toolApproval!=null) return false
+        val ticket=ToolApproval(captured,req,CompletableDeferred())
+        toolApproval=ticket
+        try {
+            if(!composition.publishAssistant(captured,HudContent.Message(
+                message+"\nEnter: approve (7s)",DataOrigin.DEVICE))) return false
+            return withTimeoutOrNull(7000) { ticket.accepted.await() }==true &&
+                toolCurrent(captured,req)
+        } finally {
+            if(toolApproval===ticket) {
+                toolApproval=null
+                if(captured===composition.lease && foreground)
+                    realtime?.state?.value?.let { publishRealtimeStatus(captured,it) }
+            }
+        }
+    }
+    private fun exactShort(text:String):Boolean=text.isNotBlank() && text.length<=64 &&
+        text.none { it.isISOControl() || Character.isSurrogate(it) ||
+            Character.getType(it)==Character.FORMAT.toInt() }
+    private suspend fun dispatchRealtimeTool(captured:HudOwnerLease,req:HudToolRequest):ToolOutcome {
+        fun ok(text:String)=ToolOutcome(text,true)
+        fun denied()=ToolOutcome("Denied by user policy",false)
+        if(!toolCurrent(captured,req)) return denied()
+        return when(req.tool) {
+            HudTool.TIME -> ok(java.time.Instant.ofEpochMilli(utility.dashboard().timestampEpochMillis)
+                .atZone(java.time.ZoneId.systemDefault()).toString())
+            HudTool.BATTERY -> ok(utility.dashboard().batteryPercent?.let { "Puck battery: $it%" }
+                ?: "Battery unavailable")
+            HudTool.MEMO_READ -> {
+                val whole=utility.memoForEdit() ?: return ok("Memo unavailable")
+                val excerpt=whole.take(64)
+                if(!exactShort(excerpt)) return ok("Memo requires local review")
+                if(confirmRealtimeTool(captured,req,"Send memo excerpt?\n"+excerpt) &&
+                    utility.memoForEdit()==whole && toolCurrent(captured,req)) ok(excerpt) else denied()
+            }
+            HudTool.NOTIFICATIONS -> {
+                val peer=phone ?: return ok("Phone unavailable")
+                val observed=peer.authenticatedState.value
+                val items=observed.notifications ?: return ok("Notification snapshot unavailable")
+                val latest=items.filter { it.origin==DataOrigin.COMPANION }.maxByOrNull { it.postedAtEpochMillis }
+                    ?: return ok("No shared notifications")
+                val excerpt=(latest.appLabel+": "+latest.title).take(64)
+                if(!exactShort(excerpt)) return ok("Notification requires local review")
+                if(confirmRealtimeTool(captured,req,"Send alert excerpt?\n"+excerpt) &&
+                    peer.authenticatedState.value.accepts(observed) && toolCurrent(captured,req)) ok(excerpt)
+                else denied()
+            }
+            HudTool.MEMO_WRITE -> {
+                val text=req.argument ?: return denied()
+                if(!exactShort(text)) return ok("Use local memo editor for longer text")
+                if(!confirmRealtimeTool(captured,req,"Replace memo?\n"+text)) return denied()
+                if(utility.saveMemo(text) { toolCurrent(captured,req) }) ok("Memo saved locally")
+                else ok("Memo not confirmed")
+            }
+            HudTool.TELEPROMPTER -> {
+                if(req.argument!="show") return ok("Teleprompter navigation requires its local HUD owner")
+                if(confirmRealtimeTool(captured,req,"Leave AI and show teleprompter?") && toolCurrent(captured,req))
+                    composition.openFeature(FeatureId.TELEPROMPTER)
+                denied() // changing HUD owner ends this AI lease, never return a stale success
+            }
+            HudTool.RECORD_START -> ok("Use local recording controls, then approve AI. Capture tracks cannot be added mid-run.")
+            HudTool.RECORD_STOP -> {
+                val session=realtime ?: return denied()
+                if(!session.recordingInThisSession()) return ok("No shared recording")
+                if(confirmRealtimeTool(captured,req,"Stop local recording and AI?") &&
+                    realtime===session && toolCurrent(captured,req)) session.stopRecording()
+                denied() // stopping the shared run invalidates the external grant
+            }
         }
     }
 
@@ -439,6 +659,14 @@ abstract class HudActivity : ComponentActivity() {
     }
 
     private fun assistantSelect(captured: HudOwnerLease) {
+        toolApproval?.let { pending ->
+            if(pending.lease===captured && pending.request.isCurrent()) pending.accepted.complete(true)
+            return
+        }
+        realtime?.let { session ->
+            if(!session.summary()) session.interrupt()
+            return
+        }
         val feature = captured.feature
         if (captured !== speechConsent ||
             (feature != FeatureId.VOICE && feature != FeatureId.CONVERSATE) ||
@@ -502,6 +730,8 @@ abstract class HudActivity : ComponentActivity() {
         observeAssistant(captured)
     }
     private fun clearAssistant() {
+        toolApproval?.accepted?.complete(false); toolApproval=null
+        realtime?.stop(); realtime=null
         speechConsent = null
         assistantJob?.cancel()
         assistantJob = null
@@ -510,7 +740,8 @@ abstract class HudActivity : ComponentActivity() {
     }
     override fun onPause() {
         foreground = false
-        s6Indicator.reset(); s6GestureFeedback = null
+        s6Indicator.reset(); naturalFeedback.reset(); s6GestureFeedback = null
+        mediaStatusJob?.cancel(); mediaStatusJob=null
         switching = false // cancel an interrupted preflight; resume may reacquire normally
         pending = null
         composition.pause()

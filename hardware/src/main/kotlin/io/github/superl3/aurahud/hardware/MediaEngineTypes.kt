@@ -7,17 +7,8 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.*
 
-/** P-local adapter until M3 freezes the public shared contract. All grants default to denied. */
-data class MediaAuthorization(
-    val captureAllowed: Boolean = false,
-    val localRecordingAllowed: Boolean = false,
-    // M3 issues a strictly increasing positive epoch for each new external authorization/
-    // connection. Null immediately invalidates queued images or PCM. Never reuse an epoch.
-    val imageEpoch: Long? = null,
-    val pcmEpoch: Long? = null
-) {
-    init { require(imageEpoch == null || imageEpoch > 0); require(pcmEpoch == null || pcmEpoch > 0) }
-}
+// M3 authoritative grant contract; keep source-compatible P imports.
+typealias MediaAuthorization = io.github.superl3.aurahud.contract.MediaAuthorization
 
 /** Explicit start only; no automatic recording or external transmission.
  * Recording track layout and camera surfaces are fixed for this session.

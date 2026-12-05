@@ -28,6 +28,15 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.6.0'
+      - name: Native host regression tests
+        working-directory: hud-renderer
+        run: bash src/test/cpp/run-host-tests.sh
+      - name: Gateway protocol regressions (synthetic, no API credentials)
+        working-directory: feature-assistant/gateway
+        run: |
+          python3 -m venv "$RUNNER_TEMP/aura-gateway-test"
+          "$RUNNER_TEMP/aura-gateway-test/bin/python" -m pip install -r requirements.txt
+          "$RUNNER_TEMP/aura-gateway-test/bin/python" -m unittest -v
       - name: Build and run all module unit tests
         run: gradle --no-daemon --stacktrace testDebugUnitTest :app:assembleDebug :phone-companion:assembleDebug
       - name: Record build provenance
@@ -74,3 +83,17 @@ jobs:
             **/build/test-results/testDebugUnitTest/*.xml
             **/build/reports/tests/testDebugUnitTest/**
           if-no-files-found: warn
+
+      - name: Build explicit natural gesture trial
+        run: |
+          gradle --no-daemon --stacktrace -PauraM3NaturalTrial=true :app:assembleDebug
+          mkdir -p natural-trial
+          cp app/build/outputs/apk/debug/app-debug.apk natural-trial/AuraHUD-puck-natural-trial.apk
+          printf 'source_sha=%s\nrun_id=%s\nprofile=auraM3NaturalTrial=true\n' "$(git rev-parse HEAD)" "$GITHUB_RUN_ID" > natural-trial/build-info.txt
+          sha256sum natural-trial/AuraHUD-puck-natural-trial.apk >> natural-trial/build-info.txt
+      - name: Upload opt-in natural trial APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AuraHUD-puck-natural-trial-${{ github.sha }}
+          path: natural-trial/
+          if-no-files-found: error

@@ -12,6 +12,8 @@ import android.view.inputmethod.EditorInfo
 import io.github.superl3.aurahud.utility.UtilityText
 import android.widget.*
 import androidx.activity.ComponentActivity
+import androidx.activity.result.contract.ActivityResultContracts
+import java.io.File
 import io.github.superl3.aurahud.contract.*
 import io.github.superl3.aurahud.assistant.AssistantModule
 import io.github.superl3.aurahud.transport.CompanionText
@@ -33,6 +35,23 @@ class ControlsActivity : ComponentActivity() {
     private lateinit var keyInput: EditText
     private lateinit var questionInput: EditText
     private var completed = false
+    private var mediaPanel: M3ControlsPanel? = null
+    private var exportFile: File? = null
+    private val exportDocument=registerForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")) { uri ->
+        val file=exportFile
+        exportFile=null
+        if(uri!=null && file!=null && file.isFile) scope.launch {
+            status.text=try {
+                withContext(Dispatchers.IO) {
+                    contentResolver.openOutputStream(uri,"w")?.use { output ->
+                        file.inputStream().use { input -> input.copyTo(output) }
+                    } ?: error("EXPORT_DESTINATION_UNAVAILABLE")
+                }
+                "Export completed"
+            } catch(e:CancellationException) { throw e }
+            catch(_:Exception) { "Export failed / destination may be incomplete" }
+        }
+    }
     private var preview: AlertDialog? = null
     private var incomingPreview: AlertDialog? = null
     private var pendingImport: CompanionDelivery<CompanionText>? = null
@@ -107,7 +126,13 @@ class ControlsActivity : ComponentActivity() {
                 requestPermissions(arrayOf(hand), 22)
             else status.text = t("Hand tracking permission granted", "손 추적 권한 허용")
         }
-        label(t("No camera capture or automatic microphone access.", "카메라 캡처 및 마이크 자동 실행 없음."))
+        mediaPanel=M3ControlsPanel(this,root,request,scope,status,::complete) { file ->
+            if(exportFile==null) {
+                exportFile=file
+                try { exportDocument.launch(file.name) }
+                catch(_:RuntimeException) { exportFile=null; status.text="Document picker unavailable" }
+            }
+        }
         title(t("Local text", "로컬 텍스트"))
         val editor = UtilityFeature.create(this)
         val memo = edit(t("Memo", "메모"), UtilityText.MAX_TEXT_LENGTH, multiline = true).apply { isEnabled = false }
@@ -259,6 +284,14 @@ class ControlsActivity : ComponentActivity() {
             }.show()
     }
 
+    override fun onResume() {
+        super.onResume()
+        mediaPanel?.resume()
+    }
+    override fun onPause() {
+        mediaPanel?.pause()
+        super.onPause()
+    }
     override fun onStart() {
         super.onStart()
         if (!::request.isInitialized) return
@@ -337,6 +370,7 @@ class ControlsActivity : ComponentActivity() {
         super.onStop()
     }
     override fun onDestroy() {
+        mediaPanel?.pause(); mediaPanel=null; exportFile=null
         scope.cancel()
         if (!completed && ::request.isInitialized) ControlsExchange.cancel(request.token)
         super.onDestroy()

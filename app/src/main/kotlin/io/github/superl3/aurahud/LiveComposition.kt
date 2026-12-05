@@ -73,6 +73,7 @@ internal class LiveComposition(
     val lease: HudOwnerLease get() = ownership.currentLease
     private var foreground = false
     private var assistantDeadline: Long? = null
+    private var realtimeDeadline: Long? = null
     val nextTickMillis: Long get() = if (utility.isTeleprompterPlaying) 200 else 500
 
     fun resume() { foreground = true; hide() }
@@ -86,10 +87,10 @@ internal class LiveComposition(
                 InputKind.TOGGLE -> hide()
                 InputKind.BACK -> endAssistantToMenu()
                 InputKind.SELECT -> {
-                    assistantDeadline = elapsedMillis() + 15_000
+                    if(realtimeDeadline==null) assistantDeadline = elapsedMillis() + 15_000
                     assistantSelected(lease)
                 }
-                else -> assistantDeadline = elapsedMillis() + 15_000
+                else -> if(realtimeDeadline==null) assistantDeadline = elapsedMillis() + 15_000
             }
             return
         }
@@ -104,6 +105,18 @@ internal class LiveComposition(
         if (lease.owner == HudOwner.ASSISTANT) hide()
         if (feature in assistantFeatures) beginAssistant(feature)
         else { utility.select(feature); syncUtility(allowWake = true) }
+    }
+    /** Explicit bounded realtime approval, no streamed-data or input extension. */
+    fun openRealtime(feature:FeatureId) {
+        openFeature(feature)
+        if(foreground && lease.owner==HudOwner.ASSISTANT) {
+            realtimeDeadline=elapsedMillis()+120_000
+            assistantDeadline=realtimeDeadline
+        }
+    }
+    fun showQuickMenu() {
+        if(!foreground || lease.owner==HudOwner.ASSISTANT) return
+        utility.openMenu(); syncUtility(allowWake=true)
     }
     fun showDashboard() {
         if (!foreground) return
@@ -137,6 +150,7 @@ internal class LiveComposition(
         val captured = ownership.beginAssistant(feature, initial)
         utilityLeaseChanged(null)
         utility.detachPresentation(old)
+        realtimeDeadline=null
         assistantDeadline = elapsedMillis() + 15_000
         render(state)
         assistantStarted(feature, captured)
@@ -156,6 +170,7 @@ internal class LiveComposition(
         val fresh = ownership.returnToUtility(captured, HudState()) ?: return
         render(state)
         assistantDeadline = null
+        realtimeDeadline = null
         assistantCleared()
         attachUtility(fresh, HudMode.MENU)
         syncUtility(allowWake = true, captured = fresh)
@@ -172,6 +187,7 @@ internal class LiveComposition(
         utilityLeaseChanged(null)
         utility.detachPresentation(old)
         assistantDeadline = null
+        realtimeDeadline = null
         render(state)
         if (old.owner == HudOwner.ASSISTANT) assistantCleared()
         if (foreground) attachUtility(fresh, HudMode.HIDDEN)

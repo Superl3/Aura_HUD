@@ -22,10 +22,11 @@ interface RealtimeMedia {
  * for this item. finish() releases the AI-owned output lease, not recording. */
 interface RealtimePlayback {
     fun offer(itemId: String, pcm24Mono: ByteArray): Boolean
-    fun stopAndPlayedMs(itemId: String): Int
+    suspend fun stopAndPlayedMs(itemId: String): Int
+    fun complete(itemId: String) = Unit
     /** True while any samples of this item remain queued or audible. */
     fun hasPending(itemId: String): Boolean
-    fun finish()
+    suspend fun finish()
 }
 
 /** New connection per explicit start. send must fail if transport cannot accept now. */
@@ -46,7 +47,8 @@ data class RealtimeStatus(
     val generation: Long = 0, val phase: Phase = Phase.IDLE,
     val source: VisualSource = VisualSource.NONE, val caption: String = "",
     val images: Int = 0, val sentAudioBytes: Long = 0, val receivedAudioBytes: Long = 0,
-    val estimatedMicroDollars: Long = 0, val issue: RealtimeIssue? = null
+    val estimatedMicroDollars: Long = 0, val issue: RealtimeIssue? = null,
+    val lastMediaAcceptedNanos:Long?=null
 ) {
     enum class Phase { IDLE, CONNECTING, LISTENING, THINKING, SPEAKING, STOPPED, FAILED }
 }
@@ -64,7 +66,8 @@ class RealtimeController(
     private val tools: HudToolDispatcher,
     private val consentNow: () -> RealtimeConsent,
     private val nowNanos: () -> Long,
-    private val limits: RealtimeLimits = RealtimeLimits()
+    private val limits: RealtimeLimits = RealtimeLimits(),
+    private val halfDuplex: Boolean = false
 ) {
     private val mutable = MutableStateFlow(RealtimeStatus())
     val state: StateFlow<RealtimeStatus> = mutable.asStateFlow()
@@ -109,6 +112,7 @@ class RealtimeController(
         operation?.cancel()
         mutable.value = RealtimeStatus(generation, RealtimeStatus.Phase.STOPPED)
     }
+    suspend fun awaitStopped() { operation?.join() }
     fun interrupt(): Boolean {
         val channel = inputs ?: return false
         if (channel.trySend(Signal.Interrupt).isSuccess) return true
@@ -195,7 +199,7 @@ class RealtimeController(
                     item.getJSONObject("item").put("id", id)
                     send(item)
                     imageItem = id
-                    update { it.copy(images = frames.sent) }
+                    update { it.copy(images = frames.sent,lastMediaAcceptedNanos=if(frame!=null) now else it.lastMediaAcceptedNanos) }
                 }
                 update { it.copy(caption = "") }
             }
@@ -206,7 +210,7 @@ class RealtimeController(
             responseId = null
             update { it.copy(phase = RealtimeStatus.Phase.THINKING) }
         }
-        fun interruptCurrent() {
+        suspend fun interruptCurrent() {
             ++toolTurn
             activeToolCallId = null
             toolJob?.cancel()
@@ -281,15 +285,18 @@ class RealtimeController(
                         val now = nowNanos()
                         if (signal.sample.mediaEpoch != epoch || f.origin != DataOrigin.DEVICE ||
                             f.monotonicNanos < readyAt || f.monotonicNanos <= lastAudioTime ||
-                            f.monotonicNanos > now || now - f.monotonicNanos > 500_000_000L)
+                            f.monotonicNanos > now || now - f.monotonicNanos > 250_000_000L)
                             throw RealtimeFailure(RealtimeIssue.MEDIA)
                         lastAudioTime = f.monotonicNanos
+                        // S7 must establish echo cancellation before open-mic barge-in.
+                        // Explicit manual interrupt stays available in half-duplex.
+                        if(halfDuplex && audioItem?.let(playback::hasPending)==true) continue
                         val bytes = pcm.convert(f.pcm, f.sampleRateHz, f.channels)
                             ?: throw RealtimeFailure(RealtimeIssue.MEDIA)
                         val total = mutable.value.sentAudioBytes + bytes.size
                         if (total > limits.maxAudioBytes) throw RealtimeFailure(RealtimeIssue.LIMIT)
                         send(RealtimeGa.audio(bytes))
-                        update { it.copy(sentAudioBytes = total) }
+                        update { it.copy(sentAudioBytes = total,lastMediaAcceptedNanos=nowNanos()) }
                     }
                     is Signal.Tool -> {
                         if (signal.turn != toolTurn) continue
@@ -402,6 +409,11 @@ class RealtimeController(
                                     throw RealtimeFailure(RealtimeIssue.LIMIT)
                                 if (status == "incomplete") throw RealtimeFailure(RealtimeIssue.LIMIT)
                                 if (status !in setOf("completed", "cancelled")) throw RealtimeFailure(RealtimeIssue.PROTOCOL)
+                                if(!wasCancelled && status=="completed") audioItem?.let(playback::complete)
+                                if(!wasCancelled && status=="cancelled") {
+                                    audioItem?.let { playback.stopAndPlayedMs(it) }
+                                    audioItem=null
+                                }
                                 if (queuedQuestion) { queuedQuestion = false; requestResponse(true); continue }
                                 if (!wasCancelled && !speakingUser && status == "completed") {
                                     val turn = ++toolTurn
@@ -473,8 +485,10 @@ class RealtimeController(
             toolJob?.cancel()
             frames.clear()
             // Stop the speaker before waiting for media teardown, even on revocation.
-            try { audioItem?.let { playback.stopAndPlayedMs(it) } }
-            finally { playback.finish() }
+            withContext(NonCancellable) {
+                try { audioItem?.let { playback.stopAndPlayedMs(it) } }
+                finally { playback.finish() }
+            }
             coroutineContext.cancelChildren()
         }
     }

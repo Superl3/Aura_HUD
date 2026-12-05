@@ -111,6 +111,19 @@ verify(set("android.permission." + p for p in ["HEAD_TRACKING", "HAND_TRACKING",
        "Missing reviewed permission declaration")
 verify(any(s["module"] == "app" and s["tests"] > 0 for s in suites), "Missing app composition tests")
 
+puck_services = {s["name"].rsplit(".", 1)[-1]: s for s in puck["services"]}
+capture = puck_services.get("MediaCaptureService", {})
+verify(capture.get("exported") == "false" and
+       set(capture.get("foreground_service_type", "").split("|")) == {"camera", "microphone"},
+       "Capture service must be nonexported, camera/microphone typed")
+verify(set("android.permission." + p for p in [
+    "FOREGROUND_SERVICE", "FOREGROUND_SERVICE_CAMERA", "FOREGROUND_SERVICE_MICROPHONE",
+    "POST_NOTIFICATIONS", "MODIFY_AUDIO_SETTINGS", "WRITE_SETTINGS"
+]).issubset(puck["permissions"]), "Missing capture or reviewed V2 permission")
+verify(not any(s.get("permission") == "android.permission.BIND_ACCESSIBILITY_SERVICE"
+               for s in puck["services"]), "E4 must not be silently installed")
+verify(all(evidence["totals"][k] == 0 for k in ("failures", "errors", "skipped")),
+       "Unit test failures/errors/skips")
 phone_services = {s["name"].rsplit(".", 1)[-1]: s for s in phone["services"]}
 verify(phone_services.get("RelayService", {}).get("foreground_service_type") == "connectedDevice" and
        phone_services.get("RelayService", {}).get("exported") == "false", "Phone relay manifest drift")

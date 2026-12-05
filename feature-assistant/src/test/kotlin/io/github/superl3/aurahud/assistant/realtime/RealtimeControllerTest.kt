@@ -48,9 +48,9 @@ class RealtimeControllerTest {
         override fun offer(itemId: String, pcm24Mono: ByteArray): Boolean {
             pending = true; count++; return true
         }
-        override fun stopAndPlayedMs(itemId: String): Int { pending = false; stopped++; return 5 }
+        override suspend fun stopAndPlayedMs(itemId: String): Int { pending = false; stopped++; return 5 }
         override fun hasPending(itemId: String) = pending
-        override fun finish() { finished++; pending = false }
+        override suspend fun finish() { finished++; pending = false }
     }
     private class Fixture(val scope: TestScope,
         val dispatcher: HudToolDispatcher = HudToolDispatcher { ToolOutcome("12:00", true) }) {

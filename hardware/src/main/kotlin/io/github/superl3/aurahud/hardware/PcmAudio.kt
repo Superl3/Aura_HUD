@@ -106,7 +106,9 @@ enum class PlaybackEnd { COMPLETED, BUSY, FOCUS_DENIED, FOCUS_LOST, REVOKED, OUT
 data class PlaybackState(
     val generation: Long? = null, val playing: Boolean = false,
     val routeType: Int? = null, val writtenSamples: Long = 0,
-    val end: PlaybackEnd? = null
+    val end: PlaybackEnd? = null,
+    val presentedSamples: Long? = null,
+    val releaseConfirmed: Boolean = true
 )
 
 /** AI response playback. No forced system route/mode, no microphone acquisition.
@@ -125,6 +127,7 @@ class PcmSpeaker(context: Context) {
         require(generation > 0 && sampleRate in setOf(16000, 24000, 44100, 48000))
         if (!allowed()) return@coroutineScope PlaybackEnd.REVOKED
         if (!busy.compareAndSet(false, true)) return@coroutineScope PlaybackEnd.BUSY
+        mutableState.value=PlaybackState(generation=generation,presentedSamples=0L)
         val focused = AtomicBoolean()
         var result = PlaybackEnd.CANCELLED
         var safe = true
@@ -197,8 +200,12 @@ class PcmSpeaker(context: Context) {
                 catch (_: Exception) { PlaybackEnd.OUTPUT_ERROR }
                 finally {
                     track?.let {
-                        runCatching { it.pause() }
-                        runCatching { it.flush() }
+                        // Pause first; read played head before flush resets it. This is the
+                        // AudioTrack presented frame count, not physical acoustic measurement.
+                        runCatching { it.pause() }.onFailure { safe=false }
+                        val presented=runCatching { it.playbackHeadPosition.toLong() and 0xffffffffL }.getOrNull()
+                        mutableState.value=mutableState.value.copy(generation=generation, presentedSamples=presented)
+                        runCatching { it.flush() }.onFailure { safe=false }
                         runCatching { it.stop() }
                         runCatching { it.release() }.onFailure { safe = false }
                     }
@@ -225,7 +232,7 @@ class PcmSpeaker(context: Context) {
             }
             result
         } finally {
-            mutableState.value = mutableState.value.copy(generation = generation, playing = false, end = result)
+            mutableState.value = mutableState.value.copy(generation = generation, playing = false, end = result, releaseConfirmed = safe)
             if (safe) busy.set(false) // uncertain teardown is fail-closed
         }
     }

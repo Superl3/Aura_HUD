@@ -9,12 +9,13 @@ import java.util.UUID
 /** Foreground-only, single-use in-memory handoff. No text or credentials in Intent/saved state.
  * A recreated caller cannot consume an earlier approval. All methods main-thread confined. */
 internal object ControlsExchange {
-    enum class Action { HIDE, DASHBOARD, FEATURE, QUESTION, START_SPEECH, IMPORT, MANAGED, RETRY, EXIT }
+    enum class Action { HIDE, DASHBOARD, FEATURE, QUESTION, START_SPEECH, START_REALTIME, IMPORT, MANAGED, RETRY, EXIT }
     class Request(val token: String, val script: String, val managed: Boolean, val error: String?,
                   val phone: PuckCompanionTransport?)
     class Result(val action: Action, val feature: FeatureId? = null, val script: String? = null,
                  val question: String? = null, val model: String? = null, val key: String? = null,
-                 val imported: CompanionDelivery<CompanionText>? = null) {
+                 val imported: CompanionDelivery<CompanionText>? = null,
+                 val gateway: GatewayApproval? = null) {
         override fun toString() = "ControlsResult(redacted)"
     }
     private var request: Request? = null

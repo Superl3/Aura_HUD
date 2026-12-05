@@ -52,6 +52,32 @@ class LiveCompositionTest {
         fun notificationState(n: NotificationData) = HudState(HudMode.ACTIVE, HudContent.Notifications(listOf(n)))
     }
 
+    @Test fun realtimeDeadlineCannotBeExtendedByFeedbackOrLateInput() {
+        val f=Fixture(); f.start()
+        f.m.openRealtime(FeatureId.ASSISTANT)
+        val lease=f.m.lease
+        assertEquals(HudOwner.ASSISTANT,lease.owner)
+        f.advance(119_000)
+        assertEquals(lease,f.m.lease)
+        f.input(InputKind.SELECT)
+        f.m.redrawForFeedback()
+        f.advance(1_001)
+        assertEquals(HudMode.HIDDEN,f.m.state.mode)
+        assertFalse(f.m.publishAssistant(lease,HudContent.Message("late",DataOrigin.DEVICE)))
+    }
+
+    @Test fun wristQuickMenuCannotStealRealtimeOwnership() {
+        val f=Fixture(); f.start()
+        f.m.openRealtime(FeatureId.ASSISTANT)
+        val lease=f.m.lease
+        f.m.showQuickMenu()
+        assertEquals(lease,f.m.lease)
+        f.input(InputKind.BACK)
+        f.m.showQuickMenu()
+        assertEquals(HudMode.MENU,f.m.state.mode)
+        assertEquals(HudOwner.UTILITY,f.m.lease.owner)
+    }
+
     @Test fun initialHiddenAndSingleSelectBackDispatch() {
         val f = Fixture()
         f.start()
