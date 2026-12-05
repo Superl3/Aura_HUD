@@ -2,10 +2,16 @@ package io.github.superl3.aurahud
 
 import android.Manifest
 import android.app.Activity
+import android.content.ComponentName
+import android.content.ServiceConnection
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.SystemClock
+import android.os.IBinder
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import java.lang.ref.WeakReference
 import io.github.superl3.aurahud.contract.CaptureGrant
 import io.github.superl3.aurahud.contract.ExternalMediaGrant
 import io.github.superl3.aurahud.contract.MediaGrantLedger
@@ -19,7 +25,16 @@ import kotlinx.coroutines.flow.*
  * P owns the actual camera and mic; the service owns foreground eligibility. */
 internal object ProcessMedia {
     internal class Run(val token: String, val grant: CaptureGrant, val request: MediaCaptureRequest,
-                       val expires: Long) {
+                       val expires: Long, activity:Activity) {
+        val launcher=WeakReference(activity)
+        val app=activity.applicationContext
+        var connection:ServiceConnection?=null
+        var dispatched=false
+        fun releaseBinding() {
+            val c=connection ?: return
+            connection=null
+            runCatching { app.unbindService(c) }
+        }
         var session: MediaCaptureSession? = null
         var external: ExternalMediaGrant? = null
         var stopping = false
@@ -50,12 +65,22 @@ internal object ProcessMedia {
     fun hasPermissions(context: Context,camera:Boolean,mic:Boolean)=
         requiredPermissions(camera,mic).all { context.checkSelfPermission(it)==PackageManager.PERMISSION_GRANTED }
 
-    /** Only invoked by explicitly consenting resumed Activity. */
-    fun startRecording(activity: Activity, audio: Boolean): Boolean {
+    private fun resumed(activity:Activity?)=activity!=null && !activity.isFinishing && !activity.isDestroyed &&
+        (activity as? LifecycleOwner)?.lifecycle?.currentState==Lifecycle.State.RESUMED
+    fun captureAllowed(context:Context,request:MediaCaptureRequest)=
+        runCatching {
+            hasPermissions(context,request.recordingFile!=null || request.aiImages,request.recordAudio || request.aiPcm) &&
+                MediaCaptureService.notificationsAllowed(context)
+        }.getOrDefault(false)
+    fun externalApproved(run:Run)=run.external?.let { permitted(run,it) }==true
+    fun externalApproved()=current?.let(::externalApproved)==true
+
+    /** Fixed surfaces; AI-ready config is not permission to upload. */
+    fun startRecording(activity: Activity, audio: Boolean, aiReady:Boolean=false): Boolean {
         if (current!=null) return fail("MEDIA_BUSY")
+        if(aiReady && !audio) return fail("MEDIA_MODALITY_REQUIRED")
         val file=File(recordingDirectory(activity),"Aura-"+UUID.randomUUID()+".mp4")
-        return reserve(activity,MediaCaptureRequest(recordingFile=file,recordAudio=audio,
-            aiImages=audio,aiPcm=audio),false,false)!=null
+        return reserve(activity,recordingRequest(file,audio,aiReady),false,false)!=null
     }
 
     /** Existing recording surfaces are fixed. A silent recording cannot be
@@ -67,7 +92,7 @@ internal object ProcessMedia {
                 !existing.request.aiPcm || (images && !existing.request.aiImages)) {
                 fail("MEDIA_BUSY_OR_MODALITY_NOT_CONFIGURED"); return null
             }
-            if(!hasPermissions(activity,images,true)) { fail("PERMISSION_REQUIRED"); return null }
+            if(!resumed(activity) || !captureAllowed(activity,existing.request)) { fail("PERMISSION_REQUIRED"); return null }
             val ext=ledger.approveExternal(existing.grant,images,true) ?: return null
             existing.external=ext
             return existing to ext
@@ -78,38 +103,81 @@ internal object ProcessMedia {
     private fun reserve(activity: Activity, request:MediaCaptureRequest, external:Boolean, images:Boolean):Run? {
         val cam=request.recordingFile!=null || request.aiImages
         val mic=request.recordAudio || request.aiPcm
-        if(activity.isFinishing || activity.isDestroyed || !hasPermissions(activity,cam,mic)) {
+        if(!resumed(activity) || !hasPermissions(activity,cam,mic)) {
             fail("PERMISSION_REQUIRED"); return null
         }
+        try {
+            if(!MediaCaptureService.notificationsAllowed(activity)) {
+                fail("FOREGROUND_CAPTURE_FAILED"); return null
+            }
+        } catch(_:RuntimeException) { fail("FOREGROUND_CAPTURE_FAILED"); return null }
         val grant=ledger.reserve(request.recordingFile!=null) ?: return null
-        val run=Run(UUID.randomUUID().toString(),grant,request,SystemClock.elapsedRealtime()+8000)
+        val run=Run(UUID.randomUUID().toString(),grant,request,SystemClock.elapsedRealtime()+8000,activity)
         if(external) run.external=checkNotNull(ledger.approveExternal(grant,images,true))
         current=run; lastWasRecording=grant.recording; mutable.value=null; issueMutable.value=null
+        // Bind while the approving Activity is resumed to establish API34
+        // while-in-use eligibility. Then start an ordinary service while still
+        // visible. No startForegroundService deadline is ever created here.
+        // Capture remains unactivated until the typed foreground promotion.
+        val connection=object:ServiceConnection {
+            override fun onServiceConnected(name:ComponentName,binder:IBinder) {
+                if(current!==run || run.connection!==this || run.dispatched) return
+                val owner=run.launcher.get()
+                if(binder !is MediaCaptureService.CaptureBinder || !resumed(owner) ||
+                    SystemClock.elapsedRealtime()>run.expires) {
+                    reject(run,"FOREGROUND_START_DENIED"); return
+                }
+                try {
+                    val visible=checkNotNull(owner)
+                    if(!captureAllowed(visible,request)) {
+                        reject(run,"FOREGROUND_CAPTURE_FAILED"); return
+                    }
+                    run.dispatched=true
+                    val started=visible.startService(Intent(visible,MediaCaptureService::class.java)
+                        .setAction(MediaCaptureService.START).putExtra(MediaCaptureService.TOKEN,run.token))
+                    if(started==null) reject(run,"FOREGROUND_START_DENIED")
+                } catch(_:RuntimeException) { reject(run,"FOREGROUND_START_DENIED") }
+            }
+            override fun onServiceDisconnected(name:ComponentName) { reject(run,"FOREGROUND_SERVICE_LOST") }
+            override fun onBindingDied(name:ComponentName) { reject(run,"FOREGROUND_SERVICE_LOST") }
+            override fun onNullBinding(name:ComponentName) { reject(run,"FOREGROUND_START_DENIED") }
+        }
+        run.connection=connection
         try {
-            activity.startForegroundService(Intent(activity,MediaCaptureService::class.java)
-                .setAction(MediaCaptureService.START).putExtra(MediaCaptureService.TOKEN,run.token))
+            if(!run.app.bindService(Intent(run.app,MediaCaptureService::class.java),connection,Context.BIND_AUTO_CREATE)) {
+                reject(run,"FOREGROUND_START_DENIED"); return null
+            }
             scope.launch {
                 delay(8000)
-                if(current===run && run.session==null) {
-                    stop(run); finish(run,null); issueMutable.value="FOREGROUND_START_TIMEOUT"
-                }
+                if(current===run && run.session==null) reject(run,"FOREGROUND_START_TIMEOUT")
             }
-            return run
+            return run.takeIf { current===it }
         } catch(_:RuntimeException) {
-            ledger.stop(grant); finish(run,null); fail("FOREGROUND_START_DENIED"); return null
+            reject(run,"FOREGROUND_START_DENIED"); return null
         }
     }
     fun pending(token:String?):Run?=current?.takeIf {
-        it.token==token && !it.stopping && it.session==null && SystemClock.elapsedRealtime()<=it.expires
+        it.token==token && it.dispatched && !it.stopping && it.session==null &&
+            SystemClock.elapsedRealtime()<=it.expires && resumed(it.launcher.get())
+    }
+    fun rejectPending(token:String?) {
+        current?.takeIf { it.token==token && it.session==null }?.let { reject(it,"FOREGROUND_START_DENIED") }
     }
     fun activate(context:Context,run:Run,beforeFinish:()->Unit):Boolean {
-        if(current!==run || run.stopping || !ledger.activate(run.grant)) return false
+        if(pending(run.token)!==run || !ledger.activate(run.grant)) return false
         return try {
             val session=engine(context).start(scope,run.request,ledger.state)
             run.session=session
+            run.launcher.clear()
             run.ready.complete(session)
             scope.launch {
-                val monitor=launch { session.state.collect { if(current===run) mutable.value=it } }
+                val monitor=launch {
+                    session.state.collect {
+                        // Terminal publication is centralized in finish(), after exact file validation.
+                        if(current===run && it.phase !in setOf(MediaPhase.FINISHED,MediaPhase.FAILED))
+                            mutable.value=it.copy(completedFile=null)
+                    }
+                }
                 try {
                     val final=session.completion.await()
                     try { beforeFinish() } finally { finish(run,final) }
@@ -128,22 +196,42 @@ internal object ProcessMedia {
     fun stopToken(token:String?) { current?.takeIf { it.token==token }?.let(::stop) }
     fun stop(run:Run) {
         if(current!==run) return
-        run.stopping=true; ledger.stop(run.grant)
+        run.stopping=true
         run.session?.stop()
-        if(run.session==null) run.ready.complete(null)
+        ledger.stop(run.grant)
+        run.external=null
+        if(run.session==null) finish(run,null)
     }
-    fun reject(run:Run,reason:String) { if(current===run) { stop(run); if(run.session==null) finish(run,null); fail(reason) } }
+    fun reject(run:Run,reason:String) { if(current===run) { stop(run); fail(reason) } }
     private fun finish(run:Run,final:MediaState?) {
         if(current!==run) return
         ledger.stop(run.grant)
         ledger.finish(run.grant)
         run.ready.complete(null)
+        run.releaseBinding()
+        run.launcher.clear()
         current=null
         if(final!=null) {
-            mutable.value=final
-            final.completedFile?.let { lastFileMutable.value=it }
+            val valid=completedRecording(run.request,final)
+            mutable.value=final.copy(completedFile=valid)
+            valid?.let { lastFileMutable.value=it }
             if(final.phase==MediaPhase.FAILED) issueMutable.value=final.end?.name ?: "CAPTURE_FAILED"
+            else if(run.grant.recording && valid==null) issueMutable.value="RECORDING_NOT_FINALIZED"
         }
     }
     private fun fail(reason:String):Boolean { issueMutable.value=reason; return false }
+}
+
+/** The engine validates MP4 before publication; composition accepts only the
+ * finalized file for this exact recording, never a prior or AI-only run. */
+internal fun completedRecording(request:MediaCaptureRequest, final:MediaState):File? {
+    val expected=request.recordingFile ?: return null
+    return final.completedFile?.takeIf {
+        final.phase in setOf(MediaPhase.FINISHED,MediaPhase.FAILED) &&
+            it.absoluteFile==expected.absoluteFile && it.extension=="mp4" && it.isFile && it.length()>0
+    }
+}
+internal fun recordingRequest(file:File,audio:Boolean,aiReady:Boolean):MediaCaptureRequest {
+    require(!aiReady || audio)
+    return MediaCaptureRequest(recordingFile=file,recordAudio=audio,aiImages=aiReady,aiPcm=aiReady)
 }

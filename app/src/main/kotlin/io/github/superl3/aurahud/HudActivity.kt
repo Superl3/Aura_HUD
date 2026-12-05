@@ -69,7 +69,10 @@ abstract class HudActivity : ComponentActivity() {
     private var mediaStatusJob:Job?=null
     private var realtime:M3RealtimeSession?=null
     private class ToolApproval(val lease:HudOwnerLease,val request:HudToolRequest,
-                               val accepted:CompletableDeferred<Boolean>)
+                               val session:M3RealtimeSession,val preview:String,
+                               val accepted:CompletableDeferred<Boolean>) {
+        val input=ToolApprovalInput()
+    }
     private var toolApproval:ToolApproval?=null
     private var phone: PuckCompanionTransport? = null
     private val phoneOwner = Any()
@@ -434,6 +437,16 @@ abstract class HudActivity : ComponentActivity() {
     // Deliberate Android keyboard/DPAD fallback only. Never infer Aura touchpad or pinch mappings.
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (BuildConfig.DEBUG && BuildConfig.S6_PROBE && foreground && ready) S6InputProbe.navigationKey(event)
+        // Explicit approval is a separate physical key, never SELECT/Enter.
+        if(event.keyCode==KeyEvent.KEYCODE_F2) {
+            toolApproval?.let { ticket ->
+                val eligible=toolApproval===ticket && realtime===ticket.session &&
+                    toolCurrent(ticket.lease,ticket.request) && approvalAudioQuiet(ticket.session)
+                if(ticket.input.accept(event,SystemClock.uptimeMillis(),eligible))
+                    ticket.accepted.complete(true)
+            }
+            return true
+        }
         if (event.keyCode == KeyEvent.KEYCODE_MENU || event.keyCode == KeyEvent.KEYCODE_F1) {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) openControls()
             return true
@@ -566,18 +579,32 @@ abstract class HudActivity : ComponentActivity() {
      * User-confirmed local UI only; no arbitrary shell, intent, or permission action. */
     private fun toolCurrent(captured:HudOwnerLease,req:HudToolRequest)=
         foreground && ready && !switching && captured===composition.lease &&
-            captured.owner==HudOwner.ASSISTANT && req.isCurrent()
+            captured.owner==HudOwner.ASSISTANT && realtime?.live()==true && req.isCurrent()
+
+    // Fail closed while speech is pending, initializing, or not confirmed
+    // released. RI must dispatch sensitive tools only after playback drains;
+    // an interrupt also invalidates its call, so RM never interrupts then approves.
+    private fun approvalAudioQuiet(session:M3RealtimeSession):Boolean {
+        val phase=session.state.value.phase
+        val speaker=ProcessMedia.engine(this).speaker.state.value
+        return phase in setOf(RealtimeStatus.Phase.LISTENING,RealtimeStatus.Phase.THINKING) &&
+            !speaker.playing && speaker.releaseConfirmed && (speaker.generation==null || speaker.end!=null)
+    }
     private suspend fun confirmRealtimeTool(captured:HudOwnerLease,req:HudToolRequest,
                                             message:String):Boolean {
-        if(!toolCurrent(captured,req) || toolApproval!=null) return false
-        val ticket=ToolApproval(captured,req,CompletableDeferred())
+        val session=realtime ?: return false
+        if(!toolCurrent(captured,req) || toolApproval!=null || !approvalAudioQuiet(session)) return false
+        val preview="F2: approve / Enter: cancel\n"+message
+        val ticket=ToolApproval(captured,req,session,preview,CompletableDeferred())
         toolApproval=ticket
         try {
-            if(!composition.publishAssistant(captured,HudContent.Message(
-                message+"\nEnter: approve (7s)",DataOrigin.DEVICE))) return false
+            if(!composition.publishAssistant(captured,HudContent.Message(ticket.preview,DataOrigin.DEVICE)) ||
+                toolApproval!==ticket) return false
+            ticket.input.presented(SystemClock.uptimeMillis())
             return withTimeoutOrNull(7000) { ticket.accepted.await() }==true &&
-                toolCurrent(captured,req)
+                toolApproval===ticket && realtime===session && toolCurrent(captured,req) && approvalAudioQuiet(session)
         } finally {
+            ticket.input.cancel()
             if(toolApproval===ticket) {
                 toolApproval=null
                 if(captured===composition.lease && foreground)
@@ -585,7 +612,7 @@ abstract class HudActivity : ComponentActivity() {
             }
         }
     }
-    private fun exactShort(text:String):Boolean=text.isNotBlank() && text.length<=64 &&
+    private fun exactShort(text:String):Boolean=text.isNotBlank() && text.length<=48 &&
         text.none { it.isISOControl() || Character.isSurrogate(it) ||
             Character.getType(it)==Character.FORMAT.toInt() }
     private suspend fun dispatchRealtimeTool(captured:HudOwnerLease,req:HudToolRequest):ToolOutcome {
@@ -599,7 +626,7 @@ abstract class HudActivity : ComponentActivity() {
                 ?: "Battery unavailable")
             HudTool.MEMO_READ -> {
                 val whole=utility.memoForEdit() ?: return ok("Memo unavailable")
-                val excerpt=whole.take(64)
+                val excerpt=whole.take(48)
                 if(!exactShort(excerpt)) return ok("Memo requires local review")
                 if(confirmRealtimeTool(captured,req,"Send memo excerpt?\n"+excerpt) &&
                     utility.memoForEdit()==whole && toolCurrent(captured,req)) ok(excerpt) else denied()
@@ -610,7 +637,7 @@ abstract class HudActivity : ComponentActivity() {
                 val items=observed.notifications ?: return ok("Notification snapshot unavailable")
                 val latest=items.filter { it.origin==DataOrigin.COMPANION }.maxByOrNull { it.postedAtEpochMillis }
                     ?: return ok("No shared notifications")
-                val excerpt=(latest.appLabel+": "+latest.title).take(64)
+                val excerpt=(latest.appLabel+": "+latest.title).take(48)
                 if(!exactShort(excerpt)) return ok("Notification requires local review")
                 if(confirmRealtimeTool(captured,req,"Send alert excerpt?\n"+excerpt) &&
                     peer.authenticatedState.value.accepts(observed) && toolCurrent(captured,req)) ok(excerpt)
@@ -660,7 +687,11 @@ abstract class HudActivity : ComponentActivity() {
 
     private fun assistantSelect(captured: HudOwnerLease) {
         toolApproval?.let { pending ->
-            if(pending.lease===captured && pending.request.isCurrent()) pending.accepted.complete(true)
+            // Enter/SELECT always means decline/interrupt during a preview.
+            // Replayed or ambiguous input cannot release any private data.
+            pending.input.cancel()
+            pending.accepted.complete(false)
+            if(pending.lease===captured && realtime===pending.session) pending.session.interrupt()
             return
         }
         realtime?.let { session ->
@@ -730,7 +761,7 @@ abstract class HudActivity : ComponentActivity() {
         observeAssistant(captured)
     }
     private fun clearAssistant() {
-        toolApproval?.accepted?.complete(false); toolApproval=null
+        toolApproval?.let { it.input.cancel(); it.accepted.complete(false) }; toolApproval=null
         realtime?.stop(); realtime=null
         speechConsent = null
         assistantJob?.cancel()

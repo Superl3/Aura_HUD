@@ -13,8 +13,12 @@ openxrLoader = "1.1.65"
 ndk = "27.0.12077973"
 cmake = "3.22.1"
 mlkitTranslate = "17.0.3"
+okhttp = "4.12.0"
+robolectric = "4.15.1"
 
 [libraries]
+okhttp = { module = "com.squareup.okhttp3:okhttp", version.ref = "okhttp" }
+robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectric" }
 xr-runtime = { module = "androidx.xr.runtime:runtime", version.ref = "xr" }
 xr-scenecore = { module = "androidx.xr.scenecore:scenecore", version.ref = "xr" }
 xr-arcore = { module = "androidx.xr.arcore:arcore", version.ref = "xr" }

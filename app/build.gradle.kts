@@ -17,6 +17,10 @@ android {
     namespace = "io.github.superl3.aurahud"
     compileSdk = libs.versions.compileSdk.get().toInt()
     buildFeatures { buildConfig = true }
+    // Keep the exact independently built HEV binary, so APK receipt hashes
+    // can be checked byte for byte. No effect on the Native XR library.
+    packaging { jniLibs.keepDebugSymbols.add("**/libhev-socks5-tunnel.so") }
+    testOptions { unitTests.isIncludeAndroidResources = true }
     sourceSets.named("main") {
         jniLibs.directories += "../wireless-bridge/build/generated/hev/jniLibs"
         assets.directories += "../wireless-bridge/build/generated/hev/assets"
@@ -44,7 +48,25 @@ android {
         buildConfigField("boolean", "S6_GESTURES", s6Gestures.toString())
     }
 }
+// Robolectric otherwise fetches its Android runtime directly from Maven,
+// outside Gradle's artifact checks. Resolve the exact API34 runtime through
+// normal dependency verification, then use Robolectric's offline resolver.
+val robolectricRuntime by configurations.creating {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+    isTransitive = false
+}
+val prepareRobolectricRuntime = tasks.register<Sync>("prepareRobolectricRuntime") {
+    from(robolectricRuntime)
+    into(layout.buildDirectory.dir("robolectric-runtime"))
+}
+tasks.withType<Test>().configureEach {
+    dependsOn(prepareRobolectricRuntime)
+    systemProperty("robolectric.offline", "true")
+    systemProperty("robolectric.dependency.dir", layout.buildDirectory.dir("robolectric-runtime").get().asFile.absolutePath)
+}
 dependencies {
+    add(robolectricRuntime.name, "org.robolectric:android-all-instrumented:14-robolectric-10818077-i7")
     implementation(project(":wireless-bridge"))
     implementation(project(":core-contract"))
     implementation(project(":hud-renderer"))
@@ -53,7 +75,7 @@ dependencies {
     implementation(project(":feature-assistant"))
     implementation(project(":companion-transport"))
     implementation(project(":system-control"))
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation(libs.okhttp)
     implementation(libs.activity)
     implementation(libs.coroutines.android)
     implementation(libs.xr.runtime)
@@ -61,6 +83,7 @@ dependencies {
     implementation(libs.xr.arcore)
     testImplementation(libs.coroutines.test)
     testImplementation(libs.junit)
+    testImplementation(libs.robolectric)
 }
 
 
@@ -114,4 +137,21 @@ androidComponents.onVariants { variant ->
     variant.artifacts.use(task)
         .wiredWithFiles(NormalizeXrManifest::mergedManifest, NormalizeXrManifest::normalizedManifest)
         .toTransform(SingleArtifact.MERGED_MANIFEST)
+}
+
+// Missing or stale HEV must fail a Puck APK/AAB build, not merely CI's
+// post-build evidence step. Host unit tests remain runnable without NDK29.
+val verifyHevForPackage = tasks.register<Exec>("verifyHevForPackage") {
+    group = "verification"
+    description = "Check pinned HEV build inputs, ABI, binaries and licenses"
+    workingDir(rootProject.projectDir)
+    val python = if (System.getProperty("os.name").startsWith("Windows")) "python" else "python3"
+    commandLine(python, "tools/ci/hev_provenance.py", "verify")
+}
+androidComponents.onVariants { variant ->
+    val capital = variant.name.replaceFirstChar { it.uppercase() }
+    tasks.configureEach {
+        if (name in setOf("package$capital", "package"+capital+"Bundle", "bundle$capital"))
+            dependsOn(verifyHevForPackage)
+    }
 }
