@@ -35,4 +35,33 @@ public class LocalWifiRecoveryTest {
         assertTrue(w.shouldRequest(3000,true));
         assertFalse(w.shouldRequest(91_000,true));
     }
+    @Test public void unavailableBeaconUsesBoundedExactWifiFallbackWithReason(){
+        for(RecoveryBeacon.Result reason:new RecoveryBeacon.Result[]{
+            RecoveryBeacon.Result.BLUETOOTH_OFF,RecoveryBeacon.Result.BOND_MISSING,
+            RecoveryBeacon.Result.PERMISSION_DENIED,RecoveryBeacon.Result.UNAVAILABLE}){
+            LocalWifiRecovery.Plan plan=new LocalWifiRecovery.Plan(1000,true);
+            assertEquals(LocalWifiRecovery.Plan.Decision.FALLBACK,plan.result(9000,reason,true));
+            assertFalse(plan.beacon());assertTrue(plan.cause().contains(reason.name()));
+            assertFalse(plan.window().shouldRequest(28_999,false));
+            assertTrue(plan.window().shouldRequest(29_000,false));
+            assertFalse(plan.window().freshMatch(10_000,"exact","other",9_500_000));
+            assertTrue(plan.window().freshMatch(10_000,"exact","exact",9_500_000));
+            assertEquals(LocalWifiRecovery.Plan.Decision.WAIT,plan.result(12_000,RecoveryBeacon.Result.READY,true));
+            assertTrue(plan.window().expired(99_000));
+        }
+    }
+    @Test public void proofRejectionAndAuthenticatedWaitingNeverFallBack(){
+        LocalWifiRecovery.Plan plan=new LocalWifiRecovery.Plan(1000,true);
+        assertEquals(LocalWifiRecovery.Plan.Decision.WAIT,plan.result(5000,RecoveryBeacon.Result.WAITING,true));
+        assertEquals(LocalWifiRecovery.Plan.Decision.WAIT,plan.result(6000,RecoveryBeacon.Result.READY,false));
+        assertEquals(LocalWifiRecovery.Plan.Decision.REJECT,plan.result(7000,RecoveryBeacon.Result.REJECTED,true));
+        assertTrue(plan.beacon());assertTrue(plan.cause().isEmpty());
+        assertEquals(LocalWifiRecovery.Plan.Decision.EXPIRED,plan.result(181000,RecoveryBeacon.Result.READY,true));
+    }
+    @Test public void lateAvailabilityFailureCannotExtendOriginalLongWindow(){
+        LocalWifiRecovery.Plan plan=new LocalWifiRecovery.Plan(1000,true);
+        assertEquals(LocalWifiRecovery.Plan.Decision.FALLBACK,plan.result(170000,RecoveryBeacon.Result.UNAVAILABLE,true));
+        assertFalse(plan.window().expired(180999));assertTrue(plan.window().expired(181000));
+        assertFalse(plan.window().shouldRequest(181000,true));
+    }
 }

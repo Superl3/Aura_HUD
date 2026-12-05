@@ -15,7 +15,7 @@ for round in $(seq 1 8); do
   if [[ -x ./gradlew ]]; then runner=./gradlew; else runner=gradle; fi
   "$runner" --daemon --max-workers=2 :wireless-bridge:testDebugUnitTest --rerun \
     --tests '*SocksRelayTest' --tests '*SocksUdpTest' \
-    --tests '*RelayOptimizationTest' --tests '*RelayCapacityRegressionTest' \
+    --tests '*RelayOptimizationTest' --tests '*RelayCapacityRegressionTest' --tests '*RelayBurstRegressionTest' \
     2>&1 | tee "$dest/gradle.log"
   code=${PIPESTATUS[0]}
   if [[ -d wireless-bridge/build/test-results/testDebugUnitTest ]]; then
@@ -28,7 +28,7 @@ done
 python3 - "$out" <<'PY'
 import pathlib,sys,xml.etree.ElementTree as E
 p=pathlib.Path(sys.argv[1])
-names={'SocksRelayTest':3,'SocksUdpTest':2,'RelayOptimizationTest':2,'RelayCapacityRegressionTest':3}
+names={'SocksRelayTest':3,'SocksUdpTest':2,'RelayOptimizationTest':2,'RelayCapacityRegressionTest':3,'RelayBurstRegressionTest':3}
 bad=False
 with (p/'summary.txt').open('a') as f:
     for i in range(1,9):

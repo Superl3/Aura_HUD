@@ -19,6 +19,8 @@ internal object PhoneLink {
     private val status = MutableStateFlow(Status(ConnectionState.DISCONNECTED))
     val connection = status.asStateFlow()
     val state get() = status.value.connection
+    @Volatile var protocolNotice = CompanionProtocolNotice.NONE
+        private set
     @Volatile var connectionStep = "IDLE"
         private set
     @Synchronized private fun step(token: Long, value: String) { if (lifetime == token) connectionStep = value }
@@ -116,6 +118,7 @@ internal object PhoneLink {
                                     Session(secure).also {
                                         session = it
                                         status.value = Status(ConnectionState.CONNECTED, it.generation)
+                                        protocolNotice = CompanionProtocolNotice.NONE
                                         connectionStep = "AUTHENTICATED"
                                     }
                                 }
@@ -144,6 +147,15 @@ internal object PhoneLink {
                                 }.run()
                             } catch (e: Exception) {
                                 val diagnostic = when {
+                                    e is ProtocolNegotiationException -> {
+                                        synchronized(this) {
+                                            if (lifetime == token && policyVersion == policy && session == null &&
+                                                (protocolNotice != CompanionProtocolNotice.INCOMPATIBLE ||
+                                                    e.notice == CompanionProtocolNotice.INCOMPATIBLE)) protocolNotice = e.notice
+                                        }
+                                        if (e.notice == CompanionProtocolNotice.INCOMPATIBLE) "UPDATE_BOTH_APPS"
+                                            else "AUH4_AUTH_UNCONFIRMED"
+                                    }
                                     e is LanConnectionFailure -> e.diagnostic
                                     socket == null -> "TCP_OR_ROUTE_FAILED/" + e.javaClass.simpleName
                                     else -> "TLS_OR_SESSION_FAILED/" + e.javaClass.simpleName
@@ -299,6 +311,7 @@ internal object PhoneLink {
     @Synchronized fun policyChanged() { invalidateLocked() }
     private fun invalidateLocked() {
         ++policyVersion
+        protocolNotice = CompanionProtocolNotice.NONE
         val previous = session
         session = null
         if (worker?.isAlive == true) status.value = Status(ConnectionState.CONNECTING)
@@ -313,6 +326,7 @@ internal object PhoneLink {
         val previous = session
         session = null
         if (!keepFailure || state != ConnectionState.FAILED) {
+            protocolNotice = CompanionProtocolNotice.NONE
             status.value = Status(ConnectionState.DISCONNECTED)
             connectionStep = "IDLE"
         }

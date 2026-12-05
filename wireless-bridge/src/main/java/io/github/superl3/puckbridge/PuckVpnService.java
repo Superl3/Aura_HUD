@@ -39,13 +39,31 @@ public final class PuckVpnService extends VpnService {
     private void scheduleHealth(long delay){
         if(stopping)return;main.removeCallbacks(healthTask);main.postDelayed(healthTask,delay);
     }
-    private void healthCheck(){
-        if(stopping||wifi==null)return;
+    // Strict initial eligibility is unchanged. Only the already authenticated and
+    // process-bound Network may survive missing/redacted observation metadata.
+    private boolean checkSelected(){
+        if(stopping||wifi==null)return false;
+        if(wifi.equals(bound)){
+            NetworkCapabilities caps=null;LinkProperties links=null;
+            try{caps=cm.getNetworkCapabilities(bound);}catch(RuntimeException ignored){}
+            try{links=cm.getLinkProperties(bound);}catch(RuntimeException ignored){}
+            return checkBound(caps,links);
+        }
         VpnWifiState.Reason reason=WifiIdentity.vpnState(this,profile,approvedHost);
         java.net.Inet4Address host=WifiIdentity.currentHost(this,wifi,profile);
         if(reason!=VpnWifiState.Reason.READY||host==null||!approvedHost.equals(host.getHostAddress())){
-            finish(reason==VpnWifiState.Reason.READY?VpnWifiState.Reason.PEER_CHANGED.message:reason.message);return;
+            state="wifi_wait";publish(reason==VpnWifiState.Reason.READY?VpnWifiState.Reason.HOST_UNAVAILABLE.message:reason.message);
+            scheduleHealth(2000);return false;
         }
+        return true;
+    }
+    private boolean checkBound(NetworkCapabilities caps,LinkProperties links){
+        VpnWifiState.Reason reason=WifiIdentity.boundFailure(profile,approvedHost,caps,links);
+        if(reason!=null){finish(reason.message);return false;}
+        return true;
+    }
+    private void healthCheck(){
+        if(!checkSelected())return;
         if(started&&health.failures()==0)try{
             long[] stats=NativeTunnel.stats();
             if(stats!=null&&stats.length==4&&stats[3]>lastRx){lastRx=stats[3];scheduleHealth(60000);return;}
@@ -95,10 +113,10 @@ public final class PuckVpnService extends VpnService {
             @android.annotation.TargetApi(31) WifiCallback(int flags){super(flags);}
             private void selected(Network n){
                 if(stopping||epoch!=generation)return;
+                if(bound!=null){if(n.equals(bound))checkSelected();return;}
                 VpnWifiState.Reason reason=WifiIdentity.vpnState(PuckVpnService.this,profile,approvedHost);
                 if(reason!=VpnWifiState.Reason.READY){
-                    if(wifi!=null)finish(reason.message);
-                    else{state="wifi_wait";publish(reason.message);}
+                    state="wifi_wait";publish(reason.message);
                     return;
                 }
                 java.net.Inet4Address host=WifiIdentity.currentHost(PuckVpnService.this,n,profile);
@@ -112,8 +130,16 @@ public final class PuckVpnService extends VpnService {
                 wifi=n;health.success();state="auth";publish("Checking phone relay");probe();
             }
             @Override public void onAvailable(Network n){main.post(()->selected(n));}
-            @Override public void onCapabilitiesChanged(Network n,NetworkCapabilities caps){main.post(()->selected(n));}
-            @Override public void onLinkPropertiesChanged(Network n,LinkProperties lp){main.post(()->selected(n));}
+            @Override public void onCapabilitiesChanged(Network n,NetworkCapabilities caps){main.post(()->{
+                if(stopping||epoch!=generation)return;
+                if(bound!=null){if(n.equals(bound))checkBound(caps,null);return;}
+                selected(n);
+            });}
+            @Override public void onLinkPropertiesChanged(Network n,LinkProperties lp){main.post(()->{
+                if(stopping||epoch!=generation)return;
+                if(bound!=null){if(n.equals(bound))checkBound(null,lp);return;}
+                selected(n);
+            });}
             @Override public void onLost(Network n){main.post(()->{
                 if(stopping||epoch!=generation)return;
                 if(n.equals(wifi)){wifi=null;main.removeCallbacks(healthTask);finish("Wi-Fi lost; VPN stopped. Reconnect explicitly.");}
@@ -143,11 +169,7 @@ public final class PuckVpnService extends VpnService {
                 probing=false;
                 if(stopping)return;
                 if(epoch!=generation||!target.equals(wifi)){if(wifi!=null)scheduleHealth(0);return;}
-                VpnWifiState.Reason reason=WifiIdentity.vpnState(this,profile,approvedHost);
-                java.net.Inet4Address currentHost=WifiIdentity.currentHost(this,target,profile);
-                if(reason!=VpnWifiState.Reason.READY||currentHost==null||!approvedHost.equals(currentHost.getHostAddress())){
-                    finish(reason==VpnWifiState.Reason.READY?VpnWifiState.Reason.PEER_CHANGED.message:reason.message);return;
-                }
+                if(!checkSelected())return;
                 if(result<0){
                     boolean exhausted=health.failure();
                     if(started&&exhausted){finish("Relay unavailable after "+RelayHealth.MAX_FAILURES+" consecutive probes; VPN stopped. Reconnect explicitly.");return;}

@@ -100,10 +100,17 @@ internal sealed interface Payload {
     }
 }
 
+/** Diagnostic only; never authorizes pairing or a downgrade. */
+enum class CompanionProtocolNotice { NONE, INCOMPATIBLE, UNCONFIRMED }
+internal class ProtocolNegotiationException(val notice: CompanionProtocolNotice, cause: IOException? = null) :
+    IOException(if (notice == CompanionProtocolNotice.INCOMPATIBLE) "Companion protocol incompatible"
+        else "AUH4 authentication unconfirmed", cause)
+
 internal object Wire {
     const val SERVICE_TYPE = "_aurahud._tcp."
     private const val MAGIC = 0x41554831 // AUH1
     private const val SNAPSHOT_MAGIC = 0x41554832 // AUH2
+    internal const val VERSION_REJECTED = 0x415548ff // diagnostic only, not a successful protocol magic
     private const val AUXILIARY_MAGIC = 0x41554834 // AUH4: same pinned TLS/AH1, ordered one-shot IDs; no AUH3 fallback
     const val MAX_NOTIFICATIONS = 24
     private const val MAX = 256 * 1024 // bounded full snapshot (24 * max modified-UTF record)
@@ -114,15 +121,36 @@ internal object Wire {
         snapshotProtocol: Boolean = false, auxiliaryProtocol: Boolean = false) {
         require(secret.size == 32)
         val magic = if (auxiliaryProtocol) AUXILIARY_MAGIC else if (snapshotProtocol) SNAPSHOT_MAGIC else MAGIC
-        output.writeInt(magic)
-        output.write(secret)
-        output.flush()
-        if (input.readInt() != magic) throw IOException("Authentication rejected")
+        val reply = try {
+            output.writeInt(magic)
+            output.write(secret)
+            output.flush()
+            input.readInt()
+        } catch (e: IOException) {
+            // An older pinned server may just close. EOF is NOT proof of a
+            // version mismatch (wrong credentials/transport can look identical).
+            if (auxiliaryProtocol) throw ProtocolNegotiationException(CompanionProtocolNotice.UNCONFIRMED, e)
+            throw e
+        }
+        if (reply != magic) {
+            if (auxiliaryProtocol) throw ProtocolNegotiationException(
+                if (reply == VERSION_REJECTED) CompanionProtocolNotice.INCOMPATIBLE else CompanionProtocolNotice.UNCONFIRMED)
+            throw IOException("Authentication rejected")
+        }
     }
     fun authenticateServer(input: DataInputStream, output: DataOutputStream,
         snapshotProtocol: Boolean = false, auxiliaryProtocol: Boolean = false, approve: (ByteArray) -> Boolean) {
         val magic = if (auxiliaryProtocol) AUXILIARY_MAGIC else if (snapshotProtocol) SNAPSHOT_MAGIC else MAGIC
-        if (input.readInt() != magic) throw IOException("Protocol mismatch")
+        val offered = input.readInt()
+        if (offered != magic) {
+            if (auxiliaryProtocol && offered ushr 8 == 0x415548 && (offered and 255) in 0x31..0x39) {
+                // Refuse known AUH-family incompatible versions before reading
+                // or approving a secret. A legacy client may ignore this marker.
+                runCatching { output.writeInt(VERSION_REJECTED); output.flush() }
+                throw ProtocolNegotiationException(CompanionProtocolNotice.INCOMPATIBLE)
+            }
+            throw IOException("Protocol mismatch")
+        }
         val candidate = ByteArray(32)
         input.readFully(candidate)
         val accepted = try { approve(candidate) } finally { candidate.fill(0) }

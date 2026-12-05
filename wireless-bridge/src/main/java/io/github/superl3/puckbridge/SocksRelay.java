@@ -21,14 +21,18 @@ final class SocksRelay implements Closeable {
     private final Dialer dialer;
     private final byte[] user, password;
     private final Set<Closeable> sockets = new HashSet<>();
-    private final ExecutorService pool = Executors.newCachedThreadPool();
+    static final int DATA_LIMIT = 64, HEALTH_HEADROOM = 8, AUTH_LIMIT = DATA_LIMIT + HEALTH_HEADROOM;
+    // Accept worker, admission workers, and at most three workers per data
+    // session. Spare slots permit retiring pumps to unwind after permit release.
+    static final int WORKER_LIMIT = 1 + AUTH_LIMIT + 3 * DATA_LIMIT + 8;
+    private final ThreadPoolExecutor pool = new ThreadPoolExecutor(0, WORKER_LIMIT,
+            60L, TimeUnit.SECONDS, new SynchronousQueue<>());
     private final ScheduledThreadPoolExecutor reaper = new ScheduledThreadPoolExecutor(1);
     { reaper.setRemoveOnCancelPolicy(true); }
     private final Set<UdpSession> udpSessions = ConcurrentHashMap.newKeySet();
     private final Object reaperLock = new Object();
     private ScheduledFuture<?> reapTask;
     private static final long UDP_IDLE = TimeUnit.MINUTES.toNanos(2);
-    static final int DATA_LIMIT = 64, AUTH_LIMIT = 8;
     static final long HALF_CLOSE_MS = 30_000L;
     private final Semaphore permits = new Semaphore(DATA_LIMIT);
     // Health and authentication do not compete with the HEV data-session budget.
@@ -63,13 +67,15 @@ final class SocksRelay implements Closeable {
         if (local.isAnyLocalAddress() || this.user.length == 0 || this.password.length == 0)
             throw new IllegalArgumentException("specific address and credentials required");
         server = new ServerSocket();
-        try { server.bind(new InetSocketAddress(local, port), 32); }
+        try { server.bind(new InetSocketAddress(local, port), AUTH_LIMIT); }
         catch (IOException e) { server.close(); throw e; }
         pool.execute(this::accept);
     }
 
     int port() { return server.getLocalPort(); }
     int activeDataSessions(){return DATA_LIMIT-permits.availablePermits();}
+    int activeHandshakes(){return AUTH_LIMIT-handshakes.availablePermits();}
+    int peakWorkers(){return pool.getLargestPoolSize();}
 
     private synchronized <T extends Closeable> T track(T socket) throws IOException {
         if (closed) { socket.close(); throw new IOException("relay stopped"); }

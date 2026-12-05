@@ -39,11 +39,41 @@ class AuxiliaryRegressionTest {
             DataOutputStream(accepted), auxiliaryProtocol = true) { approved++; Wire.same(secret, it) }
         assertArrayEquals(byteArrayOf(0x41,0x55,0x48,0x34), accepted.toByteArray())
         val old = output.toByteArray().apply { this[3] = 0x33 }
-        assertThrows(IOException::class.java) {
-            Wire.authenticateServer(DataInputStream(ByteArrayInputStream(old)), DataOutputStream(ByteArrayOutputStream()),
+        val oldInput = ByteArrayInputStream(old)
+        val reject = ByteArrayOutputStream()
+        val mismatch = assertThrows(ProtocolNegotiationException::class.java) {
+            Wire.authenticateServer(DataInputStream(oldInput), DataOutputStream(reject),
                 auxiliaryProtocol = true) { approved++; true }
         }
+        assertEquals(CompanionProtocolNotice.INCOMPATIBLE, mismatch.notice)
+        assertEquals(32, oldInput.available()) // no old-version secret even read
+        assertEquals(Wire.VERSION_REJECTED, DataInputStream(reject.toByteArray().inputStream()).readInt())
+        val received = assertThrows(ProtocolNegotiationException::class.java) {
+            Wire.authenticateClient(DataInputStream(reject.toByteArray().inputStream()),
+                DataOutputStream(ByteArrayOutputStream()), secret, auxiliaryProtocol = true)
+        }
+        assertEquals(CompanionProtocolNotice.INCOMPATIBLE, received.notice)
         assertEquals(1, approved)
+
+    }
+
+    @Test fun olderServerSilentCloseIsUnconfirmedAndNeverDowngrades() {
+        val secret = ByteArray(32) { 7 }
+        val sent = ByteArrayOutputStream()
+        val failure = assertThrows(ProtocolNegotiationException::class.java) {
+            Wire.authenticateClient(DataInputStream(ByteArray(0).inputStream()),
+                DataOutputStream(sent), secret, auxiliaryProtocol = true)
+        }
+        assertEquals(CompanionProtocolNotice.UNCONFIRMED, failure.notice)
+        assertEquals(36, sent.size())
+        assertEquals(0x41554834, DataInputStream(sent.toByteArray().inputStream()).readInt())
+        val unknown = ByteArrayOutputStream().also { DataOutputStream(it).writeInt(0x12345678) }
+        assertThrows(IOException::class.java) {
+            Wire.authenticateServer(DataInputStream(unknown.toByteArray().inputStream()),
+                DataOutputStream(ByteArrayOutputStream()), auxiliaryProtocol = true) {
+                fail("unrecognized magic reached secret approval");false
+            }
+        }
     }
 
     @Test fun offerIsBoundedAndNotReplayedOrAcceptedTwice() {

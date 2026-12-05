@@ -23,4 +23,35 @@ final class LocalWifiRecovery {
         if(expired(now)||scans>=3||(scans>0&&now-lastScan<SCAN_INTERVAL_MS))return false;
         scans++;lastScan=now;return true;
     }
+    /** N12 optional beacon augments, but does not replace, the previously
+     * approved exact-network N11 recovery path. No fallback on a rejected proof.
+     * A transition can never extend the original 180-second deadline. */
+    static final class Plan{
+        static final long LONG_WINDOW_MS=180_000L;
+        enum Decision { WAIT, READY, FALLBACK, REJECT, EXPIRED }
+        private final long lostAt;
+        private boolean beacon;
+        private LocalWifiRecovery window;
+        private String cause="";
+        Plan(long now,boolean configured){
+            lostAt=now;beacon=configured;
+            window=new LocalWifiRecovery(now,configured?LONG_WINDOW_MS:WINDOW_MS);
+        }
+        boolean beacon(){return beacon;}
+        LocalWifiRecovery window(){return window;}
+        String cause(){return cause;}
+        Decision result(long now,RecoveryBeacon.Result result,boolean foreground){
+            if(window.expired(now))return Decision.EXPIRED;
+            if(!beacon)return Decision.WAIT; // a late callback cannot restart or authorize recovery
+            if(result==RecoveryBeacon.Result.REJECTED)return Decision.REJECT;
+            if(result==RecoveryBeacon.Result.WAITING)return Decision.WAIT;
+            if(result==RecoveryBeacon.Result.READY)return foreground?Decision.READY:Decision.WAIT;
+            // Availability failure, not proof failure. Exact saved WPA2 specifier,
+            // foreground restriction, Android approval, and AUH4 pin still required.
+            beacon=false;
+            cause="BT_RECOVERY_"+result.name()+"; EXACT_WIFI_FALLBACK";
+            window=new LocalWifiRecovery(now,Math.min(WINDOW_MS,LONG_WINDOW_MS-(now-lostAt)));
+            return Decision.FALLBACK;
+        }
+    }
 }

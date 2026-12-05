@@ -1,5 +1,7 @@
 package io.github.superl3.aurahud.phone
 
+import io.github.superl3.aurahud.transport.wire.CompanionProtocolNotice
+
 import android.Manifest
 import android.app.AlertDialog
 import android.content.Intent
@@ -52,6 +54,11 @@ class NConnectionActivity : ComponentActivity() {
         override fun run() {
             if (!foreground) return
             status.text = BridgeLink.phoneStatus() + "\nDiscovery: " + BridgeLink.phoneDiscoveryStatus() + "\nAUH4: " + PhoneLink.state.name + " / " + PhoneLink.connectionStep +
+                (when(PhoneLink.protocolNotice){
+                    CompanionProtocolNotice.INCOMPATIBLE -> "\n"+t("Protocol mismatch. Update both apps.", "프로토콜 불일치. 양쪽 앱을 업데이트하세요.")
+                    CompanionProtocolNotice.UNCONFIRMED -> "\n"+t("AUH4 authentication unconfirmed. Check pairing and both app versions.", "AUH4 인증 미확인. 페어링과 양쪽 앱 버전을 확인하세요.")
+                    CompanionProtocolNotice.NONE -> ""
+                }) +
                 "\n" + t("Pairing: ", "페어링: ") + if (PhoneLink.saved(this@NConnectionActivity)) t("saved", "저장됨") else t("not saved", "미등록")
             start.isEnabled = !BridgeLink.phoneStopping()
             band.isEnabled = !BridgeLink.phoneRunning() && !BridgeLink.phoneStopping()
