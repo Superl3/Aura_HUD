@@ -92,20 +92,20 @@ private class SingleServerIdentity(
 
 internal object Tls {
     private const val LEGACY_ALIAS = "aurahud.puck.tls.v1"
-    private const val ALIAS = "aurahud.puck.tls.v2"
+    private const val RSA_RAW_ALIAS = "aurahud.puck.tls.v2"
+    private const val ALIAS = "aurahud.puck.tls.v3"
     private fun store() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
-    /** Fresh enrollment may create v2. A saved pin can only select its existing identity. */
+    /** Fresh enrollment may create v3 (EC P-256). A saved pin can only select its existing identity. */
     @Synchronized fun identity(expectedPin: ByteArray? = null): Pair<SSLContext, ByteArray> {
         val ks = store()
         if (expectedPin == null && !ks.containsAlias(ALIAS)) {
-            KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_RSA, "AndroidKeyStore").apply {
+            KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore").apply {
                 initialize(KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
-                    .setKeySize(2048)
+                    .setAlgorithmParameterSpec(java.security.spec.ECGenParameterSpec("secp256r1"))
                     // Conscrypt signs a digest it has already constructed (raw signing).
                     // Keep the key in AndroidKeyStore; do not weaken certificate pinning.
                     .setDigests(KeyProperties.DIGEST_NONE, KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA384, KeyProperties.DIGEST_SHA512)
-                    .setSignaturePaddings(KeyProperties.SIGNATURE_PADDING_RSA_PKCS1, KeyProperties.SIGNATURE_PADDING_RSA_PSS)
                     .setCertificateSubject(X500Principal("CN=AuraHUD Puck"))
                     .setCertificateNotBefore(Date(System.currentTimeMillis() - 86_400_000))
                     .setCertificateNotAfter(Date(System.currentTimeMillis() + 315_360_000_000L))
@@ -113,7 +113,7 @@ internal object Tls {
             }.generateKeyPair()
         }
         val loaded = store()
-        val available = listOf(ALIAS, LEGACY_ALIAS).mapNotNull { alias ->
+        val available = listOf(ALIAS, RSA_RAW_ALIAS, LEGACY_ALIAS).mapNotNull { alias ->
             (loaded.getCertificate(alias) as? X509Certificate)?.let { alias to Wire.fingerprint(it.encoded) }
         }.toMap()
         val selected = selectIdentityAlias(ALIAS, expectedPin, available)
@@ -124,7 +124,7 @@ internal object Tls {
         val key = loaded.getKey(selected, null) as? java.security.PrivateKey
             ?: throw IOException("TLS signing key unavailable")
         val pin = Wire.fingerprint(chain.first().encoded)
-        // Explicit alias selection avoids presenting a legacy certificate when both keys exist.
+        // Explicit alias selection avoids presenting a legacy certificate when multiple keys exist.
         val manager = SingleServerIdentity(selected, key, chain)
         val ctx = SSLContext.getInstance("TLS").apply { init(arrayOf<KeyManager>(manager), null, null) }
         return ctx to pin
@@ -132,7 +132,7 @@ internal object Tls {
     @Synchronized fun clearIdentity() {
         val ks = store()
         var failure: Exception? = null
-        for (alias in listOf(ALIAS, LEGACY_ALIAS)) {
+        for (alias in listOf(ALIAS, RSA_RAW_ALIAS, LEGACY_ALIAS)) {
             try { ks.deleteEntry(alias) } catch (e: Exception) { failure = e }
         }
         failure?.let { throw it }
