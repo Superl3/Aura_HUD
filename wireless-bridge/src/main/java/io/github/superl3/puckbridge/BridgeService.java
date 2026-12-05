@@ -19,7 +19,10 @@ public final class BridgeService extends Service {
     static volatile boolean wifiReady, cellularReady;
     private final ExecutorService validationWorker=Executors.newSingleThreadExecutor();
     private final Runnable validateTask=this::validateCellular;
-    private boolean validationInFlight, frameworkValidated;
+    private boolean validationInFlight;
+    static volatile String uplinkMode="OFF";
+    private volatile UplinkPolicy.Mode mode=UplinkPolicy.Mode.CELLULAR;
+    private ConnectivityManager.NetworkCallback defaultGuard;
     private int cellularEpoch, validationFailures;
     private long cellularDeadline;
     private long groupDeadline, createDeadline;
@@ -59,7 +62,8 @@ public final class BridgeService extends Service {
     @Override public int onStartCommand(Intent i,int flags,int id) {
         if(i!=null && "STOP".equals(i.getAction())) {status="Stopped"; stopSelf();return START_NOT_STICKY;}
         if(running){
-            if(i!=null && "INTERNET_ON".equals(i.getAction())) enableInternet();
+            if(i!=null && "INTERNET_ON".equals(i.getAction())) enableInternet(UplinkPolicy.Mode.CELLULAR);
+            if(i!=null && "INTERNET_CURRENT_ON".equals(i.getAction())) enableInternet(UplinkPolicy.Mode.CURRENT);
             if(i!=null && "INTERNET_OFF".equals(i.getAction())) disableInternet("Internet sharing off");
             return START_NOT_STICKY;
         }
@@ -96,19 +100,35 @@ public final class BridgeService extends Service {
         }catch(Exception e){fatal("Startup: "+e.getClass().getSimpleName());}
         return START_NOT_STICKY;
     }
-    private void enableInternet(){
+    private boolean defaultVpn(){
+        Network active=cm==null?null:cm.getActiveNetwork();
+        NetworkCapabilities caps=active==null?null:cm.getNetworkCapabilities(active);
+        return caps!=null&&caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
+    }
+    private boolean eligible(Network n,NetworkCapabilities caps,UplinkPolicy.Mode selected){
+        if(n==null||caps==null||cm==null)return false;
+        return UplinkPolicy.eligible(selected,caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR),
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN),caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED),
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL),defaultVpn(),n.equals(cm.getActiveNetwork()));
+    }
+    private void enableInternet(UplinkPolicy.Mode requested){
         if(stopping||internetRequested||!running)return;
-        internetRequested=true; cellularDeadline=SystemClock.elapsedRealtime()+60000;
-        cellularStage="Requesting cellular"; relayStage="Waiting for cellular";
-        try {
+        if(requested==UplinkPolicy.Mode.CELLULAR&&defaultVpn()){
+            status="Phone VPN active; cellular-only sharing not started. Choose current Internet or stop phone VPN yourself.";
+            cellularStage=status;return;
+        }
+        mode=requested;uplinkMode=mode.name();
+        internetRequested=true;cellularDeadline=SystemClock.elapsedRealtime()+60000;
+        cellularStage="Requesting "+uplinkMode;relayStage="Waiting for selected uplink";
+        try{
             callback=new ConnectivityManager.NetworkCallback(){
                 @Override public void onAvailable(Network n){handler.post(()->{
                     if(stopping||!internetRequested||callback!=this)return;
-                    // requestNetwork selects the cellular network; never use the default Wi-Fi.
                     if(!n.equals(mobile)){
-                        if(mobile!=null)dropRelay("Cellular network changed");
+                        if(mobile!=null)dropRelay("Selected uplink changed");
                         mobile=n;cellularEpoch++;validationInFlight=false;validationFailures=0;
-                        frameworkValidated=false;validated=false;cellularReady=false;
+                        validated=false;cellularReady=false;handler.removeCallbacks(validateTask);
                         cellularDeadline=SystemClock.elapsedRealtime()+60000;
                     }
                     observeCellular(n,cm.getNetworkCapabilities(n));
@@ -118,28 +138,42 @@ public final class BridgeService extends Service {
                 });}
                 @Override public void onLost(Network n){handler.post(()->{
                     if(stopping||!internetRequested||callback!=this||!n.equals(mobile))return;
-                    cellularEpoch++;mobile=null;validated=false;frameworkValidated=false;cellularReady=false;validationInFlight=false;
-                    handler.removeCallbacks(validateTask);cellularStage="모바일 데이터 연결 끊김 · 복구 대기";
-                    cellularDeadline=SystemClock.elapsedRealtime()+60000;dropRelay("Cellular lost; waiting for recovery");
+                    cellularEpoch++;mobile=null;validated=false;cellularReady=false;validationInFlight=false;
+                    handler.removeCallbacks(validateTask);cellularStage="Selected uplink lost";
+                    cellularDeadline=SystemClock.elapsedRealtime()+60000;dropRelay("Selected uplink lost; waiting for recovery");
                     schedulePoll(1000);
                 });}
                 @Override public void onUnavailable(){handler.post(()->{
-                    if(!stopping&&internetRequested&&callback==this){cellularStage="모바일 데이터 요청 실패";disableInternet("Cellular unavailable. Check mobile data and SIM.");}
+                    if(!stopping&&internetRequested&&callback==this)disableInternet("Selected uplink unavailable");
                 });}
             };
-            cm.requestNetwork(new NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(),callback);
+            if(mode==UplinkPolicy.Mode.CURRENT)cm.registerDefaultNetworkCallback(callback);
+            else{
+                // Do not silently bypass an independently configured phone VPN.
+                defaultGuard=new ConnectivityManager.NetworkCallback(){
+                    private void check(){handler.post(()->{
+                        if(defaultGuard==this&&internetRequested&&mode==UplinkPolicy.Mode.CELLULAR&&defaultVpn())
+                            disableInternet("Phone VPN activated; cellular-only sharing stopped");
+                    });}
+                    @Override public void onAvailable(Network n){check();}
+                    @Override public void onCapabilitiesChanged(Network n,NetworkCapabilities c){check();}
+                };
+                cm.registerDefaultNetworkCallback(defaultGuard);
+                cm.requestNetwork(new NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(),callback);
+            }
             schedulePoll(0);
-        } catch(RuntimeException e){disableInternet("Cellular request failed");}
+        }catch(RuntimeException e){disableInternet("Uplink request failed: "+e.getClass().getSimpleName());}
     }
     private void disableInternet(String reason){
-        internetRequested=false; cellularEpoch++; mobile=null; validated=false;
-        frameworkValidated=false; cellularReady=false; validationInFlight=false;
-        handler.removeCallbacks(validateTask);
-        ConnectivityManager.NetworkCallback old=callback; callback=null;
+        internetRequested=false;uplinkMode="OFF";cellularEpoch++;mobile=null;validated=false;
+        cellularReady=false;validationInFlight=false;handler.removeCallbacks(validateTask);
+        ConnectivityManager.NetworkCallback old=callback,guard=defaultGuard;callback=null;defaultGuard=null;
         if(cm!=null&&old!=null)try{cm.unregisterNetworkCallback(old);}catch(RuntimeException ignored){}
-        dropRelay(reason); cellularStage=reason; relayStage="Off";
+        if(cm!=null&&guard!=null)try{cm.unregisterNetworkCallback(guard);}catch(RuntimeException ignored){}
+        dropRelay(reason);cellularStage=reason;relayStage="Off";
     }
     private void groupReady(){
         if(local==null||profile==null||!wifiReady)return;
@@ -156,40 +190,48 @@ public final class BridgeService extends Service {
         Rendezvous old=rendezvous;rendezvous=null;if(old!=null)old.close();
     }
     private void observeCellular(Network n,NetworkCapabilities caps){
-        if(caps==null||!caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)||!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)){
+        if(mode==UplinkPolicy.Mode.CELLULAR&&defaultVpn()){
+            disableInternet("Phone VPN active; cellular-only sharing stopped");return;
+        }
+        if(!eligible(n,caps,mode)){
             if(validated)cellularDeadline=SystemClock.elapsedRealtime()+60000;
-            validated=false;frameworkValidated=false;cellularReady=false;cellularStage="셀룰러 인터넷 대기";dropRelay("Cellular Internet capability missing");return;
+            cellularEpoch++;validationInFlight=false;validated=false;cellularReady=false;handler.removeCallbacks(validateTask);
+            cellularStage="Selected uplink not eligible";dropRelay(cellularStage);return;
         }
-        boolean os=caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
-        if(os){frameworkValidated=true;validated=true;cellularReady=true;cellularStage="모바일 데이터 연결됨";handler.removeCallbacks(validateTask);maybeStart();return;}
-        if(frameworkValidated||(validated&&caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL))){
-            frameworkValidated=false;validated=false;cellularReady=false;dropRelay("Cellular validation lost");
-            cellularDeadline=SystemClock.elapsedRealtime()+60000;validationFailures=0;
+        if(validated&&!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)){
+            validated=false;cellularReady=false;dropRelay("Selected uplink validation lost");
+            cellularDeadline=SystemClock.elapsedRealtime()+60000;
         }
-        if(caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)){
-            cellularStage="모바일 데이터 로그인/인증 필요";handler.removeCallbacks(validateTask);return;
-        }
-        if(validated){cellularStage="모바일 데이터 연결됨 (직접 검사)";maybeStart();return;}
-        cellularStage="모바일 데이터 인터넷 확인 중";
-        if(!validationInFlight&&!handler.hasCallbacks(validateTask))handler.postDelayed(validateTask,1500);
+        if(validated){maybeStart();return;}
+        cellularStage="Checking selected network sockets";
+        if(!validationInFlight&&!handler.hasCallbacks(validateTask))handler.postDelayed(validateTask,500);
     }
     private void validateCellular(){
-        if(stopping||validated||mobile==null||validationInFlight)return;
-        Network n=mobile;int epoch=cellularEpoch;validationInFlight=true;
+        if(stopping||!internetRequested||validated||mobile==null||validationInFlight)return;
+        Network n=mobile;UplinkPolicy.Mode selected=mode;int epoch=cellularEpoch;validationInFlight=true;
         validationWorker.execute(()->{
-            boolean ok=false;HttpURLConnection conn=null;
+            boolean ok=false;String phase="TCP_SOCKET";String diagnostic="";HttpURLConnection conn=null;
             try{
-                conn=(HttpURLConnection)n.openConnection(new URL("https://connectivitycheck.gstatic.com/generate_204"));
+                if(!eligible(n,cm.getNetworkCapabilities(n),selected))throw new IOException("Uplink changed");
+                try(Socket ignored=n.getSocketFactory().createSocket()){}
+                phase="UDP_BIND";
+                try(DatagramSocket d=new DatagramSocket(null)){n.bindSocket(d);d.bind(new InetSocketAddress(0));}
+                phase="HTTPS";
+                conn=(HttpURLConnection)n.openConnection(new URL("https://connectivitycheck.gstatic.com/generate_204"),java.net.Proxy.NO_PROXY);
                 conn.setConnectTimeout(5000);conn.setReadTimeout(5000);conn.setInstanceFollowRedirects(false);
-                ok=conn.getResponseCode()==204;
-            }catch(IOException|RuntimeException ignored){}finally{if(conn!=null)conn.disconnect();}
-            boolean pass=ok;handler.post(()->{
-                if(stopping||epoch!=cellularEpoch||!n.equals(mobile))return;
-                validationInFlight=false;
-                if(validated)return;
-                NetworkCapabilities current=cm.getNetworkCapabilities(n);
-                if(pass&&current!=null&&current.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)&&!current.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)){validated=true;cellularReady=true;cellularStage="모바일 데이터 연결됨 (직접 검사)";validationFailures=0;maybeStart();}
-                else{cellularStage="모바일 데이터 인터넷 확인 실패 ("+(++validationFailures)+")";handler.postDelayed(validateTask,Math.min(30000,3000L<<Math.min(validationFailures-1,3)));}
+                ok=conn.getResponseCode()==204;diagnostic=ok?"":"HTTPS_NON_204";
+            }catch(IOException|RuntimeException e){diagnostic=phase+"/"+e.getClass().getSimpleName();}
+            finally{if(conn!=null)conn.disconnect();}
+            boolean pass=ok;String reason=diagnostic;handler.post(()->{
+                if(stopping||!internetRequested||epoch!=cellularEpoch||selected!=mode||!n.equals(mobile))return;
+                validationInFlight=false;if(validated)return;
+                if(pass&&eligible(n,cm.getNetworkCapabilities(n),mode)){
+                    validated=true;cellularReady=true;cellularStage="Selected uplink verified";validationFailures=0;maybeStart();
+                }else{
+                    cellularStage="Uplink check failed: "+reason+" ("+(++validationFailures)+")";
+                    status=cellularStage;
+                    handler.postDelayed(validateTask,Math.min(30000,3000L<<Math.min(validationFailures-1,3)));
+                }
             });
         });
     }
@@ -197,7 +239,7 @@ public final class BridgeService extends Service {
         if(stopping)return;
         long now=SystemClock.elapsedRealtime();
         if(!wifiReady&&now>=groupDeadline){fatal("Wi-Fi Direct timeout: "+(lastWifiFailure.isEmpty()?wifiStage:lastWifiFailure));return;}
-        if(internetRequested&&!cellularReady&&now>=cellularDeadline){disableInternet("Mobile data timeout");}
+        if(internetRequested&&!cellularReady&&now>=cellularDeadline){disableInternet("Selected uplink timeout: "+cellularStage);}
         if(creating&&now>=createDeadline){creating=false;createEpoch++;retries++;lastWifiFailure="Group creation callback timeout";wifiStage="그룹 생성 응답 없음 · 재시도";retryAfter=now+1500;}
         if(polling){schedulePoll(1000);return;}
         polling=true;
@@ -277,23 +319,28 @@ public final class BridgeService extends Service {
         if(local==null||mobile==null||!validated||!wifiReady){relayStage="Wi-Fi 및 모바일 데이터 대기";return;}
         relayStage="인터넷 전달 서비스 시작 중";
         Network network=mobile;
+        UplinkPolicy.Mode selected=mode;
         EgressGate grant=new EgressGate();egress=grant;
         try{
             relay=new SocksRelay(local,1080,"puck",profile.token,new SocksRelay.Dialer(){
-                @Override public InetAddress resolve(String host)throws IOException{
+                private void allowed()throws IOException{
                     grant.requireOpen();
-                    InetAddress[] resolved=network.getAllByName(host);grant.requireOpen();
+                    if(!eligible(network,cm.getNetworkCapabilities(network),selected))throw new IOException("Selected uplink changed");
+                }
+                @Override public InetAddress resolve(String host)throws IOException{
+                    allowed();
+                    InetAddress[] resolved=network.getAllByName(host);allowed();
                     for(InetAddress ip:resolved)if(SocksRelay.publicDestination(ip))return ip;
                     throw new IOException("non-public/unsupported destination");
                 }
                 @Override public Socket connect(InetAddress ip,int port)throws IOException{
-                    grant.requireOpen();Socket s=grant.track(network.getSocketFactory().createSocket());
-                    try{s.connect(new InetSocketAddress(ip,port),10000);grant.requireOpen();return s;}
+                    allowed();Socket s=grant.track(network.getSocketFactory().createSocket());
+                    try{s.connect(new InetSocketAddress(ip,port),10000);allowed();return s;}
                     catch(IOException|RuntimeException e){s.close();throw e;}
                     finally{grant.untrack(s);}
                 }
                 @Override public Socket connectHost(String host,int port)throws IOException{
-                    grant.requireOpen();InetAddress[] choices=network.getAllByName(host);grant.requireOpen();
+                    allowed();InetAddress[] choices=network.getAllByName(host);allowed();
                     long deadline=SystemClock.elapsedRealtime()+9000;
                     IOException failure=new IOException("No public reachable address");
                     int attempts=0;
@@ -301,8 +348,8 @@ public final class BridgeService extends Service {
                         if(!SocksRelay.publicDestination(ip))continue;
                         long remaining=deadline-SystemClock.elapsedRealtime();
                         if(remaining<=0||attempts++>=3)break;
-                        grant.requireOpen();Socket s=grant.track(network.getSocketFactory().createSocket());
-                        try{s.connect(new InetSocketAddress(ip,port),(int)Math.min(3000,remaining));grant.requireOpen();return s;}
+                        allowed();Socket s=grant.track(network.getSocketFactory().createSocket());
+                        try{s.connect(new InetSocketAddress(ip,port),(int)Math.min(3000,remaining));allowed();return s;}
                         catch(IOException e){failure=e;s.close();}
                         catch(RuntimeException e){s.close();throw e;}
                         finally{grant.untrack(s);}
@@ -310,8 +357,8 @@ public final class BridgeService extends Service {
                     throw failure;
                 }
                 @Override public DatagramSocket udp()throws IOException{
-                    grant.requireOpen();DatagramSocket d=grant.track(new DatagramSocket(null));
-                    try{network.bindSocket(d);d.bind(new InetSocketAddress(0));grant.requireOpen();return d;}
+                    allowed();DatagramSocket d=grant.track(new DatagramSocket(null));
+                    try{network.bindSocket(d);d.bind(new InetSocketAddress(0));allowed();return d;}
                     catch(IOException|RuntimeException e){d.close();throw e;}
                     finally{grant.untrack(d);}
                 }

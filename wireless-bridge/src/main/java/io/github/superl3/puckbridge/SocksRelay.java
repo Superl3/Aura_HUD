@@ -31,6 +31,18 @@ final class SocksRelay implements Closeable {
     private volatile boolean closed;
     final AtomicLong tcp = new AtomicLong(), udp = new AtomicLong(), bytes = new AtomicLong(),
             rejected = new AtomicLong(), errors = new AtomicLong();
+    final AtomicLong authenticated=new AtomicLong(), tcpRequests=new AtomicLong(), udpRequests=new AtomicLong(),
+        healthRequests=new AtomicLong(), handshakeErrors=new AtomicLong(), egressErrors=new AtomicLong();
+    private volatile String lastFailure="none";
+    String diagnostics(){return "auth="+authenticated.get()+" reqTCP="+tcpRequests.get()+" reqUDP="+udpRequests.get()
+        +" health="+healthRequests.get()+" handshakeErr="+handshakeErrors.get()+" egressErr="+egressErrors.get()+" last="+lastFailure;}
+    private void failure(String phase, Exception e){
+        // Only phase/type. Never log peer, destination, password or payload.
+        lastFailure=phase+"/"+e.getClass().getSimpleName();
+        if(phase.equals("TCP_EGRESS")||phase.equals("UDP_EGRESS"))egressErrors.incrementAndGet();
+        else handshakeErrors.incrementAndGet();
+        errors.incrementAndGet();
+    }
 
     SocksRelay(InetAddress local, int port, String user, String password, Dialer dialer) throws IOException {
         this.local = local;
@@ -114,6 +126,7 @@ final class SocksRelay implements Closeable {
     }
 
     private void serve(Socket client) {
+        String phase="AUTH";
         try {
             client.setSoTimeout(10000);
             client.setTcpNoDelay(true);
@@ -121,24 +134,25 @@ final class SocksRelay implements Closeable {
             DataInputStream in = new DataInputStream(client.getInputStream());
             DataOutputStream out = new DataOutputStream(client.getOutputStream());
             if (!authenticate(in, out)) { rejected.incrementAndGet(); return; }
-            if (in.readUnsignedByte() != 5) return;
+            authenticated.incrementAndGet();phase="COMMAND";
+            if (in.readUnsignedByte() != 5) { rejected.incrementAndGet(); return; }
             int cmd = in.readUnsignedByte();
-            if (in.readUnsignedByte() != 0) return;
+            if (in.readUnsignedByte() != 0) { rejected.incrementAndGet(); return; }
             Target t;
             try { t = target(in); }
-            catch (IOException e) { reply(out, 8, local, 0); return; }
-            if (cmd == 1) connect(client, out, t);
-            else if (cmd == 3) associate(client, in, out);
-            else if (cmd == 0xf0) reply(out, 0, local, 0); // Authenticated local health check, no cellular I/O.
-            else reply(out, 7, local, 0);
-        } catch (IOException | RejectedExecutionException e) { if (!closed) errors.incrementAndGet(); }
+            catch (IOException e) { failure("TARGET",e);reply(out, 8, local, 0); return; }
+            if (cmd == 1) { tcpRequests.incrementAndGet();phase="TCP_EGRESS";connect(client, out, t); }
+            else if (cmd == 3) { udpRequests.incrementAndGet();phase="UDP_EGRESS";associate(client, in, out); }
+            else if (cmd == 0xf0) {healthRequests.incrementAndGet();reply(out, 0, local, 0);}
+            else {rejected.incrementAndGet();reply(out, 7, local, 0);}
+        } catch (IOException | RuntimeException e) { if (!closed) failure(phase,e); }
     }
     private void connect(Socket client, DataOutputStream out, Target t) throws IOException {
         Socket upstream;
         try {
             if (t.port == 0) throw new IOException("invalid port");
             upstream = track(dialer.connectHost(t.host,t.port));
-        } catch (IOException e) { reply(out, 4, local, 0); errors.incrementAndGet(); return; }
+        } catch (IOException | RuntimeException e) { failure("TCP_EGRESS",e);reply(out, 4, local, 0);return; }
         try {
             // A quiet direction is not an idle TCP connection. Let the client engine manage idle timeouts.
             client.setSoTimeout(0);

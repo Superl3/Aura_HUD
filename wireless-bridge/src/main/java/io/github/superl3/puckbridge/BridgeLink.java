@@ -41,11 +41,11 @@ public final class BridgeLink {
     public static String phoneRelayStats(){
         SocksRelay r=BridgeService.relay;
         return r==null?"Relay counters: off":"Relay TCP="+r.tcp.get()+" UDP="+r.udp.get()+" bytes="+r.bytes.get()
-            +" reject="+r.rejected.get()+" error="+r.errors.get();
+            +" reject="+r.rejected.get()+" error="+r.errors.get()+"\n"+r.diagnostics();
     }
     public static String phoneStatus(){
         return BridgeService.status + "\nWi-Fi: " + (phoneLocalReady()?"Group/address ready":"Not ready")
-            + "\nCellular: " + (BridgeService.cellularReady?"Validated":BridgeService.internetRequested?"Waiting":"Off")
+            + "\nUplink: " + BridgeService.uplinkMode + " / " + (BridgeService.cellularReady?"Verified":BridgeService.internetRequested?BridgeService.cellularStage:"Off")
             + "\nInternet relay: " + (phoneRelayReady()?"Listening; Puck internet unverified":"Not listening")+"\n"+phoneRelayStats();
     }
     public static String phoneProfile(){return phoneLocalReady()?BridgeService.pairingCode:null;}
@@ -54,6 +54,10 @@ public final class BridgeLink {
     public static void setInternet(Context c,boolean enabled){
         if(!phoneRunning())throw new IllegalStateException("Local group not started");
         c.startService(new Intent(c,BridgeService.class).setAction(enabled?"INTERNET_ON":"INTERNET_OFF"));
+    }
+    public static void shareCurrentInternet(Context c){
+        if(!phoneRunning())throw new IllegalStateException("Local group not started");
+        c.startService(new Intent(c,BridgeService.class).setAction("INTERNET_CURRENT_ON"));
     }
     public static final class EndpointHint {
         public final Inet4Address address,source; public final int port;

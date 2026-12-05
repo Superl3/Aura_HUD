@@ -34,4 +34,24 @@ public class SocksRelayTest {
             }
         }
     }
+    @Test public void refusedEgressIsDistinguishedFromAuthentication() throws Exception {
+        InetAddress local=InetAddress.getLoopbackAddress();
+        try(SocksRelay relay=new SocksRelay(local,0,"puck","secret",new SocksRelay.Dialer(){
+            public InetAddress resolve(String h)throws IOException {throw new UnknownHostException();}
+            public Socket connect(InetAddress a,int p)throws IOException {throw new IOException();}
+            public DatagramSocket udp()throws IOException {throw new IOException();}
+        });Socket c=new Socket(local,relay.port())){
+            c.setSoTimeout(4000);
+            DataInputStream in=new DataInputStream(c.getInputStream());DataOutputStream out=new DataOutputStream(c.getOutputStream());
+            out.write(new byte[]{5,1,2});out.flush();assertEquals(5,in.readUnsignedByte());assertEquals(2,in.readUnsignedByte());
+            out.writeByte(1);out.writeByte(4);out.writeBytes("puck");out.writeByte(6);out.writeBytes("secret");out.flush();
+            assertEquals(1,in.readUnsignedByte());assertEquals(0,in.readUnsignedByte());
+            out.write(new byte[]{5,1,0,1,1,1,1,1,1,(byte)187});out.flush();
+            assertEquals(5,in.readUnsignedByte());assertEquals(4,in.readUnsignedByte());
+            assertEquals(1,relay.authenticated.get());assertEquals(1,relay.tcpRequests.get());
+            assertEquals(1,relay.egressErrors.get());assertEquals(0,relay.handshakeErrors.get());
+            assertTrue(relay.diagnostics().contains("TCP_EGRESS/UnknownHostException"));
+            assertFalse(relay.diagnostics().contains("secret"));
+        }
+    }
 }

@@ -25,6 +25,7 @@ class NConnectionActivity : ComponentActivity() {
     private lateinit var pairing: TextView
     private lateinit var start: Button
     private lateinit var internet: Button
+    private lateinit var currentInternet: Button
     private var busy = false
     private var foreground = false
     private var epoch = 0L
@@ -53,6 +54,7 @@ class NConnectionActivity : ComponentActivity() {
             start.text = if (BridgeLink.phoneRunning()) t("Stop local connection", "로컬 연결 종료") else t("Start local connection", "로컬 연결 시작")
             internet.text = if (BridgeLink.phoneInternetRequested()) t("Stop Internet sharing only", "인터넷 공유만 종료") else t("Enable Internet sharing", "인터넷 공유 시작")
             internet.isEnabled = BridgeLink.phoneLocalReady()
+            currentInternet.isEnabled = BridgeLink.phoneLocalReady() && !BridgeLink.phoneInternetRequested()
             handler.postDelayed(this, 1000)
         }
     }
@@ -91,8 +93,16 @@ class NConnectionActivity : ComponentActivity() {
         internet=ui.button(vpn,t("Enable Internet sharing", "인터넷 공유 시작")) {
             if(BridgeLink.phoneInternetRequested()) runCatching { BridgeLink.setInternet(this,false) }
             else AlertDialog.Builder(this).setTitle(t("Share mobile Internet?", "모바일 인터넷 공유?"))
-                .setMessage(t("Enable an authenticated SOCKS relay on the private group. Puck requires separate Android VPN consent. No manual proxy settings.", "전용 그룹에서 인증된 SOCKS 중계를 활성화합니다. Puck에서 Android VPN 승인도 필요합니다. 수동 프록시 설정은 없습니다."))
+                .setMessage(t("Use mobile data only. If a phone VPN is active, this mode will not bypass it. A small HTTPS connectivity check is made. Puck requires separate Android VPN consent. No manual proxy settings.", "모바일 데이터만 사용합니다. 스마트폰 VPN이 켜져 있으면 우회하지 않습니다. 작은 HTTPS 연결 확인을 수행하며 Puck에서 별도 VPN 승인이 필요합니다. 수동 프록시 설정은 없습니다."))
                 .setPositiveButton(android.R.string.ok) { _,_->runCatching { BridgeLink.setInternet(this,true) }.onFailure { message(t("Relay start failed", "중계 시작 실패")) } }
+                .setNegativeButton(android.R.string.cancel,null).show()
+        }
+        currentInternet=ui.button(vpn,t("Share current phone Internet", "스마트폰 현재 인터넷 공유")){
+            if(BridgeLink.phoneInternetRequested())return@button
+            AlertDialog.Builder(this).setTitle(t("Share current phone Internet?", "현재 인터넷을 공유할까요?"))
+                .setMessage(t("Use the phone's current Internet, including its existing VPN or Wi-Fi. This is not mobile-only. The selected route is checked explicitly; there is no silent fallback. A small HTTPS connectivity check is made.",
+                    "현재 스마트폰 인터넷을 공유합니다. 기존 VPN 또는 Wi-Fi를 포함하며 모바일 데이터 전용은 아닙니다. 선택한 경로를 검사하고 임의로 다른 경로를 사용하지 않습니다. 작은 HTTPS 연결 확인을 수행합니다."))
+                .setPositiveButton(android.R.string.ok){_,_->runCatching{BridgeLink.shareCurrentInternet(this)}.onFailure{message(t("Relay start failed","중계 시작 실패"))}}
                 .setNegativeButton(android.R.string.cancel,null).show()
         }
         val advanced=ui.card(t("Recovery", "복구"))
