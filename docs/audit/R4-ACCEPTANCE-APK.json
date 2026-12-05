@@ -1,0 +1,29 @@
+{
+  "source_sha": "6ca1f5d20e5a03a3d2efc33a10cc261bc775484e",
+  "profile": "default debug; explicit auraS7Signing=true; existing local historical Android test signer only",
+  "ci_run": 47553467321,
+  "ci_pr_run": 47553517995,
+  "hev": "exact clean Linux CI artifact imported with unchanged provenance receipt; verified original inputs and outputs, local APK verify-apk passed",
+  "signer_scope": "local S7 compatibility candidate, NOT release key; current installed production cert/version not verified",
+  "installed": false,
+  "artifacts": [
+    {
+      "name": "AuraHUD-puck-default.apk",
+      "package": "io.github.superl3.aurahud",
+      "versionCode": 16,
+      "size": 59925157,
+      "sha256": "1bd7c7a505c006292666fd4885f978447d94386e68005530be6226af20dade88",
+      "cert_sha256": "dee8e80a12db624063c399a96536bfde366ec0211c51d824479f480e2f38d678",
+      "badging": "package: name='io.github.superl3.aurahud' versionCode='16' versionName='0.5.1-r3-review' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16'"
+    },
+    {
+      "name": "AuraHUD-phone.apk",
+      "package": "io.github.superl3.aurahud.phone",
+      "versionCode": 16,
+      "size": 7570207,
+      "sha256": "9eb97b867bab611e4c71f79e146ce78934eddd7c05db96ba09f8744f0ea14c28",
+      "cert_sha256": "dee8e80a12db624063c399a96536bfde366ec0211c51d824479f480e2f38d678",
+      "badging": "package: name='io.github.superl3.aurahud.phone' versionCode='16' versionName='0.5.1-r3-review-companion' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16'"
+    }
+  ]
+}

@@ -1,0 +1,69 @@
+{
+  "AuraHUD-puck": {
+    "id": 15946753266,
+    "zip_digest": "sha256:bf05d453f8d3b54656caab87d0d9d3d9123b1c91c2e4d2a22dddbf9c8acc9319",
+    "zip_size": 23230630,
+    "apk_sha256": "a05605b78a2bfb1ec0bd774b6ad8cab08652208100549f8a97d0eca3ea32791c",
+    "apk_size": 59925157
+  },
+  "AuraHUD-phone": {
+    "id": 15947032280,
+    "zip_digest": "sha256:09d4e5fdc2b5ebea2a0712f4ddacc491afeec5d6f2805f834968e2104d62399d",
+    "zip_size": 2587901,
+    "apk_sha256": "10428d223e4da54780cac4946e28dcdde7a5c5d8fd682340ef278de12eed16bb",
+    "apk_size": 7570207
+  },
+  "AuraHUD-puck-natural-trial": {
+    "id": 15946619605,
+    "zip_digest": "sha256:142c65e2e41659bf657546ea85180ae1f1a4c0c4373fe77bd62852aaac05f075",
+    "zip_size": 23233044,
+    "apk_sha256": "68e8f959c33f63dd24c15ab75db4ea763f4b24a36f4b97128f04b2ffe7edf408",
+    "apk_size": 59925169
+  },
+  "integration-evidence": {
+    "id": 15946474824,
+    "zip_digest": "sha256:d3e21cc903ac109516ea595e82cc5763ff96a94dd321237630e1ecb863664556",
+    "zip_size": 17918
+  },
+  "unit-test-results": {
+    "id": 15946802958,
+    "zip_digest": "sha256:3e84b3ab8723fa2fc1a6cf8686e832ce8c592abf31022be588ffe3b6407ac89b",
+    "zip_size": 202430,
+    "counts": [
+      409,
+      0,
+      0,
+      0
+    ]
+  },
+  "integrated-r2-loopbacks": {
+    "id": 15946392953,
+    "zip_digest": "sha256:a281bb59ecb7967a2f1064273423e8f0736b6d6388c9087edea4fda099abb38f",
+    "zip_size": 37864,
+    "counts": [
+      104,
+      0,
+      0,
+      0
+    ]
+  },
+  "R2-media-diagnostic": {
+    "id": 15946882817,
+    "zip_digest": "sha256:023db1a3a3c8d0bf9264f6c51db6a38da6fd9c38670daac11b054706d17b3546",
+    "zip_size": 18760783,
+    "apk_sha256": "650952c6332b4be1edb954c65b3ecdc6ae63f83c31bdac87ab272f8e1329338b",
+    "apk_size": 46674050
+  },
+  "hev": {
+    "receipt_sha256": "fbb429665a7a5382d134e79bb15982cb11a50758d8ad83c4ca238eb77fb2dd84",
+    "source_sha": "6ca1f5d20e5a03a3d2efc33a10cc261bc775484e",
+    "upstream": "0a05221275a51a884d93328c55fc2fbc9e9b6974",
+    "ndk": "29.0.14206865",
+    "verified_same_source_ci_outputs": true
+  },
+  "production_source_sha": "6ca1f5d20e5a03a3d2efc33a10cc261bc775484e",
+  "push_run": 47553467321,
+  "pr_run": 47553517995,
+  "push_conclusion": "success",
+  "pr_conclusion": "success"
+}

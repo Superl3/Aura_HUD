@@ -1,5 +1,7 @@
 # AuraHUD
 
+**R4 acceptance candidate:** Start with [S7.md](S7.md) and [R4 acceptance](docs/audit/R4-ACCEPTANCE.md). R4 audit and reviewed S7 media correction integrated; focused standalone media diagnostic passed on Puck. Exact production CI passed and local test-signed paired artifacts were built; current device compatibility and approved physical tests remain. Older R3/R2 entrypoints are historical.
+
 **R3 integrated review / S7 HOLD:** Start with [S7.md](S7.md) and [R3 integrated handoff](docs/audit/R3-INTEGRATION-HANDOFF.md). All four R3 repair lanes are integrated. This is not yet a release or approved full device candidate. Older audit/remediation instructions are historical.
 
 **R3 remediation intake / S7 HOLD:** Start with [R3-REMEDIATION.md](R3-REMEDIATION.md). The independently reviewed f626eaa source is preserved in the prior branch; this branch adds the independent report and targeted RM repairs, not a release or device candidate.
