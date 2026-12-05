@@ -1,0 +1,11 @@
+test_gateway_rejects_auto_response_or_transcription (test_gateway.GatewayTest.test_gateway_rejects_auto_response_or_tra
+test_ticket_auth_expiry_and_replay (test_gateway.GatewayTest.test_ticket_auth_expiry_and_replay) ... ok
+test_actual_loopback_websocket_auth_and_no_replay (test_gateway.RelayTest.test_actual_loopback_websocket_auth_and_no_re
+test_pcm_boundary_and_invalid_encoding (test_s7_low_impact.MediaGateTest.test_pcm_boundary_and_invalid_encoding) ... ok
+test_valid_jpeg_quota_and_untrusted_url (test_s7_low_impact.MediaGateTest.test_valid_jpeg_quota_and_untrusted_url) ...
+ok
+test_media_roundtrip_interrupt_tool_output_and_reopen (test_s7_low_impact.MediaRelayTest.test_media_roundtrip_interrupt
+test_provider_rate_limit_is_sanitized (test_s7_low_impact.MediaRelayTest.test_provider_rate_limit_is_sanitized) ... ok
+----------------------------------------------------------------------
+Ran 8 tests in 0.275s
+OK

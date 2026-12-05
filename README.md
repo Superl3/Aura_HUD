@@ -1,8 +1,8 @@
 # AuraHUD
 
-Independent, normally hidden HUD for XREAL Aura + Compute Puck. Managed Android XR Full Space, optical see-through, Korean and English. Not a launcher, DeX utility, system overlay or firmware mod.
+Independent, normally hidden HUD for XREAL Aura + Compute Puck. Native OpenXR (Managed explicit fallback), optical see-through, Korean and English. Not a launcher, DeX utility, system overlay or firmware mod.
 
-**Bootstrap:** the app currently renders a clearly labeled 2D mock harness, not an operational XR HUD. No real sensor or network access is enabled. All Aura/Puck capability claims require device evidence.
+**R2 frozen review snapshot (not a release):** Start with [AUDIT.md](AUDIT.md), not the historical bootstrap specifications below. This tree contains the integrated M3 media/AI implementation, N10 connectivity, and Product UI. The historical design documents are background only. Build and device evidence is scoped to exact commits and APKs; see the audit status matrix. Do not install this review snapshot or merge it into main for an audit.
 
 - [Scope](docs/PROJECT_SCOPE.md)
 - [Architecture](docs/ARCHITECTURE.md)
@@ -18,8 +18,6 @@ JDK 17, Gradle 9.6.0, Android SDK platform 36, build-tools 36.0.0. Use the pinne
 
 ```sh
 gradle --no-daemon testDebugUnitTest :app:assembleDebug :phone-companion:assembleDebug
-adb install -r app/build/outputs/apk/debug/app-debug.apk
-adb shell am start -n io.github.superl3.aurahud/.MainActivity
 ```
 
 CI builds separate debug APKs for Puck and phone. Debug signatures may differ between build machines; do not uninstall an existing app with data without consent. See the exact commit's Actions run for results. No secrets or real user data may enter this public repository.

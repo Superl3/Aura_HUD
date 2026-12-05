@@ -1,0 +1,22 @@
+{
+  "programs": [],
+  "stream_groups": [],
+  "streams": [
+    {
+      "codec_name": "h264",
+      "codec_type": "video",
+      "width": 1920,
+      "height": 1080,
+      "r_frame_rate": "30/1",
+      "avg_frame_rate": "27990000/932867",
+      "duration": "10.365189",
+      "nb_read_frames": "311"
+    }
+  ],
+  "format": {
+    "duration": "10.365189",
+    "size": "11462234"
+  },
+  "sha256": "d0344384612ae8d54cb23aa3028a6dedcb62c1f3f2302ed339cce0e28fc333f8",
+  "full_decode": "PASS"
+}
