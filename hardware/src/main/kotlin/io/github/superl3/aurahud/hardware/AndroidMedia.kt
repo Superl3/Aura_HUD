@@ -20,7 +20,6 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.*
-import java.util.concurrent.atomic.AtomicBoolean
 
 internal const val SAMPLE_RATE = 16000
 private const val CHANNEL = AudioFormat.CHANNEL_IN_MONO
@@ -39,8 +38,7 @@ internal class AndroidMedia(
     private val idle: (Long, Boolean) -> Unit,
     private val microphone: MicrophoneLeaseProvider
 ) {
-    // Camera remains independent of the shared process microphone arbiter.
-    private companion object { val cameraBusy = AtomicBoolean() }
+    // Legacy and P recording/AI capture use the same process camera owner.
     private val cameraManager get() = context.getSystemService(CameraManager::class.java)
     private val microphonePermission = android.Manifest.permission.RECORD_AUDIO
     private val cameraPermission = android.Manifest.permission.CAMERA
@@ -81,9 +79,7 @@ internal class AndroidMedia(
             { g -> idle(g,false) }, ::audioFrames)
     }
     val camera = object : CameraSource {
-        override fun frames(): Flow<CameraFrame> = leasedCapture(active, {
-            if (cameraBusy.compareAndSet(false,true)) AutoCloseable { cameraBusy.set(false) } else null
-        }, { permitted(cameraPermission) }, { g,s -> status(g,true,s) },
+        override fun frames(): Flow<CameraFrame> = leasedCapture(active, CameraOwnership::acquire, { permitted(cameraPermission) }, { g,s -> status(g,true,s) },
             { g -> idle(g,true) }, ::cameraFrames)
     }
 
