@@ -181,6 +181,64 @@ int main() {
         s.sample(11,true,true);
         CHECK(state.starts==2 && !state.head && state.hand && state.frames==1 && (state.present&1)==0);
     });
+    // R3-13: transient create/locate failures rearm only on successful new
+    // xrBeginSession. Same focus/cycle must not retry; cap two rearms.
+    scenario([](TrackingSampler& s) {
+        state.failCreateAt=2;
+        s.sample(10,true,true);
+        CHECK(!state.hand && state.creates==2);
+        s.suspend(); s.sample(11,true,true); // mere focus change
+        CHECK(!state.hand && state.creates==2);
+        s.suspend(); s.sessionBegan();
+        s.sample(12,true,true);
+        CHECK(state.hand && state.creates==4);
+        state.failLocateAt=state.locates+1;
+        s.sample(13,true,true);
+        s.sample(14,true,true);
+        CHECK(!state.hand && state.creates==4);
+        s.suspend(); s.sessionBegan();
+        s.sample(15,true,true);
+        CHECK(state.hand && state.creates==6);
+        state.failLocateAt=state.locates+1;
+        s.sample(16,true,true);
+        s.suspend(); s.sessionBegan();
+        s.sample(17,true,true);
+        CHECK(!state.hand && state.creates==6);
+    });
+    scenario([](TrackingSampler& s) {
+        state.failCreateAt=1; state.createError=XR_ERROR_FEATURE_UNSUPPORTED;
+        s.sample(10,true,true);
+        CHECK(!state.hand && state.creates==1);
+        s.suspend(); s.sessionBegan(); s.sample(11,true,true);
+        CHECK(!state.hand && state.creates==1);
+    });
+    scenario([](TrackingSampler& s) {
+        s.sample(10,true,true);
+        state.failLocateAt=state.locates+1;
+        state.failDestroyAt=1;
+        s.sample(11,true,true);
+        s.suspend(); s.sessionBegan(); s.sample(12,true,true);
+        CHECK(!state.hand && state.creates==2 && state.destroys==2);
+    });
+    scenario([](TrackingSampler& s) {
+        for (int i=0;i<3;++i) {
+            state.headError=XR_ERROR_TIME_INVALID;
+            s.sample(10+3*i,true,true);
+            s.sample(11+3*i,true,true);
+            CHECK(!state.head);
+            state.headError=XR_SUCCESS;
+            s.suspend(); s.sessionBegan();
+            s.sample(12+3*i,true,true);
+            CHECK(state.head==(i<2));
+        }
+    });
+    scenario([](TrackingSampler& s) {
+        state.headError=XR_ERROR_FUNCTION_UNSUPPORTED;
+        s.sample(10,true,true);
+        state.headError=XR_SUCCESS;
+        s.suspend(); s.sessionBegan(); s.sample(11,true,true);
+        CHECK(!state.head && state.hand);
+    });
     // Positive session-loss result must be terminal, as must actual errors.
     for(XrResult loss:{XR_SESSION_LOSS_PENDING,XR_ERROR_SESSION_LOST,XR_ERROR_INSTANCE_LOST}) {
         scenario([&](TrackingSampler& s) {

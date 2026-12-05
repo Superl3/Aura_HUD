@@ -7,9 +7,22 @@ template<class Handle> class OptionalHands {
     std::array<Handle,2> handles_{};
     bool supported_=false;
     bool quarantined_=false;
+    bool retryable_=false;
+    unsigned rearms_=0;
 public:
     void configure(bool supported) { supported_=supported; }
     bool supported() const { return supported_; }
+    void failureMayRetry(bool retryable) { retryable_=retryable; }
+    // Called only after a successful fresh xrBeginSession. Never resurrect
+    // unsupported capabilities or handles whose destruction is unconfirmed.
+    bool rearm() {
+        if (supported_ || quarantined_ || !retryable_ || rearms_>=2 ||
+            handles_[0] || handles_[1]) return false;
+        ++rearms_;
+        retryable_=false;
+        supported_=true;
+        return true;
+    }
     template<class Destroy> void suspend(Destroy destroy) {
         if (quarantined_) return;
         for (auto& h:handles_) {

@@ -29,8 +29,20 @@ class NativeHudHost(
         activity.setContentView(View(activity).apply { setBackgroundColor(Color.TRANSPARENT) })
         activity.lifecycle.addObserver(this)
     }
-    fun render(state: HudState, feedback: HudGestureFeedback? = null) {
-        if (!closed) native.render(presentation.page(state, feedback))
+    fun render(state: HudState, feedback: HudGestureFeedback? = null,
+               approvalPreview: HudApprovalPreview? = null) {
+        check(Looper.myLooper()==Looper.getMainLooper())
+        if (closed) return
+        val page=presentation.page(state, feedback)
+        native.render(page,approvalPreview?.takeIf { it.matches(state,page) })
+    }
+
+    /** Main only; synchronously queries the native submission boundary, not
+     * the CPU publish queue. No receipt for Managed/Mock or hidden/idle XR. */
+    fun approvalReceipt(preview: HudApprovalPreview): HudApprovalReceipt? {
+        check(Looper.myLooper()==Looper.getMainLooper())
+        return if (closed || !presentation.foreground || presentation.terminal) null
+            else native.approvalReceipt(preview)
     }
     fun setPlacement(placement: HudPlacement) {
         if (!closed && !presentation.terminal) native.updatePlacement(placement)

@@ -226,5 +226,107 @@ int main() {
     CHECK(linear==Pixels({0,55,255,255,128,28,0,128}));
     const auto& lut=srgbDecodeTable();
     for (int i=1;i<256;++i) CHECK(lut[i]>=lut[i-1]);
-    std::cout << "native mailbox/frame/lifecycle/optional tracking/color: PASS\n";
+    // R3-15: actual production mailbox, exact preview and continuity.
+    // A CPU publish, successful upload, or READY alone must never grant.
+    Mailbox approval;
+    auto run=approval.begin();
+    CHECK(approval.enter(run));
+    using C=std::chrono::steady_clock;
+    auto now=C::now();
+    auto at=[&](int ms){return now+std::chrono::milliseconds(ms);};
+    CHECK(approval.requestPreview(run,101));
+    CHECK(approval.publish(run,p,101));
+    UploadedRevision prompt;
+    prompt.record(approval.read(run));
+    CHECK(!approval.presentationReceipt(run,101,at(0)));
+    CHECK(!approval.presentationReceipt(run,102,at(0)));
+    // Runtime callback represents only successful xrEndFrame on focused layer.
+    approval.submitted(run,prompt.preview,prompt.hideEpoch,at(1));
+    auto receipt=approval.presentationReceipt(run,101,at(1));
+    CHECK(receipt>0);
+    CHECK(approval.publish(run,p,101)); // feedback redraw of exact prompt
+    approval.submitted(run,prompt.preview,prompt.hideEpoch,at(20));
+    CHECK(approval.presentationReceipt(run,101,at(20))==receipt);
+    // Focus loss/STOPPING/IDLE or shouldRender=false: immediately revoke.
+    approval.invalidatePresentation(run);
+    CHECK(!approval.presentationReceipt(run,101,at(21)));
+    approval.submitted(run,prompt.preview,prompt.hideEpoch,at(22));
+    auto restored=approval.presentationReceipt(run,101,at(22));
+    CHECK(restored>0 && restored!=receipt);
+    CHECK(!approval.presentationReceipt(run,101,at(273))); // stalled loop
+    approval.submitted(run,prompt.preview,prompt.hideEpoch,at(274));
+    auto afterStall=approval.presentationReceipt(run,101,at(274));
+    CHECK(afterStall>0 && afterStall!=restored);
+    // New approval ticket with identical text: declaration fences old upload.
+    CHECK(approval.requestPreview(run,102));
+    CHECK(!approval.read(run).pixels);
+    CHECK(!approval.publish(run,p,101));
+    CHECK(approval.publish(run,p,102));
+    approval.submitted(run,prompt.preview,prompt.hideEpoch,at(275));
+    CHECK(!approval.presentationReceipt(run,102,at(275)));
+    prompt.record(approval.read(run));
+    approval.submitted(run,prompt.preview,prompt.hideEpoch,at(276));
+    CHECK(approval.presentationReceipt(run,102,at(276))>0);
+    // Hide -> show with the same prompt ID cannot resurrect in-flight frame.
+    CHECK(approval.publish(run,nullptr,102));
+    CHECK(!approval.presentationReceipt(run,102,at(277)));
+    CHECK(approval.publish(run,p,102));
+    approval.submitted(run,prompt.preview,prompt.hideEpoch,at(278));
+    CHECK(!approval.presentationReceipt(run,102,at(278)));
+    prompt.record(approval.read(run));
+    approval.submitted(run,prompt.preview,prompt.hideEpoch,at(279));
+    CHECK(approval.presentationReceipt(run,102,at(279))>0);
+    CHECK(approval.requestPreview(run,0));
+    CHECK(approval.publish(run,p)); // ordinary nonapproval page
+    CHECK(!approval.presentationReceipt(run,102,at(280)));
+    CHECK(approval.requestPreview(run,103));
+    CHECK(approval.publish(run,p,103));
+    prompt.record(approval.read(run));
+    approval.cancel(run);
+    approval.submitted(run,prompt.preview,prompt.hideEpoch,at(281));
+    CHECK(!approval.presentationReceipt(run,103,at(281)));
+    approval.finish(run);
+    auto replacement=approval.begin();
+    CHECK(replacement!=run && approval.requestPreview(replacement,103));
+    CHECK(approval.publish(replacement,p,103));
+    approval.submitted(run,prompt.preview,prompt.hideEpoch,at(282));
+    CHECK(!approval.presentationReceipt(replacement,103,at(282)));
+    approval.finish(replacement);
+    // Actual end-frame boundary called by render(): injected return status,
+    // eligibility, and hide racing the call. No receipt until success returns.
+    Mailbox boundary;
+    auto bt=boundary.begin();
+    CHECK(boundary.enter(bt) && boundary.requestPreview(bt,201) && boundary.publish(bt,p,201));
+    UploadedRevision uploadedPreview;
+    uploadedPreview.record(boundary.read(bt));
+    CHECK(finishPresentedFrame(boundary,bt,uploadedPreview,true,[&] {
+        CHECK(!boundary.presentationReceipt(bt,201)); return 0;
+    },0)==0);
+    auto br=boundary.presentationReceipt(bt,201);
+    CHECK(br>0);
+    CHECK(finishPresentedFrame(boundary,bt,uploadedPreview,false,[&] {
+        CHECK(!boundary.presentationReceipt(bt,201)); return 0;
+    },0)==0);
+    CHECK(!boundary.presentationReceipt(bt,201));
+    CHECK(finishPresentedFrame(boundary,bt,uploadedPreview,true,[]{return -1;},0)==-1);
+    CHECK(!boundary.presentationReceipt(bt,201));
+    CHECK(finishPresentedFrame(boundary,bt,uploadedPreview,true,[]{return 3;},0)==3);
+    CHECK(!boundary.presentationReceipt(bt,201)); // positive non-success is not proof
+    CHECK(finishPresentedFrame(boundary,bt,uploadedPreview,true,[]{return 0;},0)==0);
+    CHECK(boundary.presentationReceipt(bt,201)!=br);
+    CHECK(finishPresentedFrame(boundary,bt,uploadedPreview,true,[&]{
+        CHECK(boundary.publish(bt,nullptr,201));
+        CHECK(boundary.publish(bt,p,201)); // hide->show during endFrame
+        return 0;
+    },0)==0);
+    CHECK(!boundary.presentationReceipt(bt,201));
+    uploadedPreview.record(boundary.read(bt));
+    CHECK(finishPresentedFrame(boundary,bt,uploadedPreview,true,[]{return 0;},0)==0);
+    bool endException=false;
+    try { finishPresentedFrame(boundary,bt,uploadedPreview,true,[]()->int{
+        throw std::runtime_error("endFrame");
+    },0); } catch(const std::runtime_error&) { endException=true; }
+    CHECK(endException && !boundary.presentationReceipt(bt,201));
+    boundary.finish(bt);
+    std::cout << "native mailbox/frame/lifecycle/optional tracking/color/approval: PASS\n";
 }

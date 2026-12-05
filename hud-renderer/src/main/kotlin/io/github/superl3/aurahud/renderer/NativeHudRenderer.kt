@@ -30,9 +30,11 @@ internal class NativeHudRenderer(
     private var terminal=false
     private var closed=false
     private var page: HudPage?=null
+    private var preview: HudApprovalPreview?=null
     private var placement=HudPlacement()
     private val cache=PageCache()
-    private val raster=LatestRaster<HudPage>()
+    private data class RasterPage(val page: HudPage,val previewId: Long)
+    private val raster=LatestRaster<RasterPage>()
     private val rasterWorker=Executors.newSingleThreadExecutor { task ->
         Thread(task,"AuraHUD-Raster")
     }
@@ -145,35 +147,59 @@ internal class NativeHudRenderer(
             if (foreground) attemptStart()
         } else fail(HudRendererInterruption.SESSION_ENDED)
     }
-    fun render(next: HudPage?) {
+    fun render(next: HudPage?, approvalPreview: HudApprovalPreview? = null) {
         page=if (foreground && !terminal && !closed) next else null
+        val requested=approvalPreview.takeIf { page!=null }
+        if (preview!==requested) {
+            preview=requested
+            // Sensitive preview replacement is a visibility barrier, even
+            // when the two tickets' text is identical.
+            raster.invalidate()
+            cache.reset()
+        }
         publishPage()
+    }
+    fun approvalReceipt(expected: HudApprovalPreview): HudApprovalReceipt? {
+        if (!foreground || stopping || terminal || closed || token==0L ||
+            page==null || preview!==expected) return null
+        return runCatching {
+            val serial=NativeBridge.presentationReceipt(token,expected.id)
+            if (serial>0) HudApprovalReceipt(expected.id,token,serial) else null
+        }.getOrNull() // JNI/runtime failure must never grant approval.
     }
     private fun publishPage() {
         if (token==0L || stopping || terminal || !cache.changed(page)) return
         try {
             if (!NativeBridge.active(token)) { raster.invalidate(); return }
+            val previewId=preview?.id ?: 0L
+            if (!NativeBridge.requestPreview(token,previewId)) {
+                if (NativeBridge.active(token)) fail(HudRendererInterruption.RUNTIME_FAILURE)
+                return
+            }
             val next=page
             if (next==null) {
                 // Hide is synchronous on Main. Old raster results cannot
                 // re-show a hidden page or cross a replacement native token.
                 raster.invalidate()
-                publishPixels(token,null)
+                publishPixels(token,null,previewId)
             } else {
                 val snapshot=next.copy(rows=next.rows.toList(),statusChips=next.statusChips.toList())
-                raster.offer(token,snapshot)?.let(::rasterize)
+                raster.offer(token,RasterPage(snapshot,previewId))?.let(::rasterize)
             }
         } catch (_: Throwable) { fail(HudRendererInterruption.RUNTIME_FAILURE) }
     }
-    private fun publishPixels(runToken: Long,pixels: ByteArray?) {
-        if (runToken!=token || stopping || terminal || !NativeBridge.active(runToken)) return
-        if (!NativeBridge.publish(runToken,pixels) && NativeBridge.active(runToken))
+    private fun publishPixels(runToken: Long,pixels: ByteArray?,previewId: Long) {
+        if (runToken!=token || stopping || terminal || !NativeBridge.active(runToken) ||
+            previewId!=(preview?.id ?: 0L)) return
+        if (!NativeBridge.publishPreview(runToken,pixels,previewId) && NativeBridge.active(runToken))
             fail(HudRendererInterruption.RUNTIME_FAILURE)
     }
-    private fun rasterize(work: LatestRaster.Work<HudPage>) {
+    private fun rasterize(work: LatestRaster.Work<RasterPage>) {
         rasterWorker.execute {
             val start=SystemClock.elapsedRealtimeNanos()
-            val result=runCatching { HudRaster.rgba(work.page) }
+            val result=runCatching {
+                HudRaster.rgba(work.page.page,requireCompleteBody=work.page.previewId!=0L)
+            }
             val micros=(SystemClock.elapsedRealtimeNanos()-start)/1000
             if (++rasterCount==1L || rasterCount%30==0L)
                 Log.i("AuraHudNative","RASTER count=$rasterCount us=$micros")
@@ -182,7 +208,8 @@ internal class NativeHudRenderer(
                 if (completed.publish && work.token==token && foreground && !stopping && !terminal && !closed) {
                     try {
                         // Ignore failure/results of a token already torn down.
-                        if (NativeBridge.active(work.token)) publishPixels(work.token,result.getOrThrow())
+                        if (NativeBridge.active(work.token))
+                            publishPixels(work.token,result.getOrThrow(),work.page.previewId)
                     } catch (_: Throwable) { fail(HudRendererInterruption.RUNTIME_FAILURE) }
                 }
                 if (!closed) completed.next?.let(::rasterize)
@@ -205,8 +232,7 @@ internal class NativeHudRenderer(
         epochSink=null
         ownership.pause()
         main.removeCallbacks(retry)
-        page=null
-        publishPage() // S5.2 transient pause must not prematurely requestExit.
+        render(null) // S5.2 transient pause must not prematurely requestExit.
     }
     fun stop() {
         pause()
@@ -227,6 +253,7 @@ internal class NativeHudRenderer(
         ownership.fail()
         main.removeCallbacks(retry)
         page=null
+        preview=null
         cache.reset()
         raster.invalidate()
         cancelWorker()

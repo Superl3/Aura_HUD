@@ -4,16 +4,36 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LatestRasterTest {
-    @Test fun burstKeepsOnlyOnePendingAndRejectsSupersededResult() {
+    @Test fun burstKeepsOnlyOnePendingAndPublishesCompletedVisibleWork() {
         val queue = LatestRaster<String>()
         val first = queue.offer(1, "first")!!
         for (i in 1..300) assertNull(queue.offer(1, "page$i"))
         val done = queue.complete(first)
-        assertFalse(done.publish)
+        assertTrue(done.publish)
         val latest = done.next!!
         assertEquals("page300", latest.page)
         assertTrue(queue.complete(latest).publish)
         assertFalse(queue.complete(first).publish)
+    }
+    @Test fun neverEndingUpdatesMakeProgressAtEveryWorkerCompletion() {
+        val queue = LatestRaster<Int>()
+        var running = queue.offer(1,0)!!
+        repeat(50) { round ->
+            for (i in 1..5) assertNull(queue.offer(1,round*5+i))
+            val done=queue.complete(running)
+            assertTrue(done.publish)
+            assertEquals(round*5+5,done.next!!.page)
+            running=done.next!!
+        }
+        assertTrue(queue.complete(running).publish)
+    }
+    @Test fun ownerChangeWithoutExplicitInvalidateIsAlsoFenced() {
+        val queue=LatestRaster<String>()
+        val first=queue.offer(1,"old")!!
+        assertNull(queue.offer(2,"replacement"))
+        val completion=queue.complete(first)
+        assertFalse(completion.publish)
+        assertTrue(queue.complete(completion.next!!).publish)
     }
     @Test fun hideAndReplacementFencePendingAndRunningWork() {
         val queue = LatestRaster<String>()

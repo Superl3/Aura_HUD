@@ -30,6 +30,8 @@ class TrackingSampler {
     PFN_xrLocateHandJointsEXT locate_=nullptr;
     hud::OptionalHands<XrHandTrackerEXT> hands_;
     bool headSupported_=false, started_=false;
+    bool headRetryable_=false;
+    unsigned headRearms_=0;
     int previousPermissions_=-1;
     std::int64_t previousEpoch_=-1;
     hud::LocalResetGate resetGate_;
@@ -80,6 +82,12 @@ class TrackingSampler {
         }
         return true;
     }
+    static bool transient(XrResult result) {
+        // Unsupported/invalid handle/validation errors never re-arm.
+        return result==XR_ERROR_TIME_INVALID || result==XR_ERROR_RUNTIME_FAILURE ||
+               result==XR_ERROR_LIMIT_REACHED || result==XR_ERROR_SESSION_NOT_RUNNING ||
+               result==XR_ERROR_SESSION_NOT_READY;
+    }
     bool destroyHand(XrHandTrackerEXT hand) {
         return optional(destroy_(hand),"xrDestroyHandTrackerEXT");
     }
@@ -89,7 +97,9 @@ class TrackingSampler {
             XrHandTrackerCreateInfoEXT info{XR_TYPE_HAND_TRACKER_CREATE_INFO_EXT};
             info.hand=i==0?XR_HAND_LEFT_EXT:XR_HAND_RIGHT_EXT;
             info.handJointSet=XR_HAND_JOINT_SET_DEFAULT_EXT;
-            return optional(create_(session_,&info,&tracker),"xrCreateHandTrackerEXT");
+            const auto result=create_(session_,&info,&tracker);
+            if (XR_FAILED(result)) hands_.failureMayRetry(transient(result));
+            return optional(result,"xrCreateHandTrackerEXT");
         },[&](auto hand) { return destroyHand(hand); });
     }
     template<typename T> bool function(XrInstance instance,const char* name,T& out) {
@@ -169,6 +179,18 @@ public:
         end();
         hands_.suspend([&](auto hand) { return destroyHand(hand); });
     }
+    void sessionBegan() {
+        // STOPPING already retired the old generation. Only a new successful
+        // begin can spend a retry; no per-frame or per-focus failure loop.
+        end();
+        if (!headSupported_ && local_ && headRetryable_ && headRearms_<2) {
+            ++headRearms_;
+            headRetryable_=false;
+            headSupported_=true;
+            LOG("HEAD_TRACKING_REARM attempt=%u",headRearms_);
+        }
+        if (hands_.rearm()) LOG("HAND_TRACKING_REARM");
+    }
     void referenceChange(XrTime changeTime) {
         end();
         resetGate_.change(changeTime);
@@ -206,7 +228,7 @@ public:
                 check(result,"xrLocateSpace VIEW in LOCAL");
             if (XR_FAILED(result) && !unchanged(lifecycleEpoch,mask)) { suspend(); return; }
             if (!optional(result,"xrLocateSpace VIEW in LOCAL")) {
-                end(); headSupported_=false; return;
+                end(); headRetryable_=transient(result); headSupported_=false; return;
             }
             present|=1;
             hud::packPose(flags,values,0,head.locationFlags,head.pose);
@@ -220,7 +242,9 @@ public:
                 locations.jointCount=static_cast<uint32_t>(joints.size());
                 locations.jointLocations=joints.data();
                 const bool located=hands_.locate(i,[&](auto hand) {
-                    return optional(locate_(hand,&info,&locations),"xrLocateHandJointsEXT");
+                    const auto result=locate_(hand,&info,&locations);
+                    if (XR_FAILED(result)) hands_.failureMayRetry(transient(result));
+                    return optional(result,"xrLocateHandJointsEXT");
                 },[&](auto hand) { return destroyHand(hand); });
                 if (!located) { end(); return; }
                 // The JNI callback rechecks permission and epoch before delivery.

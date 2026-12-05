@@ -241,6 +241,11 @@ int render(JNIEnv* env, jobject activity, std::int64_t token, jobject callbacks,
     XR(xrCreateReferenceSpace(r.session, &ref, &r.view));
     // Declared after Resources: LOCAL and hand trackers die before XR session/EGL.
     TrackingSampler tracking(env,callbacks);
+    // Revoke before tracking and XR resource destructors (which may block).
+    struct PresentationGuard {
+        std::int64_t token;
+        ~PresentationGuard() { mailbox.invalidatePresentation(token); }
+    } presentationGuard{token};
     tracking.initialize(r.instance,r.session,r.view,handExtension,handProperties.supportsHandTracking==XR_TRUE);
 
     XR(xrEnumerateSwapchainFormats(r.session,0,&count,nullptr));
@@ -276,7 +281,7 @@ int render(JNIEnv* env, jobject activity, std::int64_t token, jobject callbacks,
     quad.pose.orientation.w=1;
     hud::UploadedRevision uploaded;
     std::uint64_t frames=0, layers=0, uploads=0;
-    bool exitSent=false, focused=false, visible=false, runtimeLost=false;
+    bool exitSent=false, focused=false, visible=false, runtimeLost=false, approvalFocusKnown=false;
     hud::FrameMetrics metrics;
     auto elapsedNs=[](Clock::time_point from) {
         return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -304,6 +309,8 @@ int render(JNIEnv* env, jobject activity, std::int64_t token, jobject callbacks,
                 if (change->session == r.session) {
                     LOG("STATE %d", change->state);
                     const bool nowFocused=change->state==XR_SESSION_STATE_FOCUSED;
+                    approvalFocusKnown=nowFocused;
+                    if (!nowFocused) mailbox.invalidatePresentation(token);
                     auto lifecycle=hud::SessionEvent::Other;
                     switch (change->state) {
                     case XR_SESSION_STATE_READY: lifecycle=hud::SessionEvent::Ready; break;
@@ -324,6 +331,7 @@ int render(JNIEnv* env, jobject activity, std::int64_t token, jobject callbacks,
                         begin.primaryViewConfigurationType=viewConfig;
                         XR(xrBeginSession(r.session,&begin));
                         uploaded={};
+                        tracking.sessionBegan();
                     },[&] { XR(xrEndSession(r.session)); },
                     [&] { tracking.suspend(); },[&] { tracking.end(); });
                     if (disposition!=hud::SessionDisposition::Continue) {
@@ -338,9 +346,12 @@ int render(JNIEnv* env, jobject activity, std::int64_t token, jobject callbacks,
                 if (change->session==r.session && change->referenceSpaceType==XR_REFERENCE_SPACE_TYPE_LOCAL)
                     tracking.referenceChange(change->changeTime);
             } else if (event.type==XR_TYPE_EVENT_DATA_EVENTS_LOST) {
+                mailbox.invalidatePresentation(token);
+                approvalFocusKnown=false; // wait for an explicit FOCUSED event
                 // The runtime may have dropped a LOCAL change. Invalidate all prior neutral data.
                 tracking.suspend();
             } else if (event.type == XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING) {
+                mailbox.invalidatePresentation(token);
                 runtimeLost=true; done=true; break;
             }
             event={XR_TYPE_EVENT_DATA_BUFFER};
@@ -359,6 +370,7 @@ int render(JNIEnv* env, jobject activity, std::int64_t token, jobject callbacks,
             if (now >= exitDeadline) throw std::runtime_error("STOPPING timeout");
         }
         if (!r.cycle.running()) {
+            mailbox.invalidatePresentation(token);
             if (r.cycle.awaitingInitialReady() && now-started > std::chrono::seconds(45))
                 throw std::runtime_error("READY timeout");
             std::this_thread::sleep_for(std::chrono::milliseconds(r.cycle.awaitingInitialReady()?10:50)); continue;
@@ -366,11 +378,16 @@ int render(JNIEnv* env, jobject activity, std::int64_t token, jobject callbacks,
         XrFrameWaitInfo wi{XR_TYPE_FRAME_WAIT_INFO};
         XrFrameState fs{XR_TYPE_FRAME_STATE};
         auto phase=Clock::now();
-        XR(xrWaitFrame(r.session,&wi,&fs));
+        const auto waitResult=xrWaitFrame(r.session,&wi,&fs);
+        if (waitResult!=XR_SUCCESS || !fs.shouldRender || !approvalFocusKnown || exitSent)
+            mailbox.invalidatePresentation(token);
+        check(waitResult,"xrWaitFrame");
         metrics.wait.add(elapsedNs(phase));
         XrFrameBeginInfo fi{XR_TYPE_FRAME_BEGIN_INFO};
         phase=Clock::now();
-        XR(xrBeginFrame(r.session,&fi));
+        const auto beginResult=xrBeginFrame(r.session,&fi);
+        if (beginResult!=XR_SUCCESS) mailbox.invalidatePresentation(token);
+        check(beginResult,"xrBeginFrame");
         metrics.begin.add(elapsedNs(phase));
         ++frames;
         bool draw=false;
@@ -411,7 +428,11 @@ int render(JNIEnv* env, jobject activity, std::int64_t token, jobject callbacks,
         end.layerCount=draw?1:0;
         end.layers=draw?&layer:nullptr;
         phase=Clock::now();
-        XR(xrEndFrame(r.session,&end));
+        const bool approvalFrame=draw && !failed && focused && approvalFocusKnown && !exitSent &&
+                                 waitResult==XR_SUCCESS && beginResult==XR_SUCCESS;
+        const auto endResult=hud::finishPresentedFrame(mailbox,token,uploaded,approvalFrame,
+            [&] { return xrEndFrame(r.session,&end); },XR_SUCCESS);
+        check(endResult,"xrEndFrame");
         metrics.end.add(elapsedNs(phase));
         metrics.finish(draw,allowed,focused,fs.predictedDisplayPeriod);
         if (metrics.reportDue()) report();
@@ -448,18 +469,35 @@ Java_io_github_superl3_aurahud_renderer_NativeBridge_abandon(JNIEnv*, jobject, j
     // Only for thread-start failure before run() is entered.
     if (mailbox.enter(token)) mailbox.finish(token);
 }
-extern "C" JNIEXPORT jboolean JNICALL
-Java_io_github_superl3_aurahud_renderer_NativeBridge_publish(JNIEnv* env, jobject, jlong token, jbyteArray rgba) {
+namespace {
+jboolean publishPixels(JNIEnv* env,jlong token,jbyteArray rgba,jlong preview) {
     try {
-        if (!rgba) return mailbox.publish(token,nullptr);
+        if (!rgba) return mailbox.publish(token,nullptr,preview);
         if (env->GetArrayLength(rgba) != static_cast<jsize>(hud::byteCount)) return JNI_FALSE;
         auto data=mailbox.acquireWritable(token);
         if (!data) return JNI_FALSE;
         env->GetByteArrayRegion(rgba,0,static_cast<jsize>(data->size()),
                                 reinterpret_cast<jbyte*>(data->data()));
         if (env->ExceptionCheck()) return JNI_FALSE;
-        return mailbox.publish(token,std::move(data));
+        return mailbox.publish(token,std::move(data),preview);
     } catch (...) { return JNI_FALSE; }
+}
+}
+extern "C" JNIEXPORT jboolean JNICALL
+Java_io_github_superl3_aurahud_renderer_NativeBridge_publish(JNIEnv* env, jobject, jlong token, jbyteArray rgba) {
+    return publishPixels(env,token,rgba,0);
+}
+extern "C" JNIEXPORT jboolean JNICALL
+Java_io_github_superl3_aurahud_renderer_NativeBridge_requestPreview(JNIEnv*, jobject, jlong token,jlong preview) {
+    return mailbox.requestPreview(token,preview);
+}
+extern "C" JNIEXPORT jboolean JNICALL
+Java_io_github_superl3_aurahud_renderer_NativeBridge_publishPreview(JNIEnv* env,jobject,jlong token,jbyteArray rgba,jlong preview) {
+    return publishPixels(env,token,rgba,preview);
+}
+extern "C" JNIEXPORT jlong JNICALL
+Java_io_github_superl3_aurahud_renderer_NativeBridge_presentationReceipt(JNIEnv*,jobject,jlong token,jlong preview) {
+    return mailbox.presentationReceipt(token,preview);
 }
 extern "C" JNIEXPORT jboolean JNICALL
 Java_io_github_superl3_aurahud_renderer_NativeBridge_place(JNIEnv*, jobject, jlong token, jfloat y, jfloat scale) {
