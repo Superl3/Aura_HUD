@@ -2,6 +2,7 @@ package io.github.superl3.aurahud.systemcontrol
 
 import android.content.Context
 import android.media.AudioManager
+import android.media.AudioAttributes
 import android.os.PowerManager
 import android.provider.Settings
 import kotlinx.coroutines.Dispatchers
@@ -18,7 +19,8 @@ class AndroidSystemControl(context: Context) : SystemControlBackend {
         val volume = audio?.let {
             MediaVolume(it.getStreamVolume(AudioManager.STREAM_MUSIC),
                 it.getStreamMinVolume(AudioManager.STREAM_MUSIC),
-                it.getStreamMaxVolume(AudioManager.STREAM_MUSIC), it.isVolumeFixed)
+                it.getStreamMaxVolume(AudioManager.STREAM_MUSIC), it.isVolumeFixed,
+                it.isStreamMute(AudioManager.STREAM_MUSIC), expectedMediaOutputs(it))
         }
         val level = Settings.System.getInt(resolver, Settings.System.SCREEN_BRIGHTNESS, -1)
         val mode = Settings.System.getInt(resolver, Settings.System.SCREEN_BRIGHTNESS_MODE, -1)
@@ -26,6 +28,22 @@ class AndroidSystemControl(context: Context) : SystemControlBackend {
             ScreenBrightness(level, mode == Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC,
                 Settings.System.canWrite(appContext)) else null
         SystemSnapshot(volume, brightness, power?.currentThermalStatus)
+    }
+
+    private fun expectedMediaOutputs(manager: AudioManager): List<MediaOutputDevice>? {
+        return try {
+            val attributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()
+            manager.getAudioDevicesForAttributes(attributes)
+                .map { MediaOutputDevice(it.id, it.type) }.distinct()
+                .sortedWith(compareBy(MediaOutputDevice::id, MediaOutputDevice::type)).takeIf { it.isNotEmpty() }
+        } catch (_: SecurityException) {
+            null
+        } catch (_: IllegalArgumentException) {
+            null
+        } catch (_: UnsupportedOperationException) {
+            null
+        }
     }
 
     override suspend fun setMediaVolume(index: Int) {

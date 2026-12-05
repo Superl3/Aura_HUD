@@ -156,4 +156,84 @@ class SystemControlTest {
         assertEquals(listOf(11, 12), f.writeOrder)
         assertEquals(2, f.writes)
     }
+
+    @Test fun routeChangeCannotConfirmVolumeWrite() = runTest {
+        val f = Fake()
+        val before = listOf(MediaOutputDevice(3, 11))
+        f.state = f.state.copy(volume = f.state.volume!!.copy(expectedOutputDevices = before, muted = false))
+        f.onVolume = { f.state = f.state.copy(volume = f.state.volume!!.copy(
+            expectedOutputDevices = listOf(MediaOutputDevice(4, 2)))) }
+        val r = f.controller().execute(SystemCommand.SetMediaVolume(12))
+        assertEquals(ControlStatus.NOT_CONFIRMED, r.status)
+        assertEquals("media_output_route_changed", r.reason)
+        assertEquals(12, r.snapshot!!.volume!!.index)
+        assertEquals(1, f.writes)
+    }
+
+    @Test fun mutedNonzeroVolumeIsNotConfirmedOrAlreadySet() = runTest {
+        val f = Fake()
+        f.state = f.state.copy(volume = f.state.volume!!.copy(muted = true))
+        val c = f.controller()
+        assertEquals(ControlStatus.NOT_CONFIRMED, c.execute(SystemCommand.SetMediaVolume(15)).status)
+        assertEquals(1, f.writes)
+        f.onVolume = { f.state = f.state.copy(volume = f.state.volume!!.copy(muted = false)) }
+        assertEquals(ControlStatus.APPLIED_READBACK, c.execute(SystemCommand.SetMediaVolume(12)).status)
+    }
+
+    @Test fun systemActionsAreTypedAndOnlyRequested() = runTest {
+        val f = Fake()
+        val requested = mutableListOf<XrSystemAction>()
+        val actions = XrSystemActionExecutor { action, stillAllowed ->
+            assertTrue(stillAllowed())
+            requested += action
+            XrActionOutcome.REQUESTED
+        }
+        val c = SystemControlController(f, ControlAuthorization { true }, actions)
+        assertEquals(ControlStatus.REQUESTED, c.execute(SystemCommand.Recenter).status)
+        assertEquals(ControlStatus.REQUESTED, c.execute(SystemCommand.OpenLauncher).status)
+        assertEquals(ControlStatus.REQUESTED, c.execute(SystemCommand.OpenQuickSettings).status)
+        assertEquals(ControlStatus.NOT_VERIFIED, c.execute(SystemCommand.SetDimming(DimmingLevel.CLEAR)).status)
+        assertEquals(ControlStatus.NOT_VERIFIED, c.execute(SystemCommand.ArrangePanels).status)
+        assertEquals(listOf(XrSystemAction.RECENTER, XrSystemAction.LAUNCHER,
+            XrSystemAction.QUICK_SETTINGS), requested)
+        assertEquals(0, f.reads + f.writes + f.launches)
+    }
+
+    @Test fun deniedAndRevokedSystemActionsDoNotDispatch() = runTest {
+        val f = Fake()
+        var allowed = false
+        var entered = 0
+        var dispatched = 0
+        val actions = XrSystemActionExecutor { _, stillAllowed ->
+            entered++
+            allowed = false
+            if (stillAllowed()) {
+                dispatched++
+                XrActionOutcome.REQUESTED
+            } else XrActionOutcome.DENIED
+        }
+        val c = SystemControlController(f, ControlAuthorization { allowed }, actions)
+        assertEquals(ControlStatus.DENIED, c.execute(SystemCommand.Recenter).status)
+        assertEquals(0, entered)
+        allowed = true
+        assertEquals(ControlStatus.DENIED, c.execute(SystemCommand.OpenLauncher).status)
+        assertEquals(1, entered)
+        assertEquals(0, dispatched)
+    }
+
+    @Test fun systemActionFailuresRemainDistinct() = runTest {
+        val f = Fake()
+        val mappings = mapOf(
+            XrActionOutcome.PERMISSION_REQUIRED to ControlStatus.PERMISSION_REQUIRED,
+            XrActionOutcome.UNAVAILABLE to ControlStatus.UNAVAILABLE,
+            XrActionOutcome.NOT_VERIFIED to ControlStatus.NOT_VERIFIED,
+            XrActionOutcome.REJECTED to ControlStatus.NOT_CONFIRMED,
+        )
+        for ((outcome, status) in mappings) {
+            val c = SystemControlController(f, ControlAuthorization { true },
+                XrSystemActionExecutor { _, _ -> outcome })
+            assertEquals(status, c.execute(SystemCommand.Recenter).status)
+        }
+    }
+
 }

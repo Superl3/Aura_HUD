@@ -1,5 +1,7 @@
 # V — Aura system control handoff
 
+V2 update: read [V2-HANDOFF.md](V2-HANDOFF.md) for the optional accessibility adapter and explicit test-only modes. This V1 report is historical.
+
 Status: isolated Android library, host tests + stock-device read-only app probe.
 Not yet composed into the production app. V does not modify app/, core-contract/,
 hardware/, hud-renderer/, companion transport, or shared CI policy.
