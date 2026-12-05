@@ -35,6 +35,26 @@ public final class BridgeLink {
         Rendezvous r=BridgeService.rendezvous;return r==null?"OFF":r.diagnostics();
     }
     public static boolean phoneRunning(){return BridgeService.running;}
+    public static boolean phoneStopping(){return BridgeService.teardownPending;}
+    public static void saveRecoveryPeer(Context c,boolean phone,android.bluetooth.BluetoothDevice peer)throws Exception{
+        if(peer==null||peer.getBondState()!=android.bluetooth.BluetoothDevice.BOND_BONDED)throw new IllegalArgumentException("Bond required");
+        PairingProfile p=phone?PairingProfile.load(c,"phone"):profile(c);
+        if(p==null)throw new IllegalStateException("Pair first");
+        PairingProfile.saveRecoveryPeer(c,phone?"phone":"puck",p,peer.getAddress());
+        if(phone&&phoneRunning()&&!phoneStopping())c.startService(new Intent(c,BridgeService.class).setAction("RECOVERY_REFRESH"));
+        if(!phone)privateWifi.cancelBeaconRecovery();
+    }
+    public static void clearRecoveryPeer(Context c,boolean phone){
+        PairingProfile.clearRecoveryPeer(c,phone?"phone":"puck");
+        if(phone&&phoneRunning()&&!phoneStopping())c.startService(new Intent(c,BridgeService.class).setAction("RECOVERY_REFRESH"));
+        if(!phone)privateWifi.cancelBeaconRecovery();
+    }
+    public static boolean recoveryPeerConfigured(Context c,boolean phone){
+        try{
+            PairingProfile p=phone?PairingProfile.load(c,"phone"):profile(c);
+            return PairingProfile.recoveryPeer(c,phone?"phone":"puck",p)!=null;
+        }catch(Exception e){return false;}
+    }
     public static boolean phoneLocalReady(){return BridgeService.running && BridgeService.wifiReady && !BridgeService.pairingCode.isEmpty();}
     public static boolean phoneInternetRequested(){return BridgeService.internetRequested;}
     public static boolean phoneRelayReady(){return BridgeService.internetRequested && BridgeService.relay!=null;}
@@ -45,12 +65,16 @@ public final class BridgeLink {
     }
     public static String phoneStatus(){
         return BridgeService.status + "\nWi-Fi: " + (phoneLocalReady()?"Group/address ready":"Not ready")
+            + " / "+BridgeService.groupResult+(BridgeService.groupFrequency>0?" / "+BridgeService.groupFrequency+" MHz / clients="+BridgeService.groupClients:"")
             + "\nUplink: " + BridgeService.uplinkMode + " / " + (BridgeService.cellularReady?"Verified":BridgeService.internetRequested?BridgeService.cellularStage:"Off")
-            + "\nUplink result: "+BridgeService.uplinkNotice+"\nInternet relay: " + (phoneRelayReady()?"Listening; Puck internet unverified":"Not listening")+"\n"+phoneRelayStats();
+            + "\nBT recovery: "+BridgeService.recoveryStatus()+"\nUplink result: "+BridgeService.uplinkNotice+"\nInternet relay: " + (phoneRelayReady()?"Listening; Puck internet unverified":"Not listening")+"\n"+phoneRelayStats();
     }
     public static String phoneProfile(){return phoneLocalReady()?BridgeService.pairingCode:null;}
-    public static void startPhone(Context c){c.startForegroundService(new Intent(c,BridgeService.class).setAction("LOCAL_START"));}
-    public static void stopPhone(Context c){c.stopService(new Intent(c,BridgeService.class));}
+    public static void startPhone(Context c,boolean compatibility){
+        if(phoneRunning()||phoneStopping())throw new IllegalStateException("Group busy");
+        c.startForegroundService(new Intent(c,BridgeService.class).setAction("LOCAL_START").putExtra("compatibility",compatibility));
+    }
+    public static void stopPhone(Context c){if(phoneRunning()&&!phoneStopping())c.startService(new Intent(c,BridgeService.class).setAction("STOP"));}
     public static void setInternet(Context c,boolean enabled){
         if(!phoneRunning())throw new IllegalStateException("Local group not started");
         c.startService(new Intent(c,BridgeService.class).setAction(enabled?"INTERNET_ON":"INTERNET_OFF"));
@@ -131,13 +155,14 @@ public final class BridgeLink {
         return false;
     }
     public static boolean nativeAvailable(){return NativeTunnel.available();}
+    public static String vpnAvailability(Context c,InetAddress peer){
+        if(privateWifi.active())return VpnWifiState.Reason.APP_ONLY.message;
+        VpnWifiState.Reason reason=WifiIdentity.vpnState(c,profile(c),peer==null?null:peer.getHostAddress());
+        return peer==null&&reason==VpnWifiState.Reason.READY?VpnWifiState.Reason.NO_AUTH.message:reason.message;
+    }
     public static boolean approvedPeer(Context c,InetAddress peer){
-        PairingProfile p=profile(c);
-        ConnectivityManager cm=c.getSystemService(ConnectivityManager.class);
-        if(p==null||peer==null||cm==null||privateWifi.active())return false;
-        int matches=0;
-        for(Network n:cm.getAllNetworks())if(peer.equals(WifiIdentity.currentHost(c,n,p)))matches++;
-        return matches==1;
+        return !privateWifi.active()&&peer!=null&&
+            WifiIdentity.vpnState(c,profile(c),peer.getHostAddress())==VpnWifiState.Reason.READY;
     }
     public static void startVpn(Context c,InetAddress peer){
         if(!approvedPeer(c,peer))throw new IllegalStateException("Private authenticated peer unavailable");

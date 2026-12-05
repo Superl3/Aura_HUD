@@ -23,9 +23,9 @@ public final class PuckVpnService extends VpnService {
     private PairingProfile activeProfile;
     private String approvedHost;
     private ParcelFileDescriptor tun;
-    private boolean stopping, started, probing, manual, foreground;
+    private boolean stopping, started, probing, foreground;
     private int generation;
-    private int failedProbes, wifiRetries;
+    private final RelayHealth health=new RelayHealth();
     private long lastRx;
     private Network bound;
     private final Runnable healthTask=this::healthCheck;
@@ -41,7 +41,12 @@ public final class PuckVpnService extends VpnService {
     }
     private void healthCheck(){
         if(stopping||wifi==null)return;
-        if(started&&failedProbes==0)try{
+        VpnWifiState.Reason reason=WifiIdentity.vpnState(this,profile,approvedHost);
+        java.net.Inet4Address host=WifiIdentity.currentHost(this,wifi,profile);
+        if(reason!=VpnWifiState.Reason.READY||host==null||!approvedHost.equals(host.getHostAddress())){
+            finish(reason==VpnWifiState.Reason.READY?VpnWifiState.Reason.PEER_CHANGED.message:reason.message);return;
+        }
+        if(started&&health.failures()==0)try{
             long[] stats=NativeTunnel.stats();
             if(stats!=null&&stats.length==4&&stats[3]>lastRx){lastRx=stats[3];scheduleHealth(60000);return;}
         }catch(Throwable ignored){}
@@ -69,75 +74,58 @@ public final class PuckVpnService extends VpnService {
             profile=PairingProfile.load(this,"puck");
             if(profile==null||!profile.modern())throw new IllegalStateException("No approved profile");
             if(!NativeTunnel.available())throw new IllegalStateException("Native engine unavailable");
-            manual=true; // The user-approved saved local Wi-Fi is independent from VPN.
             cm=getSystemService(ConnectivityManager.class);
             requestWifi();
-            main.postDelayed(()->{if(!stopping&&!started)finish("VPN startup timeout");},60000);
+            main.postDelayed(()->{if(!stopping&&!started){
+                VpnWifiState.Reason reason=WifiIdentity.vpnState(this,profile,approvedHost);
+                finish(reason==VpnWifiState.Reason.READY?"Phone relay startup timeout":reason.message);
+            }},60000);
             // Network callbacks drive initial connection and recovery.
         }catch(Exception e){finish("VPN startup: "+e.getClass().getSimpleName());}
         return START_NOT_STICKY;
     }
     private void requestWifi(){
         if(stopping)return;
-        if(callback!=null)try{cm.unregisterNetworkCallback(callback);}catch(RuntimeException ignored){}
-        wifi=null; main.removeCallbacks(healthTask);generation++;
-        int epoch=generation;
-        NetworkRequest.Builder b=new NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-                .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
-        if(!manual)b.setNetworkSpecifier(new WifiNetworkSpecifier.Builder().setSsid(profile.ssid).setWpa2Passphrase(profile.pass).build());
+        int epoch=++generation;
+        NetworkRequest request=new NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build();
         class WifiCallback extends ConnectivityManager.NetworkCallback {
             WifiCallback(){super();}
             @android.annotation.TargetApi(31) WifiCallback(int flags){super(flags);}
             private void selected(Network n){
                 if(stopping||epoch!=generation)return;
+                VpnWifiState.Reason reason=WifiIdentity.vpnState(PuckVpnService.this,profile,approvedHost);
+                if(reason!=VpnWifiState.Reason.READY){
+                    if(wifi!=null)finish(reason.message);
+                    else{state="wifi_wait";publish(reason.message);}
+                    return;
+                }
                 java.net.Inet4Address host=WifiIdentity.currentHost(PuckVpnService.this,n,profile);
                 if(host==null||!approvedHost.equals(host.getHostAddress())){
                     if(n.equals(wifi))finish("Private peer changed; reconnect explicitly");
                     return;
                 }
                 if(n.equals(wifi))return;
-                if(wifi!=null){finish("Ambiguous private Wi-Fi; reconnect explicitly");return;}
+                if(wifi!=null){finish(VpnWifiState.Reason.AMBIGUOUS.message);return;}
                 activeProfile=profile.withHost(host.getHostAddress());
-                wifi=n;failedProbes=0;wifiRetries=0;state="auth";publish("Checking phone relay");probe();
+                wifi=n;health.success();state="auth";publish("Checking phone relay");probe();
             }
-            @Override public void onAvailable(Network n){
-                if(!manual)main.post(()->selected(n));
-                else main.post(()->{if(stopping||epoch!=generation)return;if(WifiIdentity.matches(PuckVpnService.this,n,cm.getNetworkCapabilities(n),profile.ssid))selected(n);});
-            }
-            @Override public void onCapabilitiesChanged(Network n,NetworkCapabilities caps){
-                if(manual)main.post(()->{
-                    if(stopping||epoch!=generation)return;
-                    if(WifiIdentity.matches(PuckVpnService.this,n,caps,profile.ssid))selected(n);
-                    else if(n.equals(wifi)&&caps.getTransportInfo() instanceof WifiInfo&&!WifiIdentity.redacted(((WifiInfo)caps.getTransportInfo()).getSSID())){
-                        finish("Paired Wi-Fi identity changed; reconnect explicitly");
-                    }
-                });
-            }
-            @Override public void onLinkPropertiesChanged(Network n,LinkProperties lp){
-                if(manual)main.post(()->{
-                    if(stopping||epoch!=generation)return;
-                    if(WifiIdentity.matches(PuckVpnService.this,n,cm.getNetworkCapabilities(n),profile.ssid))selected(n);
-                    else if(n.equals(wifi))finish("Private Wi-Fi identity lost; reconnect explicitly");
-                });
-            }
+            @Override public void onAvailable(Network n){main.post(()->selected(n));}
+            @Override public void onCapabilitiesChanged(Network n,NetworkCapabilities caps){main.post(()->selected(n));}
+            @Override public void onLinkPropertiesChanged(Network n,LinkProperties lp){main.post(()->selected(n));}
             @Override public void onLost(Network n){main.post(()->{
-                if(stopping||epoch!=generation||!n.equals(wifi))return;
-                wifi=null; main.removeCallbacks(healthTask); finish("Wi-Fi lost; VPN stopped. Reconnect explicitly.");
-            });}
-            @Override public void onUnavailable(){main.post(()->{
                 if(stopping||epoch!=generation)return;
-                manual=true;state="wifi_setup";publish("Direct request failed; use saved Wi-Fi with prefilled credentials");
-                requestWifi();
+                if(n.equals(wifi)){wifi=null;main.removeCallbacks(healthTask);finish("Wi-Fi lost; VPN stopped. Reconnect explicitly.");}
+                else if(wifi==null)publish(WifiIdentity.vpnState(PuckVpnService.this,profile,approvedHost).message);
             });}
         }
-        callback=Build.VERSION.SDK_INT>=31&&manual?new WifiCallback(ConnectivityManager.NetworkCallback.FLAG_INCLUDE_LOCATION_INFO):new WifiCallback();
+        callback=Build.VERSION.SDK_INT>=31?new WifiCallback(ConnectivityManager.NetworkCallback.FLAG_INCLUDE_LOCATION_INFO):new WifiCallback();
         try{
-            state=manual?"wifi_wait":"wifi_request";
-            if(manual)cm.registerNetworkCallback(b.build(),callback);
-            else cm.requestNetwork(b.build(),callback,20000);
-            publish(manual?"Waiting for matching saved Wi-Fi":"Requesting paired DIRECT Wi-Fi; approve system prompt");
-        }catch(RuntimeException e){finish("Wi-Fi request: "+e.getClass().getSimpleName());}
+            state="wifi_wait";
+            cm.registerNetworkCallback(request,callback);
+            publish(WifiIdentity.vpnState(this,profile,approvedHost).message);
+        }catch(RuntimeException e){finish("Wi-Fi observation unavailable: "+e.getClass().getSimpleName());}
     }
     private void probe(){
         if(stopping||wifi==null)return;
@@ -155,12 +143,19 @@ public final class PuckVpnService extends VpnService {
                 probing=false;
                 if(stopping)return;
                 if(epoch!=generation||!target.equals(wifi)){if(wifi!=null)scheduleHealth(0);return;}
-                if(result<0){
-                    if(started){finish("Relay lost; VPN stopped. Reconnect explicitly.");return;}
-                    failedProbes++;state="relay_wait";publish("Phone relay unavailable; retrying ("+failedProbes+")");
-                    scheduleHealth(Math.min(60000,2000L << Math.min(failedProbes-1,5)));return;
+                VpnWifiState.Reason reason=WifiIdentity.vpnState(this,profile,approvedHost);
+                java.net.Inet4Address currentHost=WifiIdentity.currentHost(this,target,profile);
+                if(reason!=VpnWifiState.Reason.READY||currentHost==null||!approvedHost.equals(currentHost.getHostAddress())){
+                    finish(reason==VpnWifiState.Reason.READY?VpnWifiState.Reason.PEER_CHANGED.message:reason.message);return;
                 }
-                failedProbes=0;lastProbe=result;
+                if(result<0){
+                    boolean exhausted=health.failure();
+                    if(started&&exhausted){finish("Relay unavailable after "+RelayHealth.MAX_FAILURES+" consecutive probes; VPN stopped. Reconnect explicitly.");return;}
+                    state=started?"relay_degraded":"relay_wait";
+                    publish("Phone relay unavailable; retrying ("+health.failures()+(started?"/"+RelayHealth.MAX_FAILURES:"")+")");
+                    scheduleHealth(health.delay());return;
+                }
+                health.success();lastProbe=result;
                 // Native sockets are created in this dedicated process. Bind before starting them.
                 if(!target.equals(bound)){
                     if(!cm.bindProcessToNetwork(target)){state="relay_wait";publish("Failed to bind VPN upstream; retrying");scheduleHealth(5000);return;}

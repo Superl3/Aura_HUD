@@ -30,9 +30,28 @@ public final class BridgeService extends Service {
     private int createEpoch, queryFailures, bindFailures;
     private String lastWifiFailure="";
     static volatile SocksRelay relay;
-    static volatile boolean running, internetRequested;
+    static volatile boolean running, internetRequested, teardownPending;
+    static volatile String groupResult="Idle";
+    static volatile int groupFrequency, groupClients;
+    private final GroupShutdown shutdown=new GroupShutdown();
+    private String stopReason;
+    private boolean stoppedCleanly;
+    private int stoppedCreateEpoch;
+    private final Runnable stopPoll=this::pollStop;
     static volatile String groupInterface = "";
     static volatile Rendezvous rendezvous;
+    private static volatile RecoveryBeacon.Server recovery;
+    static String recoveryStatus(){RecoveryBeacon.Server s=recovery;return s==null?"Off":s.status();}
+    private void refreshRecovery(){
+        closeRecovery();
+        String address=PairingProfile.recoveryPeer(this,"phone",profile);
+        if(address==null||stopping)return;
+        RecoveryBeacon.Server s=new RecoveryBeacon.Server(this,profile,address,()->running&&wifiReady&&!teardownPending&&rendezvous!=null);
+        recovery=s;s.start();
+    }
+    private void closeRecovery(){
+        RecoveryBeacon.Server s=recovery;recovery=null;if(s!=null)s.close();
+    }
     private final Handler handler=new Handler(Looper.getMainLooper());
     private ConnectivityManager cm;
     private ConnectivityManager.NetworkCallback callback;
@@ -45,7 +64,7 @@ public final class BridgeService extends Service {
     private EgressGate egress;
     private long retryAfter;
     private int retries, frequency;
-    private boolean prefer5, registered, polling;
+    private boolean prefer5, compatibility, registered, polling;
     private int pollEpoch;
     private final Runnable pollTask = this::poll;
     private final BroadcastReceiver p2pEvents = new BroadcastReceiver() {
@@ -61,15 +80,18 @@ public final class BridgeService extends Service {
     }
     @Override public IBinder onBind(Intent i){return null;}
     @Override public int onStartCommand(Intent i,int flags,int id) {
-        if(i!=null && "STOP".equals(i.getAction())) {status="Stopped"; stopSelf();return START_NOT_STICKY;}
+        if(i!=null && "STOP".equals(i.getAction())) {beginStop("Stopped");return START_NOT_STICKY;}
         if(running){
+            if(stopping)return START_NOT_STICKY;
+            if(i!=null&&"RECOVERY_REFRESH".equals(i.getAction())){refreshRecovery();return START_NOT_STICKY;}
             if(i!=null && "INTERNET_ON".equals(i.getAction())) enableInternet(UplinkPolicy.Mode.CELLULAR);
             if(i!=null && "INTERNET_CURRENT_ON".equals(i.getAction())) enableInternet(UplinkPolicy.Mode.CURRENT);
             if(i!=null && "INTERNET_OFF".equals(i.getAction())) disableInternet("Internet sharing off");
             return START_NOT_STICKY;
         }
         if(i==null || !"LOCAL_START".equals(i.getAction())) { stopSelf(); return START_NOT_STICKY; }
-        running=true; stopping=false; internetRequested=false; status="Starting phone bridge"; pairingCode="";
+        running=true; stopping=false; teardownPending=false; internetRequested=false; status="Starting phone bridge"; pairingCode="";
+        groupResult="Starting";groupFrequency=0;groupClients=0;
         wifiStage="Wi-Fi Direct 준비";cellularStage="모바일 데이터 요청";relayStage="대기";wifiReady=false;cellularReady=false;cellularStage="Off";relayStage="Off";
         long now=SystemClock.elapsedRealtime();groupDeadline=now+60000;cellularDeadline=now+60000;
         NotificationManager nm=getSystemService(NotificationManager.class);
@@ -87,6 +109,7 @@ public final class BridgeService extends Service {
                 profile=PairingProfile.fresh(); PairingProfile.save(this,"phone",profile);
             }
             prefer5=i!=null && i.getBooleanExtra("prefer5",false);
+            compatibility=i!=null && i.getBooleanExtra("compatibility",true);
             cm=getSystemService(ConnectivityManager.class);
             p2p=getSystemService(WifiP2pManager.class);
             if(p2p==null){fatal("Wi-Fi Direct unavailable");return START_NOT_STICKY;}
@@ -97,7 +120,7 @@ public final class BridgeService extends Service {
             if (Build.VERSION.SDK_INT >= 33) registerReceiver(p2pEvents, events, Context.RECEIVER_EXPORTED);
             else registerReceiver(p2pEvents, events);
             registered = true;
-            poll();
+            refreshRecovery();poll();
         }catch(Exception e){fatal("Startup: "+e.getClass().getSimpleName());}
         return START_NOT_STICKY;
     }
@@ -253,7 +276,11 @@ public final class BridgeService extends Service {
         long now=SystemClock.elapsedRealtime();
         if(!wifiReady&&now>=groupDeadline){fatal("Wi-Fi Direct timeout: "+(lastWifiFailure.isEmpty()?wifiStage:lastWifiFailure));return;}
         if(internetRequested&&!cellularReady&&now>=cellularDeadline){disableInternet("Selected uplink timeout: "+cellularStage);}
-        if(creating&&now>=createDeadline){creating=false;createEpoch++;retries++;lastWifiFailure="Group creation callback timeout";wifiStage="그룹 생성 응답 없음 · 재시도";retryAfter=now+1500;}
+        if(creating&&now>=createDeadline){
+            // Unknown create completion is not a failed create. Starting another
+            // request here would leave two platform operations unaccounted for.
+            fatal("Group creation not confirmed; verifying removal");return;
+        }
         if(polling){schedulePoll(1000);return;}
         polling=true;
         int epoch=++pollEpoch;
@@ -266,7 +293,8 @@ public final class BridgeService extends Service {
                 polling=false;queryFailures=0;
                 boolean ours=g!=null && g.isGroupOwner() && profile.ssid.equals(g.getNetworkName());
                 if(ours){
-                    creating=false; retries=0; groupInterface=g.getInterface(); frequency=g.getFrequency();wifiStage="무선 그룹 생성됨 · IP 확인";
+                    creating=false; retries=0; groupInterface=g.getInterface(); frequency=g.getFrequency();
+                    groupFrequency=frequency;groupClients=g.getClientList().size();groupResult="Owner verified";wifiStage="무선 그룹 생성됨 · IP 확인";
                     InetAddress found=null;
                     try {
                         NetworkInterface ni=NetworkInterface.getByName(g.getInterface());
@@ -291,6 +319,7 @@ public final class BridgeService extends Service {
                         });
                     }
                 }else{
+                    groupFrequency=0;groupClients=0;groupResult=g==null?"No group":"Other group active";
                     if(local!=null||wifiReady){groupDeadline=SystemClock.elapsedRealtime()+60000;wifiReady=false;}
                     if(local!=null || relay!=null){dropRelay("Group lost; recovering");local=null;clearGroup();}
                     if(g!=null){wifiStage="다른 Wi-Fi Direct 연결을 먼저 끊으세요";lastWifiFailure="Another P2P group is active";status=lastWifiFailure;}
@@ -304,20 +333,23 @@ public final class BridgeService extends Service {
         creating=true;int epoch=++createEpoch;createDeadline=SystemClock.elapsedRealtime()+12000;
         try{
             WifiP2pConfig.Builder builder=new WifiP2pConfig.Builder().setNetworkName(profile.ssid).setPassphrase(profile.pass);
-            // Auto is default; after a failure explicitly try 2.4 GHz for maximum compatibility.
-            String band="자동";
-            if(prefer5&&retries==0){builder.setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_5GHZ);band="5GHz";}
-            else if(retries>=2&&retries%2==0){builder.setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_2GHZ);band="2.4GHz";}
+            // Explicit user choice; do not silently switch a working group or
+            // remove somebody else's group. Compatibility is the default.
+            String band="Auto";
+            if(compatibility){builder.setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_2GHZ);band="2.4GHz";}
+            else if(prefer5){builder.setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_5GHZ);band="5GHz";}
+            groupResult="Creating "+band+" ("+(retries+1)+")";
             WifiP2pConfig cfg=builder.build();wifiStage="무선 그룹 생성 중 ("+band+", "+(retries+1)+"회)";
             p2p.createGroup(channel,cfg,new WifiP2pManager.ActionListener(){
                 @Override public void onSuccess(){
-                    if(stopping){removeOwnGroup();return;}
+                    if(stopping){if(epoch==stoppedCreateEpoch)scheduleStop(0);return;}
                     if(epoch!=createEpoch)return;
                     // Action success only means the request was accepted, not group/IP readiness.
                     wifiStage="그룹 요청 성공 · 실제 그룹 확인";schedulePoll(800);
                 }
                 @Override public void onFailure(int reason){
-                    if(stopping||epoch!=createEpoch)return;creating=false;retries++;
+                    if(stopping){if(epoch==stoppedCreateEpoch){shutdown.creationFailed();scheduleStop(0);}return;}
+                    if(epoch!=createEpoch)return;creating=false;retries++;
                     String why=reason==WifiP2pManager.BUSY?"BUSY":reason==WifiP2pManager.P2P_UNSUPPORTED?"P2P_UNSUPPORTED":reason==WifiP2pManager.ERROR?"ERROR":"code "+reason;
                     lastWifiFailure=why;wifiStage="그룹 생성 실패 ("+why+")";
                     if(reason==WifiP2pManager.P2P_UNSUPPORTED){fatal("Wi-Fi Direct unsupported by firmware");return;}
@@ -385,23 +417,77 @@ public final class BridgeService extends Service {
         EgressGate g=egress;egress=null;if(g!=null)g.close();
         SocksRelay r=relay;relay=null;if(r!=null)r.close();status=reason;relayStage="인터넷 전달 대기";
     }
-    private void fatal(String s){if(stopping)return;status=s;relayStage="공유 실패 · 진단 확인";stopping=true;stopSelf();}
-    private void removeOwnGroup(){
-        if(p2p==null || channel==null || profile==null)return;
-        try{p2p.requestGroupInfo(channel,g->{
-            if(!running&&g!=null&&g.isGroupOwner()&&profile.ssid.equals(g.getNetworkName()))
-                p2p.removeGroup(channel,null);
-        });}catch(RuntimeException ignored){}
+    private void fatal(String s){if(!stopping)beginStop(s);}
+    private void beginStop(String reason){
+        if(stopping)return;
+        stopping=true;teardownPending=true;stopReason=reason;closeRecovery();
+        boolean pendingCreate=creating;stoppedCreateEpoch=createEpoch;
+        creating=false;createEpoch++;polling=false;pollEpoch++;
+        handler.removeCallbacksAndMessages(null);
+        wifiReady=false;local=null;groupFrequency=0;groupClients=0;
+        disableInternet(reason);clearGroup();
+        groupResult="Stopping private group";status=reason;
+        shutdown.begin(SystemClock.elapsedRealtime(),pendingCreate);
+        if(p2p==null||channel==null||profile==null){finishStop(true);return;}
+        scheduleStop(0);
+    }
+    private void scheduleStop(long delay){
+        if(!shutdown.active())return;
+        handler.removeCallbacks(stopPoll);handler.postDelayed(stopPoll,delay);
+    }
+    private void pollStop(){
+        if(!shutdown.active())return;
+        long now=SystemClock.elapsedRealtime();
+        if(shutdown.expired(now)){finishStop(false);return;}
+        int token=shutdown.next();
+        // A missing platform callback is not a verified stop. No old callback
+        // may issue a removal after this transaction has finished.
+        handler.postDelayed(()->{if(shutdown.current(token))scheduleStop(0);},2500);
+        try{
+            p2p.requestGroupInfo(channel,g->{
+                if(!shutdown.current(token))return;
+                boolean ours=g!=null&&g.isGroupOwner()&&profile.ssid.equals(g.getNetworkName());
+                GroupShutdown.Decision decision=shutdown.observe(SystemClock.elapsedRealtime(),ours);
+                if(decision==GroupShutdown.Decision.WAIT){shutdown.next();scheduleStop(1000);return;}
+                if(decision!=GroupShutdown.Decision.REMOVE){
+                    finishStop(decision==GroupShutdown.Decision.VERIFIED);return;
+                }
+                shutdown.next(); // invalidate the group-query callback
+                int removeToken=shutdown.beginRemoval();
+                // Never issue a second removal while a previous request is unresolved.
+                // Its callback owns a separate epoch from subsequent verification queries.
+                scheduleStop(2500);
+                try{
+                    p2p.removeGroup(channel,new WifiP2pManager.ActionListener(){
+                        @Override public void onSuccess(){
+                            if(shutdown.removalResult(removeToken,true))scheduleStop(500);
+                        }
+                        @Override public void onFailure(int reason){
+                            if(shutdown.removalResult(removeToken,false))scheduleStop(1000);
+                        }
+                    });
+                }catch(RuntimeException e){if(shutdown.removalResult(removeToken,false))scheduleStop(1000);}
+            });
+        }catch(RuntimeException e){if(shutdown.current(token)){shutdown.next();scheduleStop(1000);}}
+    }
+    private void finishStop(boolean confirmed){
+        shutdown.finish();stoppedCleanly=confirmed;
+        groupResult=confirmed?"Group stopped / verified":"Group stop unconfirmed";
+        status=confirmed?stopReason:stopReason+"; group removal unconfirmed";
+        // Keep running/teardownPending until onDestroy has closed its own channel.
+        stopSelf();
     }
     @Override public void onDestroy(){
-        stopping=true;handler.removeCallbacksAndMessages(null);
+        stopping=true;shutdown.finish();handler.removeCallbacksAndMessages(null);closeRecovery();
         if(registered){try{unregisterReceiver(p2pEvents);}catch(RuntimeException ignored){} registered=false;}
-        String reason=status;dropRelay(reason);if(!"Stopped".equals(reason))relayStage="공유 중단";else{relayStage="대기";wifiStage="대기";cellularStage="대기";}wifiReady=false;cellularReady=false;running=false;
-        validationWorker.shutdownNow();
-        disableInternet(reason); clearGroup();
-        removeOwnGroup();
-        // Close after async removal had an opportunity to complete, without deleting other groups.
-        if(channel!=null){WifiP2pManager.Channel ch=channel;new Handler(getMainLooper()).postDelayed(ch::close,3000);}
+        String reason=status;
+        wifiReady=false;cellularReady=false;groupFrequency=0;groupClients=0;
+        validationWorker.shutdownNow();disableInternet(reason);clearGroup();
+        // Never schedule an asynchronous group removal from a dead service.
+        // Unexpected destruction cannot certify that the old group is gone.
+        if(!stoppedCleanly)groupResult="Group stop unconfirmed";
+        if(channel!=null)try{channel.close();}catch(RuntimeException ignored){}
+        channel=null;running=false;teardownPending=false;
         stopForeground(STOP_FOREGROUND_REMOVE);super.onDestroy();
     }
 }

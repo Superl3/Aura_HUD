@@ -6,18 +6,25 @@ import java.nio.charset.StandardCharsets;
 final class SocksProbe {
     interface SocketProvider { Socket open() throws IOException; }
     static long test(SocketProvider factory,PairingProfile p) throws IOException {
+        return test(factory,p.host,1080,p.token);
+    }
+    static long test(SocketProvider factory,String host,int port,String token) throws IOException {
         long start=System.nanoTime();
         try(Socket s=factory.open()){
-            s.connect(new InetSocketAddress(p.host,1080),4000);
+            s.connect(new InetSocketAddress(host,port),4000);
             s.setSoTimeout(5000);
             DataInputStream in=new DataInputStream(s.getInputStream());
             DataOutputStream out=new DataOutputStream(s.getOutputStream());
             out.write(new byte[]{5,1,2});out.flush();
             if(in.readUnsignedByte()!=5||in.readUnsignedByte()!=2)throw new IOException("Auth method");
-            byte[] password=p.token.getBytes(StandardCharsets.US_ASCII);
-            out.writeByte(1);out.writeByte(4);out.writeBytes("puck");out.writeByte(password.length);out.write(password);out.flush();
+            byte[] password=token.getBytes(StandardCharsets.US_ASCII);
+            ByteArrayOutputStream auth=new ByteArrayOutputStream();
+            DataOutputStream credentials=new DataOutputStream(auth);
+            credentials.writeByte(1);credentials.writeByte(4);credentials.writeBytes("puck");
+            credentials.writeByte(password.length);credentials.write(password);
+            out.write(auth.toByteArray());out.flush();
             if(in.readUnsignedByte()!=1||in.readUnsignedByte()!=0)throw new IOException("Auth rejected");
-            out.write(new byte[]{5,(byte)0xf0,0,1,0,0,0,0});out.writeShort(0);out.flush();
+            out.write(new byte[]{5,(byte)0xf0,0,1,0,0,0,0,0,0});out.flush();
             if(in.readUnsignedByte()!=5||in.readUnsignedByte()!=0||in.readUnsignedByte()!=0)throw new IOException("Health rejected");
             int type=in.readUnsignedByte();
             int len=type==1?4:type==4?16:type==3?in.readUnsignedByte():-1;

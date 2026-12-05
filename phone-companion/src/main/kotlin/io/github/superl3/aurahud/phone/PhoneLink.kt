@@ -36,12 +36,11 @@ internal object PhoneLink {
         val consent = AuxiliaryConsent { android.os.SystemClock.elapsedRealtimeNanos() }
         var armedGateway: String? = null
         var group: Group? = null
-        val endedGroups = HashSet<UUID>()
+        val groupReplay = AuxiliaryGroupReplay()
         var auxiliaryFailed = false
         fun closeGroup() {
             val old = group ?: return
             group = null
-            endedGroups.add(old.gate.id)
             old.lanes.values.forEach { it.close() }
             old.lanes.clear()
         }
@@ -221,7 +220,7 @@ internal object PhoneLink {
     @Synchronized fun armAuxiliary(kind: AuxKind, origin: String? = null): Boolean {
         val live = session ?: return false
         expireGroup(live)
-        if (live.group != null || state != ConnectionState.CONNECTED || live.endedGroups.size >= 1024) return false
+        if (live.group != null || state != ConnectionState.CONNECTED) return false
         val host = if (kind == AuxKind.AI) GatewayOrigin.host(origin.orEmpty()) ?: return false else null
         live.auxiliaryFailed = false
         live.armedGateway = host
@@ -239,16 +238,18 @@ internal object PhoneLink {
     @Synchronized private fun endAuxiliary(expected: Session, group: UUID): Boolean {
         if (session !== expected) return false
         if (expected.group?.gate?.id == group) expected.closeGroup()
-        if (expected.endedGroups.size < 1024) expected.endedGroups.add(group)
+        expected.groupReplay.end(group)
         return true
     }
     @Synchronized private fun acceptAuxiliary(context: Context, expected: Session, endpoint: LanEndpoint,
         code: PairCode, offer: Payload.Auxiliary): Boolean {
         if (session !== expected) return false
         expireGroup(expected)
-        if (expected.endedGroups.size >= 1024 || offer.group in expected.endedGroups) return true
         // First offer consumes separate, short-lived consent. The next lane must belong to the
         // exact same gateway session, in order, and cannot change the independently approved host.
+        // Even an offer denied for missing consent is consumed. A new approval
+        // cannot resurrect that group under a different frame ID.
+        if (expected.group?.gate?.id != offer.group && !expected.groupReplay.first(offer.group)) return true
         val group = expected.group ?: run {
             if (offer.index != 0 || expected.armedGateway != offer.gatewayHost ||
                 !expected.consent.consume(offer.kind)) return true

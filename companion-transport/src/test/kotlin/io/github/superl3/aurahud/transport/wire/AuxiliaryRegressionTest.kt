@@ -28,17 +28,17 @@ class AuxiliaryRegressionTest {
     private fun <T> worker(block: () -> T): FutureTask<T> =
         FutureTask(block).also { Thread(it).apply { isDaemon = true; start() } }
 
-    @Test fun auh3IsExplicitAndRejectsOldMagicBeforeSecretApproval() {
+    @Test fun auh4IsExplicitAndRejectsOldMagicBeforeSecretApproval() {
         val secret = ByteArray(32) { 7 }
         val output = ByteArrayOutputStream()
-        Wire.authenticateClient(DataInputStream(ByteArrayInputStream(byteArrayOf(0x41,0x55,0x48,0x33))),
+        Wire.authenticateClient(DataInputStream(ByteArrayInputStream(byteArrayOf(0x41,0x55,0x48,0x34))),
             DataOutputStream(output), secret, auxiliaryProtocol = true)
         val accepted = ByteArrayOutputStream()
         var approved = 0
         Wire.authenticateServer(DataInputStream(ByteArrayInputStream(output.toByteArray())),
             DataOutputStream(accepted), auxiliaryProtocol = true) { approved++; Wire.same(secret, it) }
-        assertArrayEquals(byteArrayOf(0x41,0x55,0x48,0x33), accepted.toByteArray())
-        val old = output.toByteArray().apply { this[3] = 0x32 }
+        assertArrayEquals(byteArrayOf(0x41,0x55,0x48,0x34), accepted.toByteArray())
+        val old = output.toByteArray().apply { this[3] = 0x33 }
         assertThrows(IOException::class.java) {
             Wire.authenticateServer(DataInputStream(ByteArrayInputStream(old)), DataOutputStream(ByteArrayOutputStream()),
                 auxiliaryProtocol = true) { approved++; true }

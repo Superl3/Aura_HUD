@@ -2,7 +2,7 @@ package io.github.superl3.puckbridge;
 
 import java.util.Base64;
 
-/** Strict envelope. Secure selected-bond RFCOMM transports credentials; AUH3 authenticates later. */
+/** Strict envelope. Secure selected-bond RFCOMM transports credentials; AUH4 authenticates later. */
 public final class Provisioning {
     public final String kind;
     public final String payload;

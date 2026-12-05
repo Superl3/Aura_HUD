@@ -24,6 +24,9 @@ final class PrivateWifiRequest {
     private final Handler main=new Handler(Looper.getMainLooper());
     private ConnectivityManager cm;
     private Runnable retry;
+    private RecoveryBeacon.Probe beaconProbe;
+    private boolean beaconRecovery;
+    private long nextBeaconAt;
     private ConnectivityManager.NetworkCallback callback;
     private String ssid;
     private PairingProfile profile;
@@ -43,10 +46,11 @@ final class PrivateWifiRequest {
         ssid=p.ssid;profile=p;
         requestLocked(epoch);
     }
-    private void requestLocked(long epoch){
+    private void requestLocked(long epoch){requestLocked(epoch,false);}
+    private void requestLocked(long epoch,boolean recovery){
         if(!lease.current(epoch)||cm==null||profile==null)return;
         PairingProfile p=profile;
-        status="REQUESTING";
+        status=recovery?"RECOVERING_REQUEST":"REQUESTING";
         try{
             NetworkRequest request=new NetworkRequest.Builder()
                 .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
@@ -84,47 +88,72 @@ final class PrivateWifiRequest {
                 }}
             }
             callback=Build.VERSION.SDK_INT>=31?new Listener(ConnectivityManager.NetworkCallback.FLAG_INCLUDE_LOCATION_INFO):new Listener();
-            cm.requestNetwork(request,callback,main,45000);
+            cm.requestNetwork(request,callback,main,recovery?90000:45000);
         }catch(RuntimeException e){failLocked(epoch,"REQUEST_FAILED");throw e;}
     }
-    /** Never spend the single replacement request before the exact saved AP has
-     * actually returned. Fresh scan evidence is only an availability hint; Android
-     * still owns consent and association, and AUH3 still authenticates the peer. */
+    /** Prefer fresh scan evidence, but a missing cached result is not proof
+     * that the AP is absent. One exact Android request after a bounded delay
+     * allows the framework to do its own scan. No retries after denial. */
     @SuppressWarnings("deprecation")
     private void scheduleRecoveryLocked(long epoch){
-        LocalWifiRecovery window=new LocalWifiRecovery(SystemClock.elapsedRealtime());
-        status="RECOVERING_WAIT_AP";
+        String peer=PairingProfile.recoveryPeer(app,"puck",profile);
+        beaconRecovery=peer!=null;nextBeaconAt=0;
+        LocalWifiRecovery window=new LocalWifiRecovery(SystemClock.elapsedRealtime(),beaconRecovery?180_000L:LocalWifiRecovery.WINDOW_MS);
+        status=beaconRecovery?"RECOVERING_WAIT_PHONE":"RECOVERING_WAIT_AP";
         retry=new Runnable(){
             @Override public void run(){synchronized(PrivateWifiRequest.this){
                 if(retry!=this||!lease.current(epoch)||app==null||profile==null)return;
                 long now=SystemClock.elapsedRealtime();
-                if(window.expired(now)){failLocked(epoch,"RECOVERY_AP_TIMEOUT");return;}
+                if(window.expired(now)){failLocked(epoch,beaconRecovery?"RECOVERY_PHONE_TIMEOUT":"RECOVERY_AP_TIMEOUT");return;}
                 ActivityManager.RunningAppProcessInfo process=new ActivityManager.RunningAppProcessInfo();
                 ActivityManager.getMyMemoryState(process);
                 if(process.importance>ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND){
                     status="RECOVERING_WAIT_FOREGROUND";
                     main.postDelayed(this,LocalWifiRecovery.POLL_MS);return;
                 }
+                if(beaconRecovery){
+                    status="RECOVERING_WAIT_PHONE";
+                    if(beaconProbe==null&&now>=nextBeaconAt){
+                        nextBeaconAt=now+8000;
+                        beaconProbe=new RecoveryBeacon.Probe(app,profile,peer,result->{
+                            synchronized(PrivateWifiRequest.this){
+                                if(!lease.current(epoch)||!beaconRecovery||retry==null)return;
+                                beaconProbe=null;
+                                if(result==RecoveryBeacon.Result.REJECTED){failLocked(epoch,"RECOVERY_PROOF_REJECTED");return;}
+                                ActivityManager.RunningAppProcessInfo state=new ActivityManager.RunningAppProcessInfo();
+                                ActivityManager.getMyMemoryState(state);
+                                if(result==RecoveryBeacon.Result.READY&&!window.expired(SystemClock.elapsedRealtime())&&
+                                    state.importance<=ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND){
+                                    main.removeCallbacks(retry);retry=null;beaconRecovery=false;
+                                    try{requestLocked(epoch,true);}catch(RuntimeException ignored){}
+                                }
+                            }
+                        });
+                        beaconProbe.start();
+                    }
+                    main.postDelayed(this,LocalWifiRecovery.POLL_MS);return;
+                }
                 status="RECOVERING_WAIT_AP";
+                boolean visible=false;
                 try{
                     WifiManager manager=app.getSystemService(WifiManager.class);
-                    if(manager==null){failLocked(epoch,"RECOVERY_SCAN_UNAVAILABLE");return;}
-                    boolean visible=false;
-                    // Read only the exact saved SSID. Do not retain or report scan lists.
-                    for(ScanResult result:manager.getScanResults()){
-                        if(window.freshMatch(now,ssid,result.SSID,result.timestamp)){
-                            visible=true;break;
+                    if(manager!=null){
+                        for(ScanResult result:manager.getScanResults()){
+                            if(window.freshMatch(now,ssid,result.SSID,result.timestamp)){
+                                visible=true;break;
+                            }
                         }
+                        if(!window.shouldRequest(now,visible)&&window.takeScan(now))manager.startScan();
                     }
-                    if(visible){
-                        retry=null;
-                        try{requestLocked(epoch);}catch(RuntimeException ignored){}
-                        return;
-                    }
-                    // Honor Android scan limits. Never modify scanning or location settings.
-                    if(window.takeScan(now))manager.startScan();
-                }catch(SecurityException denied){failLocked(epoch,"RECOVERY_SCAN_UNAVAILABLE");return;}
-                catch(RuntimeException failure){failLocked(epoch,"RECOVERY_SCAN_FAILED");return;}
+                }catch(RuntimeException ignored){
+                    // Scan permission/cache may be unavailable although the exact
+                    // specifier is permitted. Do not change permissions or settings.
+                }
+                if(window.shouldRequest(now,visible)){
+                    retry=null;
+                    try{requestLocked(epoch,true);}catch(RuntimeException ignored){}
+                    return;
+                }
                 main.postDelayed(this,LocalWifiRecovery.POLL_MS);
             }}
         };
@@ -159,6 +188,7 @@ final class PrivateWifiRequest {
     }
     synchronized void release(Object owner){if(lease.ownedBy(owner))stopLocked("IDLE");}
     synchronized void reset(){stopLocked("IDLE");}
+    synchronized void cancelBeaconRecovery(){if(beaconRecovery)stopLocked("RECOVERY_CANCELLED");}
     /** Invalidate old callbacks before unregister. Keep owner/profile on terminal failure
      * so app-only mode never quietly falls back to an unrelated Wi-Fi network. */
     private void failLocked(long epoch,String reason){
@@ -168,6 +198,8 @@ final class PrivateWifiRequest {
     }
     private void clearRequestLocked(){
         if(retry!=null){main.removeCallbacks(retry);retry=null;}
+        RecoveryBeacon.Probe oldProbe=beaconProbe;beaconProbe=null;beaconRecovery=false;
+        if(oldProbe!=null)oldProbe.close();
         ready=false;caps=null;links=null;
         ConnectivityManager.NetworkCallback old=callback;callback=null;
         if(cm!=null&&old!=null)try{cm.unregisterNetworkCallback(old);}catch(RuntimeException ignored){}

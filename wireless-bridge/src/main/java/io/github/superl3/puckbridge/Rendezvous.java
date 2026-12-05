@@ -9,7 +9,7 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
-/** Untrusted endpoint hints bound to the exact private group address, then AUH3 pinned TLS. */
+/** Untrusted endpoint hints bound to the exact private group address, then AUH4 pinned TLS. */
 final class Rendezvous implements AutoCloseable {
     static final int PORT=37182;
     static final long TTL=12000;

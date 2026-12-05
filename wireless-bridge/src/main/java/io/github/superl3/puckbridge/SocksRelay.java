@@ -22,12 +22,18 @@ final class SocksRelay implements Closeable {
     private final byte[] user, password;
     private final Set<Closeable> sockets = new HashSet<>();
     private final ExecutorService pool = Executors.newCachedThreadPool();
-    private final ScheduledExecutorService reaper = Executors.newSingleThreadScheduledExecutor();
+    private final ScheduledThreadPoolExecutor reaper = new ScheduledThreadPoolExecutor(1);
+    { reaper.setRemoveOnCancelPolicy(true); }
     private final Set<UdpSession> udpSessions = ConcurrentHashMap.newKeySet();
     private final Object reaperLock = new Object();
     private ScheduledFuture<?> reapTask;
     private static final long UDP_IDLE = TimeUnit.MINUTES.toNanos(2);
-    private final Semaphore permits = new Semaphore(64);
+    static final int DATA_LIMIT = 64, AUTH_LIMIT = 8;
+    static final long HALF_CLOSE_MS = 30_000L;
+    private final Semaphore permits = new Semaphore(DATA_LIMIT);
+    // Health and authentication do not compete with the HEV data-session budget.
+    private final Semaphore handshakes = new Semaphore(AUTH_LIMIT);
+    private final long halfCloseMs;
     private volatile boolean closed;
     final AtomicLong tcp = new AtomicLong(), udp = new AtomicLong(), bytes = new AtomicLong(),
             rejected = new AtomicLong(), errors = new AtomicLong();
@@ -45,6 +51,11 @@ final class SocksRelay implements Closeable {
     }
 
     SocksRelay(InetAddress local, int port, String user, String password, Dialer dialer) throws IOException {
+        this(local,port,user,password,dialer,HALF_CLOSE_MS);
+    }
+    SocksRelay(InetAddress local,int port,String user,String password,Dialer dialer,long halfCloseMs) throws IOException {
+        if(halfCloseMs<=0)throw new IllegalArgumentException("half-close deadline");
+        this.halfCloseMs=halfCloseMs;
         this.local = local;
         this.user = user.getBytes(StandardCharsets.UTF_8);
         this.password = password.getBytes(StandardCharsets.UTF_8);
@@ -58,6 +69,7 @@ final class SocksRelay implements Closeable {
     }
 
     int port() { return server.getLocalPort(); }
+    int activeDataSessions(){return DATA_LIMIT-permits.availablePermits();}
 
     private synchronized <T extends Closeable> T track(T socket) throws IOException {
         if (closed) { socket.close(); throw new IOException("relay stopped"); }
@@ -74,11 +86,11 @@ final class SocksRelay implements Closeable {
             Socket client = null;
             try {
                 client = track(server.accept());
-                if (!permits.tryAcquire()) { rejected.incrementAndGet(); release(client); continue; }
+                if (!handshakes.tryAcquire()) { rejected.incrementAndGet(); release(client); continue; }
                 Socket c = client;
                 try { pool.execute(() -> { try { serve(c); }
-                    finally { release(c); permits.release(); } }); }
-                catch (RejectedExecutionException e) { permits.release(); release(c); }
+                    finally { release(c); } }); }
+                catch (RejectedExecutionException e) { handshakes.release(); release(c); }
             } catch (IOException e) { release(client); if (!closed) errors.incrementAndGet(); break; }
         }
     }
@@ -127,7 +139,12 @@ final class SocksRelay implements Closeable {
 
     private void serve(Socket client) {
         String phase="AUTH";
+        boolean authSlot=true,dataSlot=false;
+        java.util.concurrent.atomic.AtomicBoolean authPending=new java.util.concurrent.atomic.AtomicBoolean(true);
+        ScheduledFuture<?> authDeadline=null;
         try {
+            // Absolute bound, not just an idle timeout (slow-byte peers cannot hold slots forever).
+            authDeadline=reaper.schedule(()->{if(authPending.compareAndSet(true,false))release(client);},10,TimeUnit.SECONDS);
             client.setSoTimeout(10000);
             client.setTcpNoDelay(true);
             client.setKeepAlive(true);
@@ -141,11 +158,26 @@ final class SocksRelay implements Closeable {
             Target t;
             try { t = target(in); }
             catch (IOException e) { failure("TARGET",e);reply(out, 8, local, 0); return; }
-            if (cmd == 1) { tcpRequests.incrementAndGet();phase="TCP_EGRESS";connect(client, out, t); }
-            else if (cmd == 3) { udpRequests.incrementAndGet();phase="UDP_EGRESS";associate(client, in, out); }
-            else if (cmd == 0xf0) {healthRequests.incrementAndGet();reply(out, 0, local, 0);}
-            else {rejected.incrementAndGet();reply(out, 7, local, 0);}
+            if(!authPending.compareAndSet(true,false))return;
+            authDeadline.cancel(false);authDeadline=null;
+            if (cmd == 0xf0) {
+                // Only authenticated exact local health command; never dial egress.
+                if(t.port!=0||!"0.0.0.0".equals(t.host)){rejected.incrementAndGet();reply(out,8,local,0);return;}
+                healthRequests.incrementAndGet();reply(out,0,local,0);return;
+            }
+            if(cmd!=1&&cmd!=3){rejected.incrementAndGet();reply(out,7,local,0);return;}
+            if(!permits.tryAcquire()){rejected.incrementAndGet();reply(out,1,local,0);return;}
+            dataSlot=true;
+            handshakes.release();authSlot=false;
+            if(cmd==1){tcpRequests.incrementAndGet();phase="TCP_EGRESS";connect(client,out,t);}
+            else{udpRequests.incrementAndGet();phase="UDP_EGRESS";associate(client,in,out);}
         } catch (IOException | RuntimeException e) { if (!closed) failure(phase,e); }
+        finally {
+            authPending.set(false);
+            if(authDeadline!=null)authDeadline.cancel(false);
+            if(authSlot)handshakes.release();
+            if(dataSlot)permits.release();
+        }
     }
     private void connect(Socket client, DataOutputStream out, Target t) throws IOException {
         Socket upstream;
@@ -161,15 +193,28 @@ final class SocksRelay implements Closeable {
             upstream.setKeepAlive(true);
             reply(out, 0, upstream.getLocalAddress(), upstream.getLocalPort());
             tcp.incrementAndGet();
-            Future<?> downstream = pool.submit(() -> pipe(upstream, client));
+            // Either direction reaching EOF starts a bounded half-close grace period.
+            // Both directions can remain quiet indefinitely BEFORE an EOF; no idle kill.
+            final class HalfClose {
+                ScheduledFuture<?> deadline;
+                boolean finished;
+                synchronized void start(){
+                    if(!finished&&deadline==null&&!closed)
+                        deadline=reaper.schedule(()->{release(client);release(upstream);},halfCloseMs,TimeUnit.MILLISECONDS);
+                }
+                synchronized void cancel(){finished=true;if(deadline!=null)deadline.cancel(false);}
+            }
+            HalfClose half=new HalfClose();
+            Future<?> downstream=pool.submit(()->pipe(upstream,client,half::start));
             try {
-                pipe(client, upstream);
-                downstream.get(300, TimeUnit.SECONDS);
+                pipe(client,upstream,half::start);
+                downstream.get(halfCloseMs+1000,TimeUnit.MILLISECONDS);
             } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
               catch (ExecutionException | TimeoutException ignored) {}
+            finally { half.cancel();release(client);release(upstream);downstream.cancel(true); }
         } finally { release(upstream); }
     }
-    private void pipe(Socket from, Socket to) {
+    private void pipe(Socket from, Socket to, Runnable eof) {
         try {
             InputStream in = from.getInputStream();
             OutputStream out = to.getOutputStream();
@@ -179,7 +224,8 @@ final class SocksRelay implements Closeable {
                 out.write(b, 0, n); bytes.addAndGet(n);
             }
             to.shutdownOutput();
-        } catch (IOException e) {
+            eof.run();
+        } catch (IOException | RuntimeException e) {
             // A failed direction must also unblock the other worker.
             release(from); release(to);
         }

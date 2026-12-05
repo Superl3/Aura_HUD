@@ -33,7 +33,7 @@ android {
         applicationId = "io.github.superl3.aurahud"
         minSdk = libs.versions.puckMinSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 11
+        versionCode = 14
         val s6Gestures = project.providers.gradleProperty("auraS6Gestures").orNull == "true"
         val naturalTrial = project.providers.gradleProperty("auraM3NaturalTrial").orNull == "true"
         val s6Probe = s6Gestures || naturalTrial || project.providers.gradleProperty("auraS6Probe").orNull == "true"
@@ -42,7 +42,7 @@ android {
             naturalTrial -> "0.3.0-m3-candidate-natural-trial"
             s6Gestures -> "0.3.0-m3-candidate-s6-gestures"
             s6Probe -> "0.2.0-m1-candidate-s6-probe"
-            else -> "0.4.9-n10-candidate"
+            else -> "0.4.12-n-r2-candidate"
         }
         buildConfigField("boolean", "S6_PROBE", s6Probe.toString())
         buildConfigField("boolean", "S6_GESTURES", s6Gestures.toString())

@@ -28,4 +28,11 @@ public class LocalWifiRecoveryTest {
         assertFalse(w.freshMatch(20_000,"exact","exact",900_000));
         assertTrue(w.freshMatch(45_000,"exact","exact",44_000_000));
     }
+    @Test public void platformRequestDoesNotDependOnPublicScanCache(){
+        LocalWifiRecovery w=new LocalWifiRecovery(1000);
+        assertFalse(w.shouldRequest(20_999,false));
+        assertTrue(w.shouldRequest(21_000,false));
+        assertTrue(w.shouldRequest(3000,true));
+        assertFalse(w.shouldRequest(91_000,true));
+    }
 }

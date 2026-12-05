@@ -188,3 +188,49 @@ regressions. Device recovery confirmation pending.
 N9 exact app-only Wi-Fi READY and both AUH3 authenticated on the physical devices. Phone local group stopped via UI; Puck automatic replacement REQUESTING and AUH3 CONNECTING; phone DISCONNECTED / IDLE. Phone group recreated and address ready; Puck replacement ended UNAVAILABLE_OR_DENIED. This reproduces the unattended recovery gap, not a successful N9 fix. Exact framework failure reason not captured; timing of AP return is a candidate cause, not proven.
 N10 does not spend a replacement before fresh exact SSID scan evidence after loss. Foreground-only wait bounded to 90 s, three scan attempts at most and 30 s spacing, no location/settings changes, no retained scan list. Scan result is availability evidence only; Android approval and AUH3 certificate/secret validation unchanged. Failure or denial remains terminal until explicit retry. Existing lease generation prevents stale callback revival; explicit release cancels wait. Three pure regressions for stale/unrelated observations, bounded scanning and delayed return. Physical N10 verification remains required.
 All physical actions after shared-device instruction use individually queued Shubi ADB shell calls; no hidden Python ADB scripts. No other app/VPN changes.
+
+## N11 / platform fallback and serialized phone group shutdown
+N10 failure reproduced. Read-only physical investigation: phone group
+formed, GO frequency 5745 MHz; Puck cached scans lacked the project AP but
+included other APs at 5745 MHz. Channel 149 unsupported is not established.
+A single explicit retry of the exact saved app-only network then reached
+READY and AUH3 CONNECTED on the same installed N10, without new credentials.
+Therefore public scan cache absence is not treated as proof of AP absence.
+N11 preserves exact SSID/passphrase, uses fresh scan evidence as acceleration
+only, and after 20 s makes one Android specifier request even without a scan
+match (90 s request timeout; no automatic retry after denial/unavailable).
+The 90 s foreground wait remains bounded. Stop/forget invalidates callbacks.
+Phone stop now revokes relay immediately, serializes group query/removal
+until verified absent or 20 s timeout, then closes only its own channel.
+No delayed remove from a dead service. Start button disabled during teardown.
+Unconfirmed removal is explicitly reported. Compatibility 2.4 GHz is the
+new default, automatic band selectable before start; actual GO frequency
+and client count shown. No other group removal, no consent bypass.
+Physical N11 validation required. Both APKs built; three new regressions.
+
+## N12 / authenticated Bluetooth readiness for longer interruption
+N11 physical results: both APKs installed through Shubi, Puck installed
+bytes matched local candidate. Explicit 5 GHz group stop confirmed, 2.4 GHz
+new group at 2462 MHz, client=1, both AUH3 authenticated. A 32 s group
+interruption reproduced auto request failure; one saved exact request
+restored authentication. A subsequent short stop/restart transaction
+(3.56 s from stop action through restart action) recovered Puck app-only
+READY and AUH3 CONNECTED without any Puck input. Second short transaction
+3.05 s; phone observation expired in shared-device queue, so no second PASS.
+N11 push/PR CI succeeded (47521131580, 47521136793).
+N12 optional readiness channel: selected bonded peer stored encrypted and
+bound to the PB3 profile token. Existing pairs may explicitly choose their
+already bonded peer once on each device; new explicit provisioning records
+the selected peer. No automatic bonding or discovery of arbitrary devices.
+Secure RFCOMM with independent 32-byte client/server challenges and
+domain-separated HMAC authenticates readiness only. No Wi-Fi credential,
+media, Internet permission or AUH3 payload is sent. Phone listener lives
+only inside the explicitly started local group service. On Puck loss,
+configured mode waits up to 180 s for authenticated group readiness, then
+issues a single exact-network Android request; no retry after denial.
+Probe deadline 6 s, spacing 8 s, cancellation invalidates pending callbacks.
+Without configured bond, N11 bounded fallback remains. Actual Bluetooth
+readiness and extended interruption acceptance require device verification.
+Local N12 build20 and build21 produced both APKs but full unit tests failed
+in existing Windows SOCKS loopback tests (timeout/reset). Three new HMAC
+tests passed. Preserve both failure logs; do not claim local full PASS.
