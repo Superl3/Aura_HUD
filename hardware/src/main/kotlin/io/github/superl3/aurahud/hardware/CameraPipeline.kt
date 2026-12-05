@@ -16,6 +16,10 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.util.Range
 import android.view.Surface
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.Executor
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -39,6 +43,23 @@ data class CameraMediaInfo(
 )
 
 internal class MediaFailure(val reason: MediaEnd) : Exception(reason.name)
+internal fun cameraStartupRejection(failure: MediaEnd?, allowed: Boolean, closing: Boolean): MediaEnd? =
+    failure ?: MediaEnd.AUTHORIZATION_REVOKED.takeIf { !allowed || closing }
+
+/** Only high-rate capture progress callbacks may be shed. CameraDevice/session
+ * ownership callbacks use a separate, never-dropping lifecycle handler. */
+internal class CameraProgressWorker : Executor {
+    val dropped = AtomicLong()
+    private val pool = ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
+        ArrayBlockingQueue(32), { task -> Thread(task, "AuraHUD-camera-progress") },
+        { _, _ -> dropped.incrementAndGet() })
+    override fun execute(command: Runnable) { pool.execute(command) }
+    fun closeAndConfirm(): Boolean {
+        pool.shutdownNow()
+        return pool.awaitTermination(2, TimeUnit.SECONDS)
+    }
+}
+
 internal data class CameraPlan(
     val info: CameraMediaInfo, val profile: VideoProfile?, val imageSize: MediaSize?,
     val fpsRange: Pair<Int, Int>?
@@ -150,6 +171,9 @@ internal class CameraPipeline(
     private var device: CameraDevice? = null
     private var session: CameraCaptureSession? = null
     private var worker: HandlerThread? = null
+    private var cameraWorker: HandlerThread? = null
+    private var progressWorker: CameraProgressWorker? = null
+    val callbackDrops get() = progressWorker?.dropped?.get() ?: 0L
     private var reader: ImageReader? = null
     private var requested = false
     private val uncertain = AtomicBoolean()
@@ -167,14 +191,18 @@ internal class CameraPipeline(
         }
     }
     private fun checkAllowed() {
-        if (!allowed() || closing.get()) throw MediaFailure(MediaEnd.AUTHORIZATION_REVOKED)
-        failure.get()?.let { throw MediaFailure(it) }
+        cameraStartupRejection(failure.get(), allowed(), closing.get())?.let { throw MediaFailure(it) }
     }
 
     @SuppressLint("MissingPermission")
     suspend fun start() {
         checkAllowed()
-        val executor = context.mainExecutor
+        val callbackThread = HandlerThread("AuraHUD-camera").also { it.start() }
+        cameraWorker = callbackThread
+        val callbackHandler = Handler(callbackThread.looper)
+        val executor = Executor { task ->
+            if (!callbackHandler.post(task)) throw java.util.concurrent.RejectedExecutionException("CAMERA_CLOSED")
+        }
         val surfaces = mutableListOf<Surface>()
         videoSurface?.let { surfaces.add(it) }
         plan.imageSize?.let { size ->
@@ -202,9 +230,10 @@ internal class CameraPipeline(
             requested = true
             manager.openCamera(plan.info.cameraId, executor, object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) = synchronized(lock) {
-                    if (closing.get() || !allowed()) {
+                    val rejection = cameraStartupRejection(failure.get(), allowed(), closing.get())
+                    if (rejection != null) {
                         closeDevice(camera)
-                        opened.completeExceptionally(MediaFailure(MediaEnd.AUTHORIZATION_REVOKED))
+                        opened.completeExceptionally(MediaFailure(rejection))
                     } else {
                         device = camera
                         opened.complete(camera)
@@ -240,9 +269,10 @@ internal class CameraPipeline(
         val config = SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs, executor,
             object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(value: CameraCaptureSession) = synchronized(lock) {
-                    if (closing.get() || !allowed() || failure.get() != null) {
+                    val rejection = cameraStartupRejection(failure.get(), allowed(), closing.get())
+                    if (rejection != null) {
                         value.close()
-                        configured.completeExceptionally(MediaFailure(MediaEnd.AUTHORIZATION_REVOKED))
+                        configured.completeExceptionally(MediaFailure(rejection))
                     } else {
                         session = value
                         configured.complete(value)
@@ -270,7 +300,8 @@ internal class CameraPipeline(
         if (characteristics.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)
                 ?.contains(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF) == true)
             request.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
-        current.setRepeatingRequest(request.build(), object : CameraCaptureSession.CaptureCallback() {
+        val progress = CameraProgressWorker().also { progressWorker = it }
+        current.setSingleRepeatingRequest(request.build(), progress, object : CameraCaptureSession.CaptureCallback() {
             override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, result: TotalCaptureResult) {
                 if (!closing.get()) {
                     captureCount.incrementAndGet()
@@ -286,7 +317,7 @@ internal class CameraPipeline(
             override fun onCaptureBufferLost(s: CameraCaptureSession, r: CaptureRequest, target: Surface, frameNumber: Long) {
                 captureFailures.incrementAndGet()
             }
-        }, Handler(context.mainLooper))
+        })
     }
 
     /** Bounded wait. Late callbacks still close their handles; uncertain cleanup poisons lease. */
@@ -301,20 +332,27 @@ internal class CameraPipeline(
             device?.let(::closeDevice)
             device = null
         }
+        val progressConfirmed = runCatching { progressWorker?.closeAndConfirm() ?: true }.getOrDefault(false)
+        if (!progressConfirmed) uncertain.set(true)
         val confirmed = !requested || withTimeoutOrNull(5000) { deviceClosed.await(); true } == true
         // Do not destroy an output surface/reader while an unconfirmed camera may use it.
         if (!confirmed) {
             // Quarantine: no new capture. Close reader only after a late device close arrives.
             deviceClosed.invokeOnCompletion {
-                runCatching { reader?.close() }
+                runCatching { reader?.setOnImageAvailableListener(null, null) }
                 runCatching { worker?.quitSafely() }
+                runCatching { worker?.join(5000) }
+                if (worker?.isAlive != true) runCatching { reader?.close() }
+                runCatching { cameraWorker?.quitSafely() }
             }
             return@withContext false
         }
         runCatching { reader?.setOnImageAvailableListener(null, null) }.onFailure { uncertain.set(true) }
         runCatching { worker?.quitSafely() }.onFailure { uncertain.set(true) }
         runCatching { worker?.join(5000) }.onFailure { uncertain.set(true) }
-        if (worker?.isAlive == true) return@withContext false
+        runCatching { cameraWorker?.quitSafely() }.onFailure { uncertain.set(true) }
+        runCatching { cameraWorker?.join(5000) }.onFailure { uncertain.set(true) }
+        if (worker?.isAlive == true || cameraWorker?.isAlive == true) return@withContext false
         runCatching { reader?.close() }.onFailure { uncertain.set(true) }
         !uncertain.get()
     }

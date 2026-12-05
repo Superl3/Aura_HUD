@@ -28,6 +28,9 @@ data class MediaCaptureRequest(
         require(cameraId.isNotBlank())
         require(maxDurationMillis in 1000L..4 * 60 * 60 * 1000L)
     }
+    // Conservative single-file profile until >4 GiB writer behavior is verified on Puck.
+    val effectiveDurationMillis get() = if (recordingFile != null)
+        minOf(maxDurationMillis, RecordingBudget.MAX_DURATION_MS) else maxDurationMillis
     internal val needsCamera get() = recordingFile != null || aiImages
     internal val needsMic get() = recordAudio || aiPcm
 }
@@ -75,7 +78,18 @@ data class MediaState(
     val aecEnabled: Boolean = false,
     val nsEnabled: Boolean = false,
     val end: MediaEnd? = null,
-    val completedFile: File? = null
+    val completedFile: File? = null,
+    val finalizationIssue: MediaEnd? = null,
+    val captureIssue: MediaEnd? = null,
+    val pcmOmittedFrames: Long = 0,
+    val pcmDeliveryGapFrames: Long = 0,
+    val pcmEncoderOverruns: Long = 0,
+    val pcmStaleFrames: Long = 0,
+    val audioMaxObservedBacklogSamples: Long = 0,
+    val audioClockDiscontinuities: Long = 0,
+    val fileSizeLimitReached: Boolean = false,
+    val cameraCallbackDrops: Long = 0,
+    val orphanRecovery: RecoveryResult? = null
 )
 
 /** Copied JPEG/PCM; one mutable byte-array owner per consumer. No replay, no persistence. */
@@ -116,10 +130,11 @@ internal class MediaFanout<T>(
     private val timestamp: (T) -> Long,
     private val epoch: (T) -> Long,
     private val copy: (T) -> T,
-    private val maxAgeNanos: Long
+    private val maxAgeNanos: Long,
+    capacity: Int = 1
 ) {
     private val bus = MutableSharedFlow<T>(
-        replay = 0, extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        replay = 0, extraBufferCapacity = capacity, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     val hasSubscribers get() = bus.subscriptionCount.value > 0
     fun valid(value: T): Boolean {
         val age = now() - timestamp(value)
@@ -135,14 +150,21 @@ internal fun elapsedTimestamp(monotonicNanos: Long, monotonicNow: Long, elapsedN
 
 /** Audio sample position, not read-completion timestamps, drives AAC input PTS.
  * Hardware timestamp is preferred; initial receipt fallback is explicitly labeled.
- * After anchor, report drift rather than silently jump the audio track clock.
+ * Follow measured oscillator drift with bounded slew; report large discontinuities.
  */
 internal class AudioTimeline(private val rate: Int) {
     init { require(rate > 0) }
     private var anchor: Long? = null
-    var quality = MediaClockQuality.UNKNOWN
+    private var lastPts: Long? = null
+    private var lastHardwarePosition: Long? = null
+    private var largeDiscontinuity = false
+    @Volatile var quality = MediaClockQuality.UNKNOWN
         private set
-    var maxErrorUs: Long? = null
+    @Volatile var maxErrorUs: Long? = null
+        private set
+    @Volatile var discontinuities = 0L
+        private set
+    var acquisitionNanos = 0L
         private set
     private fun duration(frames: Long): Long = frames / rate * 1_000_000_000L +
         frames % rate * 1_000_000_000L / rate
@@ -150,17 +172,65 @@ internal class AudioTimeline(private val rate: Int) {
         hardwarePosition: Long?, hardwareNanos: Long?): Long {
         require(position >= 0 && count > 0)
         val measured = if (hardwarePosition != null && hardwarePosition >= 0 && hardwareNanos != null &&
-            hardwareNanos > 0 && kotlin.math.abs(receipt - hardwareNanos) <= 5_000_000_000L)
+            hardwareNanos > 0 && kotlin.math.abs(receipt - hardwareNanos) <= 5_000_000_000L &&
+            (lastHardwarePosition == null || hardwarePosition >= lastHardwarePosition!!))
             hardwareNanos - duration(hardwarePosition) else null
+        if (hardwarePosition != null) {
+            if (lastHardwarePosition?.let { hardwarePosition < it } == true) discontinuities++
+            else lastHardwarePosition = hardwarePosition
+        }
+        val estimated = receipt - duration(position + count)
         if (anchor == null) {
-            anchor = measured ?: (receipt - duration(position + count))
+            anchor = measured ?: estimated
             quality = if (measured != null) MediaClockQuality.MONOTONIC else MediaClockQuality.AUDIO_ESTIMATED
+        } else if (measured != null) {
+            val error = measured - checkNotNull(anchor)
+            maxErrorUs = maxOf(maxErrorUs ?: 0, kotlin.math.abs(error) / 1000)
+            // Large clock changes may indicate dropped HAL samples; never relabel them as fresh.
+            if (kotlin.math.abs(error) > 100_000_000L) {
+                if (!largeDiscontinuity) discontinuities++
+                largeDiscontinuity = true
+                quality = MediaClockQuality.AUDIO_ESTIMATED
+            } else {
+                largeDiscontinuity = false
+                // <= 1000 ppm per 20 ms chunk (20 us); follows normal oscillator drift.
+                val bound = (duration(count.toLong()) / 1000).coerceAtLeast(1)
+                anchor = checkNotNull(anchor) + error.coerceIn(-bound, bound)
+                quality = MediaClockQuality.MONOTONIC
+            }
         }
-        if (measured != null) {
-            val error = kotlin.math.abs(measured - checkNotNull(anchor)) / 1000
-            maxErrorUs = maxOf(maxErrorUs ?: 0, error)
-        }
-        return checkNotNull(anchor) + duration(position)
+        val pts = (checkNotNull(anchor) + duration(position)).coerceAtLeast((lastPts ?: Long.MIN_VALUE) + 1)
+        lastPts = pts
+        // Separate freshness from slewed encoder PTS. Fail closed with older estimate if
+        // timestamp unavailable or discontinuous; delayed reads cannot become fresh grants.
+        acquisitionNanos = minOf(receipt - duration(count.toLong()), pts,
+            measured?.plus(duration(position)) ?: pts)
+        return pts
+    }
+}
+
+internal object RecordingBudget {
+    const val MAX_DURATION_MS = 30 * 60 * 1000L
+    const val MAX_SAMPLE_BYTES = 3L * 1024 * 1024 * 1024
+    fun allows(written: Long, next: Long): Boolean =
+        written in 0..MAX_SAMPLE_BYTES && next in 0..(MAX_SAMPLE_BYTES - written)
+}
+
+/** Bounded local AAC ingress; overflow is explicit, never silently drops recorded speech. */
+internal class RecordingPcmQueue(capacity: Int = 32) {
+    private val queue = java.util.concurrent.ArrayBlockingQueue<CapturedPcm>(capacity)
+    fun offer(value: CapturedPcm) = queue.offer(value)
+    fun poll(): CapturedPcm? = queue.poll()
+}
+
+internal class PcmSequenceGaps {
+    private var previous: MediaPcm? = null
+    fun accept(frame: MediaPcm): Long {
+        val old = previous
+        previous = frame
+        return if (old != null && old.generation == frame.generation &&
+            old.authorizationEpoch == frame.authorizationEpoch)
+            (frame.sequence - old.sequence - 1).coerceAtLeast(0) else 0
     }
 }
 

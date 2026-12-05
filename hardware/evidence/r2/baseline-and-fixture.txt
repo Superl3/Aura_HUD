@@ -1,0 +1,10 @@
+Base: 9b661c1af4724b587b8216f6630a48459bfb2f81 (detached independent clone)
+Gradle 9.6.0 / JDK 17 / Android SDK 36
+:hardware:testDebugUnitTest --tests '*R2BaselineReproTest' --offline --no-daemon
+BUILD SUCCESSFUL, 2 reproduction assertions passed
+BASELINE R2-003 emitted=1..5 delivered=[1, 3, 4, 5]
+BASELINE R2-006 drift_us=179998
+Fixture: synthetic color + sine, not camera or microphone content.
+ffprobe: h264 duration=0.600000; aac duration=0.600000
+ffmpeg -v error -i hardware/src/test/resources/r2/av.mp4 -f null - : exit 0
+fixture SHA256 1d29f06a73bf38ef967b7fbb169d7481e4891b5abfb69a9f1671512f31796b5f

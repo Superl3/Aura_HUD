@@ -1,0 +1,43 @@
+
+package io.github.superl3.aurahud.hardware
+
+import kotlinx.coroutines.*
+import kotlinx.coroutines.test.*
+import org.junit.Assert.*
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class R2BaselineReproTest {
+    private data class Frame(val seq: Long, val time: Long)
+    @Test fun productionOneFrameFanoutLosesFramesDuring60msConsumerStall() = runTest {
+        var now=1_000_000_000L
+        val bus=MediaFanout({now},{1L},{true},Frame::time,{1L},{it},250_000_000L)
+        val seen=mutableListOf<Long>()
+        val job=launch { bus.frames().collect { seen.add(it.seq); if(it.seq==1L) delay(60) } }
+        try {
+            runCurrent()
+            for (i in 1L..5L) {
+                assertTrue(bus.publish(Frame(i,now)))
+                advanceTimeBy(20)
+                now+=20_000_000L
+                runCurrent()
+            }
+            println("BASELINE R2-003 emitted=1..5 delivered=$seen")
+            assertTrue("Original one-frame shared flow loses ordinary burst", seen.size < 5)
+        } finally { job.cancelAndJoin() }
+    }
+    @Test fun productionClockRetainsDriftOver30Minutes() {
+        val clock=AudioTimeline(16000)
+        val origin=1_000_000_000L
+        var pts=0L
+        var measured=0L
+        repeat(90_000) { frame ->
+            val position=frame.toLong()*320
+            measured=origin+frame*20_002_000L
+            pts=clock.firstSample(position,320,measured+22_000_000L,position+320,measured+20_000_000L)
+        }
+        println("BASELINE R2-006 drift_us="+(measured-pts)/1000)
+        assertTrue(measured-pts>150_000_000L)
+    }
+}
+
