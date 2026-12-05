@@ -1,0 +1,3 @@
+
+# Preserve the original independent report bytes for its recorded digest.
+docs/reviews/R2-INDEPENDENT-AUDIT.md -text

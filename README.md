@@ -2,6 +2,8 @@
 
 Independent, normally hidden HUD for XREAL Aura + Compute Puck. Native OpenXR (Managed explicit fallback), optical see-through, Korean and English. Not a launcher, DeX utility, system overlay or firmware mod.
 
+**R2 remediation intake (HOLD):** Start with [REMEDIATION.md](REMEDIATION.md), which contains the independent audit, issue assignments and gates. The following describes the frozen source baseline; no repairs are implied by this intake.
+
 **R2 frozen review snapshot (not a release):** Start with [AUDIT.md](AUDIT.md), not the historical bootstrap specifications below. This tree contains the integrated M3 media/AI implementation, N10 connectivity, and Product UI. The historical design documents are background only. Build and device evidence is scoped to exact commits and APKs; see the audit status matrix. Do not install this review snapshot or merge it into main for an audit.
 
 - [Scope](docs/PROJECT_SCOPE.md)
