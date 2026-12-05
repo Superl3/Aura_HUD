@@ -11,7 +11,8 @@ import kotlinx.coroutines.*
 
 /** One IO owner for codecs + muxer. Camera writes directly into AVC's input Surface.
  * Audio is queued from the shared PCM read. No raw video buffer or XR compositing.
- * A final .mp4 becomes visible only after both EOS, valid tracks and successful muxer stop.
+ * Only this recorder's exclusive writer calls muxer methods. A verified prefix can
+ * be saved without EOS when a producer's closure is unconfirmed.
  */
 internal class Mp4Capture(
     private val destination: File,
@@ -21,6 +22,7 @@ internal class Mp4Capture(
     private val orientationHint: Int?,
     private val beforeEos: () -> Unit = {}
 ) {
+    private val writer = RecordingWriterFence()
     private var temporary: File? = null
     private var muxer: MediaMuxer? = null
     private var muxStarted = false
@@ -53,7 +55,7 @@ internal class Mp4Capture(
     val recording get() = muxStarted && !muxStopped && videoPts.count > 0
     val freeBytes get() = destination.parentFile?.usableSpace ?: 0L
 
-    fun start() {
+    fun start(): Unit = writer.write<Unit> {
         if (destination.exists()) throw MediaFailure(MediaEnd.STORAGE_ERROR)
         val dir = destination.parentFile ?: throw MediaFailure(MediaEnd.STORAGE_ERROR)
         if ((!dir.exists() && !dir.mkdirs()) || !dir.isDirectory || freeBytes < 128L * 1024 * 1024)
@@ -92,11 +94,11 @@ internal class Mp4Capture(
     }
 
     /** Caller retains at most one not-yet-queued PCM chunk and checks stall timeout. */
-    fun queueAudio(chunk: CapturedPcm): Boolean {
+    fun queueAudio(chunk: CapturedPcm): Boolean = writer.write {
         val codec = checkNotNull(audio)
         check(!audioEosQueued)
         val index = codec.dequeueInputBuffer(0)
-        if (index < 0) return false
+        if (index < 0) return@write false
         val pts = relativePtsUs(chunk.nanos, originNanos, System.nanoTime())
         require(pts > lastAudioInputUs)
         val buffer = checkNotNull(codec.getInputBuffer(index))
@@ -106,10 +108,12 @@ internal class Mp4Capture(
         codec.queueInputBuffer(index, 0, chunk.data.size, pts, 0)
         lastAudioInputUs = pts
         nextAudioUs = pts + chunk.sampleCount * 1_000_000L / SAMPLE_RATE
-        return true
+        true
     }
 
-    fun drain() {
+    fun drain() = writer.write { drainOwned() }
+
+    private fun drainOwned() {
         video?.let { if (!videoEos) drainTrack(it, true) }
         audio?.let { if (!audioEos) drainTrack(it, false) }
     }
@@ -188,12 +192,20 @@ internal class Mp4Capture(
         sampleBytes += info.size
     }
 
-    /** Camera is closed, PCM producer joined. Try EOS, then salvage the already written
-     * prefix even when a codec cannot drain. Never publish a file with failed muxer stop. */
-    suspend fun finish(): File {
+    /** Full EOS only after both producers have confirmed closure. Otherwise one
+     * nonblocking output-drain pass, no input/EOS, then stop only our muxer. Camera
+     * surfaces/codecs are NOT released here; engine retains uncertain leases. */
+    suspend fun finish(mode: RecordingFinishMode = RecordingFinishMode.CLOSED_INPUTS): File =
+        writer.finish {
         val part = checkNotNull(temporary)
         finalizationIssue = finalizeRecordingPrefix(part, destination, drain = {
-            if (sizeLimitReached) null else {
+            if (sizeLimitReached) null
+            else if (mode == RecordingFinishMode.PREFIX_ONLY) {
+                // Fixed number of dequeueOutputBuffer(..., 0) operations. No waiting
+                // for a still-live producer to end or signalling EOS to its surface.
+                drainOwned()
+                null
+            } else {
                 beforeEos()
                 checkNotNull(video).signalEndOfInputStream()
                 val ended = withTimeoutOrNull(5000) {
@@ -206,7 +218,7 @@ internal class Mp4Capture(
                                 audioEosQueued = true
                             }
                         }
-                        drain()
+                        drainOwned()
                         if (!videoEos || !audioEos) delay(5)
                     }
                     true
@@ -229,31 +241,38 @@ internal class Mp4Capture(
         })
         if (sizeLimitReached && finalizationIssue == MediaEnd.DURATION_LIMIT) finalizationIssue = null
         temporary = null
-        return destination
+        destination
     }
 
-    /** Never erase a possibly finalized recording. Recovery inspects retained private
-     * partials under the camera gate, after a bounded age. Empty startup attempts may go. */
-    fun closeAndConfirm(): Boolean {
+    /** Only when the camera is confirmed closed. A failed release retains its
+     * handle and the engine's camera lease. Never delete potentially recorded data. */
+    fun closeAndConfirm(): Boolean = writer.cleanup {
         var safe = true
-        fun cleanup(block: () -> Unit) { runCatching(block).onFailure { safe = false } }
+        fun cleanup(block: () -> Unit): Boolean = runCatching(block).isSuccess.also {
+            if (!it) safe = false
+        }
         video?.let { v ->
             if (videoStarted) runCatching { v.stop() }
-            cleanup { v.release() }
+            if (cleanup { v.release() }) video = null
         }
         audio?.let { a ->
             if (audioStarted) runCatching { a.stop() }
-            cleanup { a.release() }
+            if (cleanup { a.release() }) audio = null
         }
-        surface?.let { cleanup { it.release() } }
+        // A codec whose release failed may still own its input surface.
+        if (video == null) surface?.let { if (cleanup { it.release() }) surface = null }
+        else safe = false
         muxer?.let { m ->
-            if (muxStarted && !muxStopped) runCatching { m.stop() }
-            cleanup { m.release() }
+            if (muxStarted && !muxStopped && cleanup { m.stop() }) muxStopped = true
+            if (cleanup { m.release() }) muxer = null
         }
-        temporary?.let { if (!muxStarted && it.exists() && !it.delete()) safe = false }
+        // Only empty, never-started codec attempts can be removed automatically.
+        temporary?.let {
+            if (safe && muxer == null && !muxStarted && it.exists() &&
+                it.length() == 0L && !it.delete()) safe = false
+        }
         pending.clear()
         pendingBytes = 0
-        video = null; audio = null; surface = null; muxer = null; temporary = null
-        return safe
+        safe
     }
 }

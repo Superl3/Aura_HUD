@@ -1,0 +1,9 @@
+BASE 0678cd3451cc640baf9a85e35a89f8745c8b534c (detached independent clone)
+R3 original audit 79386 bytes SHA256 a747c472fd430ae2f5dbd70712a9b2d9651be673bb290d4350093478b8a18aa9
+Gradle 9.6.0 / JDK 17 / SDK 36 / strict verification, offline
+:hardware:testDebugUnitTest --tests '*R3BaselineReproTest'
+BUILD SUCCESSFUL, 3 reproduction assertions passed.
+BASELINE R3-11 result=RecoveryResult(recovered=0, removed=1, retained=0) originalExists=false
+BASELINE R3-08 400ms stable forward step, stale=100/100
+BASELINE R3-07 100 chunks during 2s stall, rejected=68
+Only synthetic fixture data was used. R3-02 original engine predicate and R3-22 timeout branch confirmed by source inspection; no actual HAL fault was induced on device.

@@ -99,11 +99,14 @@ internal class PcmInput(private val voice: Boolean) {
         val r = record
         if (r != null) {
             runCatching { if (r.recordingState == AudioRecord.RECORDSTATE_RECORDING) r.stop() }.onFailure { unconfirmed = true }
-            runCatching { aec?.release() }.onFailure { unconfirmed = true }; aec = null
-            runCatching { ns?.release() }.onFailure { unconfirmed = true }; ns = null
-            runCatching { r.release() }.onFailure { unconfirmed = true }
+            aec?.let { effect ->
+                if (runCatching { effect.release() }.isSuccess) aec = null else unconfirmed = true
+            }
+            ns?.let { effect ->
+                if (runCatching { effect.release() }.isSuccess) ns = null else unconfirmed = true
+            }
+            if (runCatching { r.release() }.isSuccess) record = null else unconfirmed = true
         }
-        record = null
         return !unconfirmed
     }
 }

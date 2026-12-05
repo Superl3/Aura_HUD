@@ -39,8 +39,18 @@ class R2MediaInstrumentation : Instrumentation() {
                 check(inspectMp4(retained, true))
                 check(decodeTrack(retained, MediaFormat.MIMETYPE_VIDEO_AVC) > 0)
                 check(decodeTrack(retained, MediaFormat.MIMETYPE_AUDIO_AAC) > 0)
+                // Simulate missing producer-close acknowledgement, not an actual
+                // camera or microphone operation. The real codec/muxer path runs
+                // with the GL producer still bound, no EOS or codec release.
+                for ((camera, mic) in listOf(false to true, true to false)) {
+                    val prefix = record(root, "prefix-$camera-$mic", collision = false,
+                        cameraConfirmed = camera, micConfirmed = mic)
+                    check(inspectMp4(prefix, true))
+                    check(decodeTrack(prefix, MediaFormat.MIMETYPE_VIDEO_AVC) > 0)
+                    check(decodeTrack(prefix, MediaFormat.MIMETYPE_AUDIO_AAC) > 0)
+                }
             }
-            output.putString("stream", "\nPASS R2-004 actual AVC/AAC muxer EOS fault and rename collision; both prefixes decode.\n")
+            output.putString("stream", "\nPASS R2-004 actual AVC/AAC muxer EOS fault and rename collision; both prefixes decode; R3-02 camera/mic unconfirmed prefix cases decode.\n")
             finish(Activity.RESULT_OK, output)
         } catch (error: Throwable) {
             output.putString("stream", "\nFAIL R2-004: ${error.javaClass.simpleName}: ${error.message}\n")
@@ -48,7 +58,8 @@ class R2MediaInstrumentation : Instrumentation() {
         } finally { root.deleteRecursively() }
     }
 
-    private suspend fun record(root: File, name: String, collision: Boolean): File {
+    private suspend fun record(root: File, name: String, collision: Boolean,
+        cameraConfirmed: Boolean = true, micConfirmed: Boolean = true): File {
         val size = MediaSize(320, 240)
         val encoder = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
             .filter { it.isEncoder && it.isHardwareAccelerated }
@@ -59,8 +70,10 @@ class R2MediaInstrumentation : Instrumentation() {
                 }.getOrDefault(false)
             } ?: error("No supported hardware AVC encoder")
         val target = File(root, "$name.mp4")
+        var eosCalled = false
         val capture = Mp4Capture(target, VideoProfile(size, 30, encoder.name, 1_000_000),
             true, System.nanoTime(), null, beforeEos = {
+                eosCalled = true
                 throw MediaFailure(MediaEnd.ENCODER_ERROR)
             })
         try {
@@ -76,6 +89,23 @@ class R2MediaInstrumentation : Instrumentation() {
                     }
                     capture.drain()
                     delay(33)
+                }
+                if (!cameraConfirmed || !micConfirmed) {
+                    repeat(20) { capture.drain(); delay(5) }
+                    check(capture.videoPts.count > 20 && capture.audioPts.count > 10)
+                    val finalized = finishCaptureRecording(cameraConfirmed, micConfirmed,
+                        flushPcm = { error("Unconfirmed input must not flush") },
+                        finish = { mode ->
+                            val file = capture.finish(mode)
+                            CaptureFinalization(file, capture.finalizationIssue)
+                        })
+                    check(finalized.completedFile == target) { "Prefix failed: ${finalized.issue}" }
+                    check(!eosCalled)
+                    check(capture.inputSurface.isValid) { "Producer surface released before close confirmation" }
+                    check(runCatching { capture.drain() }.isFailure) { "Writer not sealed" }
+                    // Diagnostic actually closes GL before cleanup. Production
+                    // must quarantine the recorder when camera close is unknown.
+                    return target
                 }
             }
             repeat(20) { capture.drain(); delay(5) }
