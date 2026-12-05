@@ -57,9 +57,9 @@ class R2MediaRegressionTest {
 
     @Test fun encoderIngressSurvives500msStallAndRejectsOverflowWithoutOverwriting() {
         val q = RecordingPcmQueue()
-        repeat(32) { n -> assertTrue(q.offer(CapturedPcm(byteArrayOf(n.toByte()), n.toLong(), 320))) }
-        assertFalse(q.offer(CapturedPcm(byteArrayOf(100), 32, 320)))
-        repeat(32) { n -> assertEquals(n.toLong(), q.poll()!!.nanos) }
+        repeat(RecordingPcmQueue.CAPACITY) { n -> assertTrue(q.offer(CapturedPcm(byteArrayOf(n.toByte()), n.toLong(), 320))) }
+        assertFalse(q.offer(CapturedPcm(byteArrayOf(100), RecordingPcmQueue.CAPACITY.toLong(), 320)))
+        repeat(RecordingPcmQueue.CAPACITY) { n -> assertEquals(n.toLong(), q.poll()!!.nanos) }
         assertNull(q.poll())
     }
 
@@ -133,13 +133,15 @@ class R2MediaRegressionTest {
             // Real BMFF scan and real moves/deletes. Android extractor result injected only
             // at the platform boundary; actual extractor/decoder verification is S7.
             val result = recoverPartials(dir, now) { it.name == good.name }
-            assertEquals(RecoveryResult(1, 1, 1), result)
+            assertEquals(RecoveryResult(1, 0, 2), result)
             assertArrayEquals(valid, File(dir, "aurahud-good.mp4.recovered").readBytes())
             assertFalse(bad.exists())
+            assertArrayEquals(valid.copyOf(64), File(dir, "aurahud-bad.mp4.retained").readBytes())
             assertTrue(young.exists())
-            assertTrue(unreadable.exists())
+            assertFalse(unreadable.exists())
+            assertArrayEquals(valid, File(dir, "aurahud-unknown.mp4.retained").readBytes())
             assertArrayEquals(valid, finished.readBytes())
-            assertEquals(RecoveryResult(0, 0, 1), recoverPartials(dir, now) { false })
+            assertEquals(RecoveryResult(), recoverPartials(dir, now) { false })
         } finally { dir.deleteRecursively() }
     }
 

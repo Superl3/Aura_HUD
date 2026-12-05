@@ -39,8 +39,18 @@ enum class MediaPhase { STARTING, ACTIVE, STOPPING, FINISHED, FAILED }
 enum class MediaEnd {
     USER_STOP, CANCELLED, DURATION_LIMIT, LOW_STORAGE, THERMAL_LIMIT, AUTHORIZATION_REVOKED,
     PERMISSION_REQUIRED, CAMERA_BUSY, MIC_BUSY, UNSUPPORTED, CAMERA_ERROR, AUDIO_ERROR,
-    ENCODER_ERROR, STORAGE_ERROR, NO_FRAMES, CLEANUP_UNCONFIRMED
+    ENCODER_ERROR, STORAGE_ERROR, NO_FRAMES, CLEANUP_UNCONFIRMED, POLICY_STOP
 }
+internal class MediaStopReason {
+    private val reason = java.util.concurrent.atomic.AtomicReference<MediaEnd?>()
+    val value: MediaEnd? get() = reason.get()
+    fun request(value: MediaEnd) {
+        require(value in setOf(MediaEnd.USER_STOP, MediaEnd.CANCELLED,
+            MediaEnd.PERMISSION_REQUIRED, MediaEnd.AUTHORIZATION_REVOKED, MediaEnd.POLICY_STOP))
+        reason.compareAndSet(null, value)
+    }
+}
+
 enum class MediaClockQuality { UNKNOWN, MONOTONIC, AUDIO_ESTIMATED }
 
 data class MediaSize(val width: Int, val height: Int) {
@@ -87,6 +97,9 @@ data class MediaState(
     val pcmStaleFrames: Long = 0,
     val audioMaxObservedBacklogSamples: Long = 0,
     val audioClockDiscontinuities: Long = 0,
+    val audioClockReanchors: Long = 0,
+    val audioClockRecoveryPending: Boolean = false,
+    val microphoneLateCloseConfirmed: Boolean? = null,
     val fileSizeLimitReached: Boolean = false,
     val cameraCallbackDrops: Long = 0,
     val orphanRecovery: RecoveryResult? = null
@@ -155,56 +168,104 @@ internal fun elapsedTimestamp(monotonicNanos: Long, monotonicNow: Long, elapsedN
 internal class AudioTimeline(private val rate: Int) {
     init { require(rate > 0) }
     private var anchor: Long? = null
+    private var acquisitionAnchor: Long? = null
     private var lastPts: Long? = null
     private var lastHardwarePosition: Long? = null
-    private var largeDiscontinuity = false
+    private var lastHardwareNanos: Long? = null
+    private var candidateAnchor: Long? = null
+    private var candidateCount = 0
+    private var recovering = false
     @Volatile var quality = MediaClockQuality.UNKNOWN
         private set
     @Volatile var maxErrorUs: Long? = null
         private set
     @Volatile var discontinuities = 0L
         private set
+    @Volatile var reanchors = 0L
+        private set
+    @Volatile var recoveryPending = false
+        private set
     var acquisitionNanos = 0L
         private set
     private fun duration(frames: Long): Long = frames / rate * 1_000_000_000L +
         frames % rate * 1_000_000_000L / rate
+    private fun beginRecovery() {
+        if (!recovering) discontinuities++
+        recovering = true
+        recoveryPending = true
+        quality = MediaClockQuality.AUDIO_ESTIMATED
+    }
+    private fun clearCandidate() { candidateAnchor = null; candidateCount = 0 }
     fun firstSample(position: Long, count: Int, receipt: Long,
         hardwarePosition: Long?, hardwareNanos: Long?): Long {
         require(position >= 0 && count > 0)
-        val measured = if (hardwarePosition != null && hardwarePosition >= 0 && hardwareNanos != null &&
-            hardwareNanos > 0 && kotlin.math.abs(receipt - hardwareNanos) <= 5_000_000_000L &&
-            (lastHardwarePosition == null || hardwarePosition >= lastHardwarePosition!!))
+        val reset = hardwarePosition != null && lastHardwarePosition?.let { hardwarePosition < it } == true ||
+            hardwareNanos != null && lastHardwareNanos?.let { hardwareNanos < it } == true
+        val measured = if (!reset && hardwarePosition != null && hardwarePosition >= 0 && hardwareNanos != null &&
+            hardwareNanos > 0 && kotlin.math.abs(receipt - hardwareNanos) <= 5_000_000_000L)
             hardwareNanos - duration(hardwarePosition) else null
-        if (hardwarePosition != null) {
-            if (lastHardwarePosition?.let { hardwarePosition < it } == true) discontinuities++
-            else lastHardwarePosition = hardwarePosition
+        val advanced = measured != null &&
+            (lastHardwarePosition == null || hardwarePosition!! > lastHardwarePosition!!) &&
+            (lastHardwareNanos == null || hardwareNanos!! > lastHardwareNanos!!)
+        if (measured != null && advanced) {
+            lastHardwarePosition = hardwarePosition
+            lastHardwareNanos = hardwareNanos
         }
         val estimated = receipt - duration(position + count)
+        val bound = (duration(count.toLong()) / 1000).coerceAtLeast(1)
         if (anchor == null) {
             anchor = measured ?: estimated
+            acquisitionAnchor = anchor
             quality = if (measured != null) MediaClockQuality.MONOTONIC else MediaClockQuality.AUDIO_ESTIMATED
-        } else if (measured != null) {
-            val error = measured - checkNotNull(anchor)
-            maxErrorUs = maxOf(maxErrorUs ?: 0, kotlin.math.abs(error) / 1000)
-            // Large clock changes may indicate dropped HAL samples; never relabel them as fresh.
-            if (kotlin.math.abs(error) > 100_000_000L) {
-                if (!largeDiscontinuity) discontinuities++
-                largeDiscontinuity = true
-                quality = MediaClockQuality.AUDIO_ESTIMATED
-            } else {
-                largeDiscontinuity = false
-                // <= 1000 ppm per 20 ms chunk (20 us); follows normal oscillator drift.
-                val bound = (duration(count.toLong()) / 1000).coerceAtLeast(1)
-                anchor = checkNotNull(anchor) + error.coerceIn(-bound, bound)
-                quality = MediaClockQuality.MONOTONIC
-            }
+        } else {
+            if (reset) { beginRecovery(); clearCandidate() }
+            if (measured != null) {
+                val ptsError = measured - checkNotNull(anchor)
+                maxErrorUs = maxOf(maxErrorUs ?: 0, kotlin.math.abs(ptsError) / 1000)
+                val acquisitionError = measured - checkNotNull(acquisitionAnchor)
+                if (kotlin.math.abs(acquisitionError) > 100_000_000L) beginRecovery()
+                if (recovering) {
+                    // Require independent, advancing timestamps, a plausible sample
+                    // position and small observed HAL backlog. Never retag a delayed
+                    // buffered read based solely on its receipt or a repeated timestamp.
+                    val backlog = hardwarePosition!! - position - count
+                    val measuredStart = measured + duration(position)
+                    val plausible = advanced && backlog in 0..(rate / 10).toLong() &&
+                        receipt - measuredStart in duration(count.toLong())..200_000_000L
+                    if (plausible) {
+                        if (candidateAnchor?.let { kotlin.math.abs(measured - it) <= 2_000_000L } == true)
+                            candidateCount++
+                        else candidateCount = 1
+                        candidateAnchor = measured
+                        if (candidateCount >= 5) {
+                            acquisitionAnchor = measured
+                            // Positive confirmed time gap is real; a backwards jump
+                            // cannot rewrite already accepted encoder PTS. Slew down.
+                            if (measured > checkNotNull(anchor)) anchor = measured
+                            reanchors++
+                            recovering = false
+                            recoveryPending = false
+                            clearCandidate()
+                            quality = MediaClockQuality.MONOTONIC
+                        }
+                    } else if (advanced) clearCandidate()
+                } else {
+                    acquisitionAnchor = checkNotNull(acquisitionAnchor) + acquisitionError.coerceIn(-bound, bound)
+                    quality = MediaClockQuality.MONOTONIC
+                }
+                if (!recovering) {
+                    val error = measured - checkNotNull(anchor)
+                    anchor = checkNotNull(anchor) + error.coerceIn(-bound, bound)
+                }
+            } else if (recovering) clearCandidate()
         }
         val pts = (checkNotNull(anchor) + duration(position)).coerceAtLeast((lastPts ?: Long.MIN_VALUE) + 1)
         lastPts = pts
-        // Separate freshness from slewed encoder PTS. Fail closed with older estimate if
-        // timestamp unavailable or discontinuous; delayed reads cannot become fresh grants.
-        acquisitionNanos = minOf(receipt - duration(count.toLong()), pts,
-            measured?.plus(duration(position)) ?: pts)
+        // Freshness follows only a trusted acquisition anchor, not encoder PTS
+        // or read receipt alone. A large change remains stale until corroborated.
+        val acquired = checkNotNull(acquisitionAnchor) + duration(position)
+        acquisitionNanos = minOf(receipt - duration(count.toLong()), acquired,
+            measured?.plus(duration(position)) ?: acquired)
         return pts
     }
 }
@@ -217,7 +278,12 @@ internal object RecordingBudget {
 }
 
 /** Bounded local AAC ingress; overflow is explicit, never silently drops recorded speech. */
-internal class RecordingPcmQueue(capacity: Int = 32) {
+internal class RecordingPcmQueue(capacity: Int = CAPACITY) {
+    companion object {
+        // 2.56s at 20ms/frame, above the 2s encoder no-progress watchdog.
+        // ~80 KiB payload, plus one pending frame; not an unbounded media queue.
+        const val CAPACITY = 128
+    }
     private val queue = java.util.concurrent.ArrayBlockingQueue<CapturedPcm>(capacity)
     fun offer(value: CapturedPcm) = queue.offer(value)
     fun poll(): CapturedPcm? = queue.poll()

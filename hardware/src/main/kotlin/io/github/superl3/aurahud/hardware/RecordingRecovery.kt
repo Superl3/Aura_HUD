@@ -7,6 +7,10 @@ import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 
 /** Only bounded top-level ISO BMFF boxes; no private payload is logged or read by recovery. */
@@ -112,38 +116,94 @@ internal suspend fun finalizeRecordingPrefix(part: File, destination: File,
     return issue
 }
 
-data class RecoveryResult(val recovered: Int = 0, val removed: Int = 0, val retained: Int = 0)
+data class RecoveryResult(
+    val recovered: Int = 0,
+    /** Kept for existing status contract. R3 never auto-deletes recorded orphans. */
+    val removed: Int = 0,
+    val retained: Int = 0,
+    val timedOut: Boolean = false,
+    val scanLimited: Boolean = false,
+    val failed: Boolean = false
+)
 
-/** Caller holds CameraOwnership, directory is app-owned and canonical. Only orphan
- * candidates older than 24 h; at most 64 entries scanned, 8 files inspected per invocation. Unknown or
- * structurally complete but unreadable artifacts are retained, never blindly deleted. */
-internal fun recoverPartials(dir: File, now: Long, validate: (File) -> Boolean = { inspectMp4(it) }): RecoveryResult {
+/** Bounded caller wait, not an unsafe attempt to interrupt Android extractor JNI.
+ * The worker owns the camera gate until it actually returns, even on timeout.
+ * Subsequent capture/recovery attempts cannot race it. No destructive cleanup.
+ */
+internal fun recoverWithDeadline(
+    gate: AutoCloseable, timeoutMs: Long = 2500,
+    scan: (cancelled: () -> Boolean) -> RecoveryResult
+): RecoveryResult {
+    val cancelled = AtomicBoolean()
+    val result = CompletableFuture<RecoveryResult>()
+    val worker = Thread({
+        val value = try { scan(cancelled::get) }
+            catch (_: Exception) { RecoveryResult(failed = true) }
+        finally { gate.close() }
+        result.complete(value)
+    }, "AuraHUD-orphan-recovery").apply { isDaemon = true }
+    try { worker.start() }
+    catch (_: Exception) {
+        gate.close()
+        return RecoveryResult(failed = true)
+    }
+    return try { result.get(timeoutMs, TimeUnit.MILLISECONDS) }
+    catch (_: TimeoutException) { cancelled.set(true); RecoveryResult(timedOut = true) }
+    catch (_: InterruptedException) {
+        cancelled.set(true)
+        Thread.currentThread().interrupt()
+        RecoveryResult(timedOut = true)
+    }
+}
+
+/** Caller holds CameraOwnership, directory is app-owned and canonical. Orphans
+ * older than 24h are classified in bounded batches; INCOMPLETE/UNKNOWN/unreadable
+ * files are renamed to private .retained (never deleted), valid to .recovered.
+ * Neither extension can be exported by the ordinary recording API. Renaming
+ * removes classified entries from future scans so a retained file cannot starve
+ * later candidates. The count is per scan, not a total storage inventory.
+ */
+internal fun recoverPartials(dir: File, now: Long,
+    cancelled: () -> Boolean = { false },
+    validate: (File) -> Boolean = { inspectMp4(it) }
+): RecoveryResult {
     if (!dir.isDirectory) return RecoveryResult()
     var recovered = 0
-    var removed = 0
     var retained = 0
+    var limited = false
+    var failed = false
     try {
         Files.newDirectoryStream(dir.toPath(), ".aurahud-*.mp4.partial").use { entries ->
             val deadline = System.nanoTime() + 2_000_000_000L
+            var scanned = 0
             var inspected = 0
-            for (path in entries.asSequence().take(64)) {
-                if (inspected >= 8 || System.nanoTime() >= deadline) break
-                if (!Files.isRegularFile(path, NOFOLLOW_LINKS)) continue
+            for (path in entries) {
+                if (scanned++ >= 64 || inspected >= 8 || System.nanoTime() >= deadline || cancelled()) {
+                    limited = true
+                    break
+                }
                 val file = path.toFile()
+                if (!file.name.startsWith(".aurahud-") || !file.name.endsWith(".mp4.partial") ||
+                    !Files.isRegularFile(path, NOFOLLOW_LINKS)) continue
                 if (now - file.lastModified() < 24L * 60 * 60 * 1000 || file.lastModified() <= 0) continue
                 inspected++
-                when (mp4Structure(file)) {
-                    Mp4Structure.INCOMPLETE -> if (file.delete()) removed++ else retained++
-                    Mp4Structure.UNKNOWN -> retained++
-                    Mp4Structure.COMPLETE -> {
-                        val target = File(dir, file.name.removePrefix(".").removeSuffix(".partial") + ".recovered")
-                        if (runCatching { validate(file) && !target.exists() &&
-                                run { commitRecording(file, target); true } }.getOrDefault(false)) recovered++
-                        else retained++
-                    }
+                val valid = mp4Structure(file) == Mp4Structure.COMPLETE &&
+                    runCatching { validate(file) }.getOrDefault(false)
+                if (cancelled() || System.nanoTime() >= deadline) { limited = true; break }
+                val suffix = if (valid) ".recovered" else ".retained"
+                val base = file.name.removePrefix(".").removeSuffix(".mp4.partial")
+                val preferred = File(dir, "$base.mp4$suffix")
+                val target = if (!preferred.exists()) preferred
+                    else File(dir, "$base-${java.util.UUID.randomUUID()}.mp4$suffix")
+                try {
+                    commitRecording(file, target) // no replacement, preserve all original bytes
+                    if (valid) recovered++ else retained++
+                } catch (_: Exception) {
+                    // Do not rename to an alternate path or delete on collision.
+                    failed = true
                 }
             }
         }
-    } catch (_: Exception) { retained++ }
-    return RecoveryResult(recovered, removed, retained)
+    } catch (_: Exception) { failed = true }
+    return RecoveryResult(recovered = recovered, retained = retained, scanLimited = limited, failed = failed)
 }
