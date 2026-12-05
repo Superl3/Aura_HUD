@@ -6,7 +6,10 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    defaultConfig { minSdk = libs.versions.puckMinSdk.get().toInt() }
+    defaultConfig {
+        minSdk = libs.versions.puckMinSdk.get().toInt()
+        testInstrumentationRunner = "io.github.superl3.aurahud.hardware.R2MediaInstrumentation"
+    }
 }
 dependencies {
     implementation(project(":core-contract"))

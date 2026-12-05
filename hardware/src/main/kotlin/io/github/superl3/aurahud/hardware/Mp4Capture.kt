@@ -7,7 +7,6 @@ import android.media.MediaMuxer
 import android.view.Surface
 import java.io.File
 import java.nio.ByteBuffer
-import java.nio.file.Files
 import kotlinx.coroutines.*
 
 /** One IO owner for codecs + muxer. Camera writes directly into AVC's input Surface.
@@ -19,7 +18,8 @@ internal class Mp4Capture(
     private val profile: VideoProfile,
     private val withAudio: Boolean,
     private val originNanos: Long,
-    private val orientationHint: Int?
+    private val orientationHint: Int?,
+    private val beforeEos: () -> Unit = {}
 ) {
     private var temporary: File? = null
     private var muxer: MediaMuxer? = null
@@ -38,6 +38,11 @@ internal class Mp4Capture(
     private var videoIndex = -1
     private var audioIndex = -1
     private var firstVideoKey = false
+    private var sampleBytes = 0L
+    var sizeLimitReached = false
+        private set
+    var finalizationIssue: MediaEnd? = null
+        private set
     private data class Pending(val video: Boolean, val bytes: ByteArray, val pts: Long, val flags: Int)
     private val pending = ArrayDeque<Pending>()
     private var pendingBytes = 0L
@@ -172,47 +177,63 @@ internal class Mp4Capture(
             firstVideoKey = (flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
             check(firstVideoKey) { "FIRST_AVC_SAMPLE_NOT_KEY" }
         }
-        track.accept(pts)
+        require(pts >= 0 && (track.last == null || pts > track.last!!)) { "NON_MONOTONIC_TRACK" }
+        if (!RecordingBudget.allows(sampleBytes, buffer.remaining().toLong())) {
+            sizeLimitReached = true
+            throw MediaFailure(MediaEnd.DURATION_LIMIT)
+        }
         val info = MediaCodec.BufferInfo().apply { set(0, buffer.remaining(), pts, flags) }
         checkNotNull(muxer).writeSampleData(if (isVideo) videoIndex else audioIndex, buffer, info)
+        track.accept(pts)
+        sampleBytes += info.size
     }
 
-    /** Only call after CameraDevice.onClosed and mic stop; don't read new frames here. */
+    /** Camera is closed, PCM producer joined. Try EOS, then salvage the already written
+     * prefix even when a codec cannot drain. Never publish a file with failed muxer stop. */
     suspend fun finish(): File {
-        checkNotNull(video).signalEndOfInputStream()
-        val ended = withTimeoutOrNull(5000) {
-            while (!videoEos || !audioEos) {
-                if (!audioEosQueued) {
-                    val codec = checkNotNull(audio)
-                    val index = codec.dequeueInputBuffer(0)
-                    if (index >= 0) {
-                        codec.queueInputBuffer(index, 0, 0, nextAudioUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                        audioEosQueued = true
-                    }
-                }
-                drain()
-                if (!videoEos || !audioEos) delay(5)
-            }
-            true
-        } == true
-        if (!ended) throw MediaFailure(MediaEnd.ENCODER_ERROR)
-        if (!muxStarted || videoPts.count == 0L || !firstVideoKey || (withAudio && audioPts.count == 0L))
-            throw MediaFailure(MediaEnd.NO_FRAMES)
-        val m = checkNotNull(muxer)
-        m.stop()
-        muxStopped = true
-        m.release()
-        muxer = null
         val part = checkNotNull(temporary)
-        if (!part.isFile || part.length() <= 0 || destination.exists())
-            throw MediaFailure(MediaEnd.STORAGE_ERROR)
-        // Same directory, no REPLACE_EXISTING. Invalid/truncated files never get the final name.
-        Files.move(part.toPath(), destination.toPath())
+        finalizationIssue = finalizeRecordingPrefix(part, destination, drain = {
+            if (sizeLimitReached) null else {
+                beforeEos()
+                checkNotNull(video).signalEndOfInputStream()
+                val ended = withTimeoutOrNull(5000) {
+                    while (!videoEos || !audioEos) {
+                        if (!audioEosQueued) {
+                            val codec = checkNotNull(audio)
+                            val index = codec.dequeueInputBuffer(0)
+                            if (index >= 0) {
+                                codec.queueInputBuffer(index, 0, 0, nextAudioUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                audioEosQueued = true
+                            }
+                        }
+                        drain()
+                        if (!videoEos || !audioEos) delay(5)
+                    }
+                    true
+                } == true
+                if (ended) null else MediaEnd.ENCODER_ERROR
+            }
+        }, stop = {
+            if (!muxStarted || videoPts.count == 0L || !firstVideoKey || (withAudio && audioPts.count == 0L))
+                throw MediaFailure(MediaEnd.NO_FRAMES)
+            val m = checkNotNull(muxer)
+            m.stop()
+            muxStopped = true
+            m.release()
+            muxer = null
+        }, validate = {
+            // Stop success alone does not establish a usable file. Verify the
+            // container and readable first/tail samples; full decode remains S7.
+            inspectMp4(it, withAudio, videoPts.last!! - videoPts.first!!,
+                if (withAudio) audioPts.last!! - audioPts.first!! else null)
+        })
+        if (sizeLimitReached && finalizationIssue == MediaEnd.DURATION_LIMIT) finalizationIssue = null
         temporary = null
         return destination
     }
 
-    /** Abort removes .partial, even if codec/muxer stop throws. No publication of incomplete MP4. */
+    /** Never erase a possibly finalized recording. Recovery inspects retained private
+     * partials under the camera gate, after a bounded age. Empty startup attempts may go. */
     fun closeAndConfirm(): Boolean {
         var safe = true
         fun cleanup(block: () -> Unit) { runCatching(block).onFailure { safe = false } }
@@ -229,7 +250,7 @@ internal class Mp4Capture(
             if (muxStarted && !muxStopped) runCatching { m.stop() }
             cleanup { m.release() }
         }
-        temporary?.let { if (it.exists() && !it.delete()) safe = false }
+        temporary?.let { if (!muxStarted && it.exists() && !it.delete()) safe = false }
         pending.clear()
         pendingBytes = 0
         video = null; audio = null; surface = null; muxer = null; temporary = null

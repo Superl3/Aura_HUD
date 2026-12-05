@@ -53,19 +53,20 @@ class PuckMediaEngine(context: Context, private val microphone: MicrophoneLeaseP
         authorization: StateFlow<MediaAuthorization>): MediaCaptureSession =
         MediaCaptureSession(context, microphone, request, authorization).also { it.start(scope) }
 
-    /** Explicit cleanup of interrupted recordings in the app-owned recording directory.
-     * Never scans general storage, never touches .mp4, never races an open P/legacy camera.
-     */
-    fun removeAbandonedPartials(directory: File): Int {
-        val dir = privateDirectory(context, directory) ?: return 0
-        val gate = CameraOwnership.acquire() ?: return 0
-        return try {
-            dir.listFiles()?.count { file ->
-                file.isFile && file.name.startsWith(".aurahud-") &&
-                    file.name.endsWith(".mp4.partial") && file.delete()
-            } ?: 0
-        } finally { gate.close() }
+    /** Safe process startup recovery. Call off main and before capture reservation.
+     * Only app-owned directory; no camera open, no .mp4 deletion, no external export.
+     * Null means ownership unavailable or directory rejected, not a successful scan. */
+    fun recoverAbandonedPartials(directory: File): RecoveryResult? {
+        val dir = privateDirectory(context, directory) ?: return null
+        val gate = CameraOwnership.acquire() ?: return null
+        return try { recoverPartials(dir, System.currentTimeMillis()) }
+        finally { gate.close() }
     }
+
+    /** Compatibility: returns the number of resolved orphan candidates. */
+    fun removeAbandonedPartials(directory: File): Int =
+        recoverAbandonedPartials(directory)?.let { it.removed + it.recovered } ?: 0
+
     private fun permitted(permission: String) =
         context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 }
@@ -115,6 +116,10 @@ class MediaCaptureSession internal constructor(
     private val pcmFence = EpochFence(SystemClock::elapsedRealtimeNanos)
     private val imageSequence = AtomicLong()
     private val pcmSequence = AtomicLong()
+    private val pcmOmitted = AtomicLong()
+    private val pcmDeliveryGaps = AtomicLong()
+    private val pcmOverruns = AtomicLong()
+    private val pcmStale = AtomicLong()
     private val lastImageSent = AtomicLong()
     private val lastImageEpoch = AtomicLong()
     private val recording = request.recordingFile != null
@@ -123,6 +128,7 @@ class MediaCaptureSession internal constructor(
     // Do not let GC invalidate a Surface which a possibly live device can still reference.
     private companion object {
         val quarantinedRecorders = java.util.concurrent.ConcurrentLinkedQueue<Mp4Capture>()
+        val quarantinedMics = java.util.concurrent.ConcurrentLinkedQueue<PcmInput>()
     }
 
     private fun permitted(permission: String) =
@@ -142,10 +148,16 @@ class MediaCaptureSession internal constructor(
         { it.copy(jpeg = it.jpeg.copyOf()) }, 1_500_000_000L)
     private val pcm = MediaFanout(SystemClock::elapsedRealtimeNanos, ::pcmEpoch,
         { active.get() && !stopping.get() }, MediaPcm::monotonicNanos, MediaPcm::authorizationEpoch,
-        { it.copy(pcm = it.pcm.copyOf()) }, 250_000_000L)
+        { it.copy(pcm = it.pcm.copyOf()) }, 250_000_000L, capacity = 12)
 
     fun imageFrames(): Flow<MediaImage> = untilMediaCompletion(images.frames(), finished).filter(::canSend)
-    fun pcmFrames(): Flow<MediaPcm> = untilMediaCompletion(pcm.frames(), finished).filter(::canSend)
+    fun pcmFrames(): Flow<MediaPcm> = flow {
+        val gaps = PcmSequenceGaps()
+        untilMediaCompletion(pcm.frames(), finished).filter(::canSend).collect { frame ->
+            pcmDeliveryGaps.addAndGet(gaps.accept(frame))
+            emit(frame)
+        }
+    }
     /** Call again immediately before actual network submission. */
     fun canSend(frame: MediaImage): Boolean = frame.generation == generation && images.valid(frame) &&
         imageFence.permits(frame.authorizationEpoch, frame.monotonicNanos)
@@ -212,11 +224,18 @@ class MediaCaptureSession internal constructor(
         var codecConfirmed = true
         var captureStarted = false
         var completedFile: File? = null
+        var finalizationIssue: MediaEnd? = null
         var reason = MediaEnd.CANCELLED
         var attemptedPcmEpoch: Long? = null
         var pcmTotal = 0L
         var pendingAudio: CapturedPcm? = null
         var pendingSince = 0L
+        val encoderIngress = RecordingPcmQueue()
+        var micWorker: Job? = null
+        val micFailure = java.util.concurrent.atomic.AtomicReference<MediaEnd?>()
+        val captureScope = CoroutineScope(currentCoroutineContext())
+        var clockDiscontinuities = 0L
+        var maxObservedBacklog = 0L
         val origin = System.nanoTime()
         var lastVideoCount = 0L
         var lastVideoNanos = origin
@@ -225,18 +244,30 @@ class MediaCaptureSession internal constructor(
         val power = context.getSystemService(PowerManager::class.java)
         var stage = MediaEnd.CAMERA_ERROR
 
-        fun closeMic() {
+        suspend fun closeMic() {
+            val worker = micWorker
+            worker?.cancel()
+            val joined = worker == null || withTimeoutOrNull(2000) { worker.join(); true } == true
+            micWorker = null
             val mic = input
             if (mic != null) {
                 pcmTotal += mic.totalSamples
-                micConfirmed = mic.closeAndConfirm() && micConfirmed
+                clockDiscontinuities += mic.timeline.discontinuities
+                maxObservedBacklog = maxOf(maxObservedBacklog, mic.maxObservedBacklogSamples)
+                if (joined) micConfirmed = mic.closeAndConfirm() && micConfirmed
+                else {
+                    // A stuck vendor read is not safe to release concurrently.
+                    quarantinedMics.add(mic)
+                    micConfirmed = false
+                }
             }
             input = null
-            if (micConfirmed) micLease?.close()
+            if (micConfirmed) runCatching { micLease?.close() }.onFailure { micConfirmed = false }
             micLease = null
-            mutableState.update { it.copy(microphoneActive = false, pcmSamples = pcmTotal) }
+            mutableState.update { it.copy(microphoneActive = false, pcmSamples = pcmTotal, audioClockDiscontinuities = clockDiscontinuities,
+                audioMaxObservedBacklogSamples = maxObservedBacklog) }
         }
-        fun startMic(required: Boolean) {
+        suspend fun startMic(required: Boolean) {
             if (!micConfirmed) {
                 if (required) throw MediaFailure(MediaEnd.CLEANUP_UNCONFIRMED)
                 return
@@ -260,10 +291,50 @@ class MediaCaptureSession internal constructor(
                     gateReason() == null && permitted(Manifest.permission.RECORD_AUDIO) &&
                         (request.recordAudio || pcmEpoch() != null)
                 }
+                micFailure.set(null)
+                // Independent nonblocking read loop: an AAC/muxer stall cannot stall AudioRecord.
+                micWorker = captureScope.launch(Dispatchers.IO) {
+                    try {
+                        while (isActive && gateReason() == null && permitted(Manifest.permission.RECORD_AUDIO)) {
+                            val epochBeforeRead = pcmEpoch()
+                            if (!request.recordAudio && epochBeforeRead == null) break
+                            val chunk = mic.read(epochBeforeRead)
+                            if (chunk != null) {
+                                if (!isActive || gateReason() != null || !permitted(Manifest.permission.RECORD_AUDIO)) break
+                                if (request.recordAudio && !encoderIngress.offer(chunk)) {
+                                    pcmOverruns.incrementAndGet()
+                                    throw MediaFailure(MediaEnd.ENCODER_ERROR)
+                                }
+                                if (epochBeforeRead != null && chunk.authorizationEpoch == epochBeforeRead && pcm.hasSubscribers) {
+                                    val ts = bootTime(chunk.acquisitionNanos)
+                                    // Sequence counts eligible emissions, not pre-consent/no-subscriber
+                                    // omissions. Never retag a read taken before a new approval.
+                                    if (pcmEpoch() == epochBeforeRead &&
+                                        pcmFence.permits(epochBeforeRead, ts) &&
+                                        SystemClock.elapsedRealtimeNanos() - ts in 0..250_000_000L) {
+                                        val frame = MediaPcm(generation, epochBeforeRead, pcmSequence.incrementAndGet(),
+                                            ts, SAMPLE_RATE, 1, chunk.data)
+                                        if (!pcm.publish(frame)) pcmStale.incrementAndGet()
+                                    } else if (pcmEpoch() == epochBeforeRead) pcmStale.incrementAndGet()
+                                    else pcmOmitted.incrementAndGet()
+                                } else if (request.aiPcm) pcmOmitted.incrementAndGet()
+                            } else {
+                                if (System.nanoTime() - mic.lastReadNanos > 3_000_000_000L)
+                                    throw MediaFailure(MediaEnd.AUDIO_ERROR)
+                                delay(2)
+                            }
+                        }
+                        if (isActive && !permitted(Manifest.permission.RECORD_AUDIO))
+                            micFailure.set(MediaEnd.PERMISSION_REQUIRED)
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: SecurityException) { micFailure.set(MediaEnd.PERMISSION_REQUIRED) }
+                    catch (e: MediaFailure) { micFailure.set(e.reason) }
+                    catch (_: Exception) { micFailure.set(MediaEnd.AUDIO_ERROR) }
+                }
                 mutableState.update { it.copy(microphoneIssue = null) }
             } catch (e: Exception) {
-                closeMic()
-                if (required) throw e
+                withContext(NonCancellable) { closeMic() }
+                if (required || e is CancellationException) throw e
                 mutableState.update { it.copy(microphoneIssue =
                     if (!micConfirmed) MediaEnd.CLEANUP_UNCONFIRMED
                     else if (e is SecurityException) MediaEnd.PERMISSION_REQUIRED
@@ -280,11 +351,19 @@ class MediaCaptureSession internal constructor(
                 recordingActive = r?.recording == true,
                 cameraFrames = c?.captureCount?.get() ?: s.cameraFrames,
                 cameraCaptureFailures = c?.captureFailures?.get() ?: s.cameraCaptureFailures,
+                cameraCallbackDrops = c?.callbackDrops ?: s.cameraCallbackDrops,
                 imageFrames = imageSequence.get(),
                 imageFailures = c?.imageFailures?.get() ?: s.imageFailures,
                 pcmSamples = pcmTotal + (mic?.totalSamples ?: 0),
                 audioClock = mic?.timeline?.quality ?: s.audioClock,
                 audioClockMaxErrorUs = mic?.timeline?.maxErrorUs ?: s.audioClockMaxErrorUs,
+                audioClockDiscontinuities = clockDiscontinuities + (mic?.timeline?.discontinuities ?: 0),
+                pcmOmittedFrames = pcmOmitted.get(),
+                pcmDeliveryGapFrames = pcmDeliveryGaps.get(),
+                pcmEncoderOverruns = pcmOverruns.get(),
+                pcmStaleFrames = pcmStale.get(),
+                audioMaxObservedBacklogSamples = maxOf(maxObservedBacklog, mic?.maxObservedBacklogSamples ?: 0),
+                fileSizeLimitReached = r?.sizeLimitReached ?: s.fileSizeLimitReached,
                 microphoneRouteType = mic?.routeType ?: s.microphoneRouteType,
                 aecEnabled = mic?.aecEnabled ?: false, nsEnabled = mic?.nsEnabled ?: false,
                 videoFrames = r?.videoPts?.count ?: s.videoFrames,
@@ -317,6 +396,11 @@ class MediaCaptureSession internal constructor(
             if (request.needsCamera) {
                 stage = MediaEnd.CAMERA_ERROR
                 cameraLease = CameraOwnership.acquire() ?: throw MediaFailure(MediaEnd.CAMERA_BUSY)
+                // No active camera owner other than this reservation; no new recording yet.
+                destination?.parentFile?.let { dir ->
+                    val recovery = recoverPartials(dir, System.currentTimeMillis())
+                    mutableState.update { it.copy(orphanRecovery = recovery) }
+                }
                 val manager = context.getSystemService(CameraManager::class.java)
                     ?: throw MediaFailure(MediaEnd.UNSUPPORTED)
                 // S3 verified ID0 only. Other back cameras require an explicit request and S7 validation.
@@ -384,15 +468,20 @@ class MediaCaptureSession internal constructor(
                 reason = gateReason() ?: MediaEnd.USER_STOP
                 if (gateReason() != null) break
                 val now = System.nanoTime()
-                if (now - origin >= request.maxDurationMillis * 1_000_000L) {
+                if (now - origin >= request.effectiveDurationMillis * 1_000_000L) {
                     reason = MediaEnd.DURATION_LIMIT; break
                 }
                 pipeline?.failure?.get()?.let { throw MediaFailure(it) }
                 // Refresh both epoch fences even with zero subscribers.
                 imageEpoch()
                 val epoch = pcmEpoch()
+                micFailure.getAndSet(null)?.let { problem ->
+                    if (request.recordAudio || !recording) throw MediaFailure(problem)
+                    closeMic()
+                    mutableState.update { it.copy(microphoneIssue = problem) }
+                }
                 if (recording && request.aiPcm && !request.recordAudio) {
-                    if (input != null && epoch == null) closeMic()
+                    if (input != null && (epoch == null || micWorker?.isCompleted == true)) closeMic()
                     if (input == null && epoch != null && epoch != attemptedPcmEpoch) {
                         attemptedPcmEpoch = epoch
                         stage = MediaEnd.AUDIO_ERROR
@@ -419,36 +508,24 @@ class MediaCaptureSession internal constructor(
                 }
                 pipeline?.let { c ->
                     if (now - c.lastCaptureNanos.get() > 5_000_000_000L ||
-                        (request.aiImages && now - c.lastImageNanos.get() > 5_000_000_000L))
+                        (request.aiImages && (!recording || imageEpoch() != null) &&
+                            now - c.lastImageNanos.get() > 5_000_000_000L))
                         throw MediaFailure(MediaEnd.CAMERA_ERROR)
                 }
-                val r = recorder
-                if (pendingAudio != null) {
-                    stage = MediaEnd.ENCODER_ERROR
-                    if (checkNotNull(r).queueAudio(checkNotNull(pendingAudio))) pendingAudio = null
-                    else if (now - pendingSince > 2_000_000_000L) throw MediaFailure(MediaEnd.ENCODER_ERROR)
-                }
                 if (pendingAudio == null) {
-                    input?.let { mic ->
-                        stage = MediaEnd.AUDIO_ERROR
-                        if (!permitted(Manifest.permission.RECORD_AUDIO)) {
-                            if (request.recordAudio || !recording) throw MediaFailure(MediaEnd.PERMISSION_REQUIRED)
-                            closeMic()
-                            mutableState.update { it.copy(microphoneIssue = MediaEnd.PERMISSION_REQUIRED) }
-                        } else {
-                            val chunk = mic.read()
-                            if (chunk != null) {
-                                // Local recording is independent of external authorization.
-                                if (request.recordAudio) { pendingAudio = chunk; pendingSince = now }
-                                epoch?.let { e ->
-                                    val ts = bootTime(chunk.nanos)
-                                    val frame = MediaPcm(generation, e, pcmSequence.incrementAndGet(),
-                                        ts, SAMPLE_RATE, 1, chunk.data)
-                                    if (canSend(frame)) pcm.publish(frame)
-                                }
-                            } else if (now - mic.lastReadNanos > 3_000_000_000L)
-                                throw MediaFailure(MediaEnd.AUDIO_ERROR)
-                        }
+                    pendingAudio = encoderIngress.poll()
+                    pendingSince = now
+                }
+                // Bounded drain per iteration; catch up with a short codec stall.
+                for (attempt in 0 until 32) {
+                    val chunk = pendingAudio ?: break
+                    stage = MediaEnd.ENCODER_ERROR
+                    if (checkNotNull(recorder).queueAudio(chunk)) {
+                        pendingAudio = encoderIngress.poll()
+                        pendingSince = now
+                    } else {
+                        if (now - pendingSince > 2_000_000_000L) throw MediaFailure(MediaEnd.ENCODER_ERROR)
+                        break
                     }
                 }
                 if (now - lastStatsNanos > 250_000_000L) { stats(); lastStatsNanos = now }
@@ -456,7 +533,11 @@ class MediaCaptureSession internal constructor(
             }
             if (!currentCoroutineContext().isActive) reason = MediaEnd.CANCELLED
         } catch (e: CancellationException) { reason = MediaEnd.CANCELLED }
-        catch (e: MediaFailure) { reason = gateReason() ?: e.reason }
+        catch (e: MediaFailure) {
+            reason = if (e.reason in setOf(MediaEnd.CAMERA_ERROR, MediaEnd.CAMERA_BUSY,
+                MediaEnd.AUDIO_ERROR, MediaEnd.ENCODER_ERROR, MediaEnd.STORAGE_ERROR, MediaEnd.CLEANUP_UNCONFIRMED))
+                e.reason else gateReason() ?: e.reason
+        }
         catch (_: SecurityException) { reason = MediaEnd.PERMISSION_REQUIRED }
         catch (_: CameraAccessException) { reason = MediaEnd.CAMERA_ERROR }
         catch (_: IOException) { reason = MediaEnd.STORAGE_ERROR }
@@ -475,20 +556,33 @@ class MediaCaptureSession internal constructor(
                 val graceful = reason in setOf(MediaEnd.USER_STOP, MediaEnd.CANCELLED, MediaEnd.DURATION_LIMIT,
                     MediaEnd.LOW_STORAGE, MediaEnd.THERMAL_LIMIT, MediaEnd.AUTHORIZATION_REVOKED,
                     MediaEnd.PERMISSION_REQUIRED)
-                if (r != null && captureStarted && graceful && cameraConfirmed && micConfirmed) {
-                    try {
-                        pendingAudio?.let { chunk ->
-                            val queued = withTimeoutOrNull(1000) {
-                                while (!r.queueAudio(chunk)) { r.drain(); delay(5) }
+                val captureIssue = reason.takeUnless { graceful }
+                if (r != null && captureStarted && cameraConfirmed && micConfirmed) {
+                    // A producer failure is not a reason to erase already accepted media.
+                    // Drain queued AAC within a bounded budget; still try muxer finalization
+                    // if the encoder has failed. No new microphone/camera reads.
+                    if (!r.sizeLimitReached) {
+                        try {
+                            val drained = withTimeoutOrNull(1000) {
+                                var chunk = pendingAudio ?: encoderIngress.poll()
+                                while (chunk != null) {
+                                    if (r.queueAudio(chunk)) chunk = encoderIngress.poll()
+                                    else { r.drain(); delay(5) }
+                                }
                                 true
                             } == true
-                            if (!queued) throw MediaFailure(MediaEnd.ENCODER_ERROR)
+                            if (!drained) finalizationIssue = MediaEnd.ENCODER_ERROR
+                        } catch (e: Exception) {
+                            finalizationIssue = (e as? MediaFailure)?.reason ?: MediaEnd.ENCODER_ERROR
                         }
-                        completedFile = r.finish()
                     }
-                    catch (e: MediaFailure) { reason = e.reason }
-                    catch (_: IOException) { reason = MediaEnd.STORAGE_ERROR }
-                    catch (_: Exception) { reason = MediaEnd.ENCODER_ERROR }
+                    try {
+                        completedFile = r.finish()
+                        finalizationIssue = finalizationIssue ?: r.finalizationIssue
+                    } catch (e: MediaFailure) { finalizationIssue = e.reason }
+                    catch (_: IOException) { finalizationIssue = MediaEnd.STORAGE_ERROR }
+                    catch (_: Exception) { finalizationIssue = MediaEnd.ENCODER_ERROR }
+                    if (graceful && finalizationIssue != null) reason = checkNotNull(finalizationIssue)
                 }
                 stats()
                 r?.let {
@@ -503,6 +597,7 @@ class MediaCaptureSession internal constructor(
                 mutableState.update { it.copy(phase = if (successful) MediaPhase.FINISHED else MediaPhase.FAILED,
                     cameraActive = false, microphoneActive = false, recordingActive = false,
                     aecEnabled = false, nsEnabled = false, completedFile = completedFile, end = reason,
+                    finalizationIssue = finalizationIssue, captureIssue = captureIssue,
                     cameraReleaseConfirmed = cameraConfirmed, microphoneReleaseConfirmed = micConfirmed) }
                 finished.complete(mutableState.value)
             }

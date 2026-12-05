@@ -11,25 +11,29 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
 internal const val PCM_FRAME_SAMPLES = 320
-internal data class CapturedPcm(val data: ByteArray, val nanos: Long, val sampleCount: Int)
+internal data class CapturedPcm(val data: ByteArray, val nanos: Long, val sampleCount: Int,
+    val acquisitionNanos: Long = nanos, val authorizationEpoch: Long? = null)
 
 /** AudioRecord owner, used only with the composition's PCM lease already acquired.
  * The encoder and AI publisher use the same read, not separate AudioRecords.
  */
 internal class PcmInput(private val voice: Boolean) {
-    private var record: AudioRecord? = null
+    @Volatile private var record: AudioRecord? = null
     private var aec: AcousticEchoCanceler? = null
     private var ns: NoiseSuppressor? = null
     private var unconfirmed = false
     private val samples = ShortArray(PCM_FRAME_SAMPLES)
     private var count = 0
+    private val chunkEpoch = PcmChunkEpoch()
+    @Volatile var maxObservedBacklogSamples = 0L
+        private set
     private val timestamp = AudioTimestamp()
     val timeline = AudioTimeline(SAMPLE_RATE)
-    var totalSamples = 0L
+    @Volatile var totalSamples = 0L
         private set
-    var lastReadNanos = System.nanoTime()
+    @Volatile var lastReadNanos = System.nanoTime()
         private set
-    val routeType get() = record?.routedDevice?.type
+    val routeType get() = runCatching { record?.routedDevice?.type }.getOrNull()
     val aecEnabled get() = runCatching { aec?.enabled == true }.getOrDefault(false)
     val nsEnabled get() = runCatching { ns?.enabled == true }.getOrDefault(false)
 
@@ -40,58 +44,61 @@ internal class PcmInput(private val voice: Boolean) {
         if (min <= 0) throw MediaFailure(MediaEnd.UNSUPPORTED)
         val sources = if (voice) listOf(MediaRecorder.AudioSource.VOICE_COMMUNICATION, MediaRecorder.AudioSource.MIC)
             else listOf(MediaRecorder.AudioSource.MIC)
-        for (source in sources) {
-            if (!allowed()) throw MediaFailure(MediaEnd.AUTHORIZATION_REVOKED)
-            val r = AudioRecord.Builder()
+        openApprovedMicSource(sources, allowed, build = { source ->
+            AudioRecord.Builder()
                 .setAudioSource(source)
                 .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                     .setSampleRate(SAMPLE_RATE).setChannelMask(AudioFormat.CHANNEL_IN_MONO).build())
-                .setBufferSizeInBytes(maxOf(min, PCM_FRAME_SAMPLES * 2 * 16)).build()
+                .setBufferSizeInBytes(maxOf(min, PCM_FRAME_SAMPLES * 2 * 32)).build()
+        }, prepare = { r ->
             record = r
-            if (r.state != AudioRecord.STATE_INITIALIZED || r.sampleRate != SAMPLE_RATE || r.channelCount != 1) {
-                if (!closeAndConfirm()) throw MediaFailure(MediaEnd.CLEANUP_UNCONFIRMED)
-                continue
-            }
-            if (voice) {
-                if (AcousticEchoCanceler.isAvailable()) {
-                    aec = runCatching { AcousticEchoCanceler.create(r.audioSessionId) }.getOrNull()
-                    runCatching { aec?.enabled = true }
-                }
-                if (NoiseSuppressor.isAvailable()) {
-                    ns = runCatching { NoiseSuppressor.create(r.audioSessionId) }.getOrNull()
-                    runCatching { ns?.enabled = true }
-                }
-            }
             if (!allowed()) throw MediaFailure(MediaEnd.AUTHORIZATION_REVOKED)
-            r.startRecording()
-            if (r.recordingState != AudioRecord.RECORDSTATE_RECORDING) throw MediaFailure(MediaEnd.AUDIO_ERROR)
-            lastReadNanos = System.nanoTime()
-            return
-        }
-        throw MediaFailure(MediaEnd.UNSUPPORTED)
+            if (r.state != AudioRecord.STATE_INITIALIZED || r.sampleRate != SAMPLE_RATE || r.channelCount != 1)
+                false
+            else {
+                if (voice) {
+                    if (AcousticEchoCanceler.isAvailable()) {
+                        aec = runCatching { AcousticEchoCanceler.create(r.audioSessionId) }.getOrNull()
+                        runCatching { aec?.enabled = true }
+                    }
+                    if (NoiseSuppressor.isAvailable()) {
+                        ns = runCatching { NoiseSuppressor.create(r.audioSessionId) }.getOrNull()
+                        runCatching { ns?.enabled = true }
+                    }
+                }
+                if (!allowed()) throw MediaFailure(MediaEnd.AUTHORIZATION_REVOKED)
+                r.startRecording()
+                r.recordingState == AudioRecord.RECORDSTATE_RECORDING
+            }
+        }, release = { closeAndConfirm() })
+        lastReadNanos = System.nanoTime()
     }
 
-    fun read(): CapturedPcm? {
+    fun read(epoch: Long?): CapturedPcm? {
         val r = checkNotNull(record)
         val n = r.read(samples, count, samples.size - count, AudioRecord.READ_NON_BLOCKING)
         if (n < 0) throw MediaFailure(MediaEnd.AUDIO_ERROR)
         if (n == 0) return null
         lastReadNanos = System.nanoTime()
+        chunkEpoch.append(count, epoch)
         count += n
         if (count != samples.size) return null
         val haveTimestamp = r.getTimestamp(timestamp, AudioTimestamp.TIMEBASE_MONOTONIC) == AudioRecord.SUCCESS
         val start = timeline.firstSample(totalSamples, count, lastReadNanos,
             timestamp.framePosition.takeIf { haveTimestamp }, timestamp.nanoTime.takeIf { haveTimestamp })
-        val chunk = CapturedPcm(pcm16le(samples, count), start, count)
+        if (haveTimestamp) maxObservedBacklogSamples = maxOf(maxObservedBacklogSamples,
+            (timestamp.framePosition - totalSamples - count).coerceAtLeast(0))
+        val chunk = CapturedPcm(pcm16le(samples, count), start, count, timeline.acquisitionNanos, chunkEpoch.value)
         totalSamples += count
         count = 0
+        chunkEpoch.reset()
         return chunk
     }
 
     fun closeAndConfirm(): Boolean {
         val r = record
         if (r != null) {
-            runCatching { if (r.recordingState == AudioRecord.RECORDSTATE_RECORDING) r.stop() }
+            runCatching { if (r.recordingState == AudioRecord.RECORDSTATE_RECORDING) r.stop() }.onFailure { unconfirmed = true }
             runCatching { aec?.release() }.onFailure { unconfirmed = true }; aec = null
             runCatching { ns?.release() }.onFailure { unconfirmed = true }; ns = null
             runCatching { r.release() }.onFailure { unconfirmed = true }
@@ -99,6 +106,44 @@ internal class PcmInput(private val voice: Boolean) {
         record = null
         return !unconfirmed
     }
+}
+
+/** One chunk may contain multiple nonblocking reads. Never relabel any part of a
+ * pre-approval or old-generation chunk with a new external epoch. */
+internal class PcmChunkEpoch {
+    var value: Long? = null
+        private set
+    fun append(alreadyRead: Int, epoch: Long?) {
+        value = if (alreadyRead == 0) epoch else value?.takeIf { it == epoch }
+    }
+    fun reset() { value = null }
+}
+
+/** The actual AudioRecord construction loop. Only source-specific configuration/
+ * initialization failures can try the next already-approved source. Consent,
+ * permission and uncertain release are terminal, never fallback triggers. */
+internal fun <T : Any> openApprovedMicSource(sources: List<Int>, allowed: () -> Boolean,
+    build: (Int) -> T, prepare: (T) -> Boolean, release: (T) -> Boolean): T {
+    for (source in sources) {
+        if (!allowed()) throw MediaFailure(MediaEnd.AUTHORIZATION_REVOKED)
+        val candidate = try { build(source) }
+        catch (_: IllegalArgumentException) { continue }
+        catch (_: IllegalStateException) { continue }
+        catch (_: UnsupportedOperationException) { continue }
+        var kept = false
+        try {
+            if (prepare(candidate)) {
+                kept = true
+                return candidate
+            }
+        } catch (_: IllegalArgumentException) {}
+        catch (_: IllegalStateException) {}
+        catch (_: UnsupportedOperationException) {}
+        finally {
+            if (!kept && !release(candidate)) throw MediaFailure(MediaEnd.CLEANUP_UNCONFIRMED)
+        }
+    }
+    throw MediaFailure(MediaEnd.UNSUPPORTED)
 }
 
 data class PlaybackPcm(val generation: Long, val bytes: ByteArray)

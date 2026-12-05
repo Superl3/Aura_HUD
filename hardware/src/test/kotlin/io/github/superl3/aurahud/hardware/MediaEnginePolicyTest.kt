@@ -147,19 +147,19 @@ class MediaEnginePolicyTest {
         assertEquals(start, timeline.firstSample(0, 320, start + 30_000_000,
             320, start + 20_000_000))
         assertEquals(MediaClockQuality.MONOTONIC, timeline.quality)
-        assertEquals(start + 20_000_000, timeline.firstSample(320, 320,
+        assertEquals(start + 20_020_000, timeline.firstSample(320, 320,
             start + 45_000_000, 640, start + 41_000_000))
         assertEquals(1000L, timeline.maxErrorUs)
-        assertEquals(start + 30L * 60 * 1_000_000_000L,
+        assertEquals(start + 20_000 + 30L * 60 * 1_000_000_000L,
             timeline.firstSample(16000L * 30 * 60, 320,
                 start + 30L * 60 * 1_000_000_000L + 20_000_000L, null, null))
     }
 
-    @Test fun estimatedAudioClockDoesNotJumpWhenHardwareTimestampArrives() {
+    @Test fun estimatedAudioClockSlewsWhenHardwareTimestampArrives() {
         val timeline = AudioTimeline(16000)
         assertEquals(980_000_000, timeline.firstSample(0, 320, 1_000_000_000, null, null))
         assertEquals(MediaClockQuality.AUDIO_ESTIMATED, timeline.quality)
-        assertEquals(1_000_000_000, timeline.firstSample(320, 320,
+        assertEquals(1_000_020_000L, timeline.firstSample(320, 320,
             1_030_000_000, 640, 1_021_000_000))
         assertEquals(1000L, timeline.maxErrorUs)
     }
