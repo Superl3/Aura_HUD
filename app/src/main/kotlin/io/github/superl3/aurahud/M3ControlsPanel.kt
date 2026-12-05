@@ -52,7 +52,8 @@ internal class M3ControlsPanel(
     init {
         title(t("Camera and recording","카메라 및 녹화"))
         mediaStatus=label(t("Ready to record","녹화 준비"))
-        label(t("Recording continues when HUD is hidden.","HUD를 숨겨도 녹화는 계속됩니다."))
+        label(t("Hidden HUD has no XR layer. Local recording continues with the Android capture notification; hiding the assistant ends external AI.",
+            "HUD 숨김 시 XR 표시 없음. 로컬 녹화는 Android 캡처 알림과 함께 계속되며, AI 화면을 숨기면 외부 AI가 종료됩니다."))
         button(t("Grant camera / mic / notification permissions","카메라·마이크·알림 권한 허용")) {
             val missing=ProcessMedia.requiredPermissions(true,true).filter {
                 activity.checkSelfPermission(it)!=PackageManager.PERMISSION_GRANTED }
@@ -60,7 +61,10 @@ internal class M3ControlsPanel(
             else status.text=t("Permissions granted","권한 허용됨")
         }
         button(t("Start local video only","현실 영상만 녹화")) { record(false) }
-        button(t("Start local video + mic (AI-ready)","현실 영상 + 음성 녹화 (AI 병행 가능)")) { record(true) }
+        button(t("Start local video + mic (recording only)","현실 영상 + 음성 (로컬 녹화 전용)")) { record(true) }
+        button(t("Start video + mic (AI-ready; no upload yet)","현실 영상 + 음성 (AI 준비, 아직 전송 안 함)")) { record(true,true) }
+        label(t("Track layout is fixed until stop. Only AI-ready recording can join a separately approved voice/camera AI session.",
+            "종료 전까지 트랙 구성이 고정됩니다. AI 준비 녹화만 별도 승인 후 음성·카메라 AI와 병행할 수 있습니다."))
         button(t("Stop capture / finalize MP4","캡처 종료 및 MP4 저장")) { ProcessMedia.stopCurrent() }
         button(t("Export last finalized MP4","최근 완료된 MP4 내보내기")) {
             val file=lastRecording()
@@ -77,7 +81,8 @@ internal class M3ControlsPanel(
         systemDiagnostics=label("")
         root=aiRoot
         title(t("Realtime OpenAI","OpenAI 실시간 AI"))
-        label(t("Use the configured gateway. Enter interrupts a response.","설정된 게이트웨이를 사용합니다. Enter로 답변 중단."))
+        label(t("Use the configured gateway. Enter interrupts; private tool approval requires a fresh F2 press after the preview. Never press Enter to approve.",
+            "설정된 게이트웨이를 사용합니다. Enter는 답변 중단, 민감한 도구 승인은 미리보기 후 새 F2 입력만 가능합니다."))
         label(t("Do not enter a ChatGPT password or API key.","ChatGPT 비밀번호·API 키는 입력하지 마세요."))
         origin=edit("https://gateway.example",256)
         credential=edit(t("Gateway access credential (not stored)","게이트웨이 접근 자격증명 (저장 안 함)"),256)
@@ -133,15 +138,19 @@ internal class M3ControlsPanel(
         label(t("Launcher / quick settings / recenter: E4 accessibility not connected. Lens dimming and panel arrangement: NOT_VERIFIED.",
             "런처·퀵 설정·리센터: E4 접근성 미연결. 렌즈 차광 및 패널 배치: 미검증."))
     }
-    private fun record(audio:Boolean) {
+    private fun record(audio:Boolean,aiReady:Boolean=false) {
         if(!ProcessMedia.hasPermissions(activity,true,audio)) {
             status.text=t("Grant required permissions first","필요 권한을 먼저 허용하세요"); return
         }
         confirm(t("Start private local recording?","비공개 로컬 녹화 시작?"),
-            if(audio) t("Camera and microphone, local MP4 only. AI upload needs separate approval. Stop via notification or controls.",
-                "카메라 및 마이크를 로컬 MP4에 저장합니다. AI 전송은 별도 승인. 알림 또는 설정에서 종료.")
-            else t("Camera only, no microphone or upload.","카메라만 녹화. 마이크 및 외부 전송 없음.")) {
-            status.text=if(ProcessMedia.startRecording(activity,audio)) t("Preparing recording","녹화 준비 중") else
+            when {
+                aiReady -> t("Camera and microphone, local MP4 with AI surfaces and communication audio prepared. No external transmission until separately approved. Stop via notification or controls.",
+                    "카메라 및 마이크를 로컬 MP4에 저장하며 AI용 표면과 통화용 오디오를 준비합니다. 별도 승인 전 외부 전송 없음. 알림 또는 설정에서 종료.")
+                audio -> t("Camera and microphone, recording-only MP4. No AI surfaces or upload. Stop and select AI-ready to change modes.",
+                    "카메라 및 마이크 로컬 MP4 전용. AI 입력 표면 및 외부 전송 없음. 모드를 바꾸려면 종료 후 AI 준비 녹화를 선택하세요.")
+                else -> t("Camera only, no microphone or upload.","카메라만 녹화. 마이크 및 외부 전송 없음.")
+            }) {
+            status.text=if(ProcessMedia.startRecording(activity,audio,aiReady)) t("Preparing recording","녹화 준비 중") else
                 t("Cannot start recording. Check diagnostics.","녹화 시작 실패. 진단을 확인하세요.")
         }
     }
@@ -218,17 +227,20 @@ internal class M3ControlsPanel(
             while(visible.get()) {
                 val m=ProcessMedia.state.value
                 val rec=if(m?.recordingActive==true) "REC ON" else if(ProcessMedia.recordingRequested()) "REC PENDING" else "REC OFF"
-                mediaStatus.text=when {
-                    m?.recordingActive==true -> t("Recording","녹화 중")
-                    m?.phase==MediaPhase.STOPPING -> t("Finishing recording","녹화 종료 중")
-                    ProcessMedia.recordingRequested() -> t("Preparing recording","녹화 준비 중")
-                    m?.phase==MediaPhase.FAILED && ProcessMedia.lastWasRecording -> t("Recording failed","녹화 실패")
-                    m?.phase==MediaPhase.FINISHED -> t("Recording saved","녹화 저장 완료")
-                    else -> t("Not recording","녹화 꺼짐")
+                mediaStatus.text=when(recordingUi(m,ProcessMedia.recordingRequested(),ProcessMedia.lastWasRecording)) {
+                    RecordingUi.RECORDING -> t("Recording","녹화 중")
+                    RecordingUi.STOPPING -> t("Finishing recording","녹화 종료 중")
+                    RecordingUi.PREPARING -> t("Preparing recording","녹화 준비 중")
+                    RecordingUi.SAVED -> t("Recording saved","녹화 저장 완료")
+                    RecordingUi.SALVAGED -> t("Recording ended with error; file saved","오류로 종료, 녹화 파일 저장됨")
+                    RecordingUi.FAILED -> t("Recording failed / no finalized file","녹화 실패 / 완료 파일 없음")
+                    RecordingUi.OFF -> t("Not recording","녹화 꺼짐")
                 }+if(m?.microphoneActive==true) t(" · Mic on"," · 마이크 사용") else ""
                 mediaDiagnostics.text=rec+" | "+(m?.phase?.name ?: "IDLE")+
                     " | CAM="+(m?.cameraActive ?: false)+" MIC="+(m?.microphoneActive ?: false)+
-                    "\n"+(ProcessMedia.issue.value ?: "")+" "+(ProcessMedia.lastFile.value?.name ?: "")
+                    " | AI APPROVAL="+(if(ProcessMedia.externalApproved()) "ON" else "OFF")+
+                    "\n"+(ProcessMedia.issue.value ?: "")+
+                    "\nLast finalized: "+(ProcessMedia.lastFile.value?.name ?: "-")
                 endpoint.text="Phone endpoint: "+(request.phone?.registeredEndpoint?.value ?: "-")
                 delay(500)
             }
