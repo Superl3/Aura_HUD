@@ -8,7 +8,7 @@ import kotlin.math.abs
 
 enum class VisualSource { NONE, REAL_CAMERA, APPROVED_SCREEN }
 enum class RealtimeMode { ASSISTANT, TRANSLATE_KO_EN, TRANSLATE_EN_KO, SUMMARY }
-enum class RealtimeIssue { CONSENT, AUTH, RATE_LIMIT, NETWORK, PROTOCOL, BACKPRESSURE, MEDIA, LIMIT, CANCELLED }
+enum class RealtimeIssue { CONSENT, AUTH, RATE_LIMIT, NETWORK, PROTOCOL, BACKPRESSURE, MEDIA, LIMIT, CANCELLED, MODEL, CONTENT_FILTER, TURN_FAILED, CONFIGURATION }
 
 data class RealtimeConsent(
     val session: Boolean, val micUpload: Boolean, val cameraUpload: Boolean,
@@ -72,10 +72,13 @@ internal class FramePolicy(private val maxImages: Int) {
         } ?: true
         val interval = if (changed) 750_000_000L else 2_000_000_000L
         if (lastSentNanos != Long.MIN_VALUE && now - lastSentNanos < interval) return null
+        return frame
+    }
+    fun markSent(frame: VisualSample, now: Long) {
+        check(sent < maxImages)
         lastSentNanos = now
         lastLuma = frame.luma.copyOf()
         sent++
-        return frame
     }
     fun clear() { latest = null; lastLuma = null }
     companion object { const val FRESH_NS = 1_000_000_000L }
@@ -86,6 +89,7 @@ internal class FramePolicy(private val maxImages: Int) {
 internal class Pcm24 {
     private var previous: Int? = null
     private var rate = 0
+    fun reset() { previous=null; rate=0 }
     fun convert(bytes: ByteArray, hz: Int, channels: Int): ByteArray? {
         if (channels != 1 || hz !in setOf(16000, 24000) ||
             bytes.size !in (hz / 50 * 2)..(hz / 10 * 2) || bytes.size % 4 != 0) return null
@@ -132,7 +136,6 @@ class HudToolRequest internal constructor(
 }
 
 internal object RealtimeGa {
-    const val MODEL = "gpt-realtime-2.1-mini"
     fun obj(vararg pairs: Pair<String, Any?>) = JSONObject().apply { pairs.forEach { put(it.first, it.second ?: JSONObject.NULL) } }
     fun event(type: String, vararg pairs: Pair<String, Any?>) = obj("type" to type, *pairs)
     fun audio(bytes: ByteArray) = event("input_audio_buffer.append", "audio" to Base64.getEncoder().encodeToString(bytes))

@@ -13,8 +13,17 @@ import time
 from collections import deque
 from aiohttp import ClientSession, ClientTimeout, WSMsgType, web
 
-MODEL = "gpt-realtime-2.1-mini"
-UPSTREAM = "wss://api.openai.com/v1/realtime?model=" + MODEL
+DEFAULT_MODEL = "gpt-realtime-2.1-mini"
+# Only models with reviewed GA capabilities and the existing price bounds.
+APPROVED_MODELS = frozenset({DEFAULT_MODEL})
+
+def configured_model(model):
+    if model not in APPROVED_MODELS:
+        raise ValueError("unsupported Realtime model; review modalities and budget first")
+    return model
+
+def upstream_url(model):
+    return "wss://api.openai.com/v1/realtime?model=" + configured_model(model)
 MAX_MESSAGE = 512_000
 MAX_SESSION_SECONDS = 120
 MAX_AUDIO = 5_760_000
@@ -39,22 +48,26 @@ class Tickets:
         self.hourly_limit = hourly_limit
         self.clock = clock
         self.pending = None
-        self.issued = deque()
+        self.attempts = deque()
+        self.consumed = deque()
+        self.attempt_limit = max(12, hourly_limit * 4)
         self.active = False
+        self.counted = False
 
     def issue(self, authorization):
         if not hmac.compare_digest(authorization.encode(), ("Bearer " + self.credential).encode()):
             raise web.HTTPUnauthorized()
         now = self.clock()
-        while self.issued and now - self.issued[0] >= 3600:
-            self.issued.popleft()
-        if self.active or len(self.issued) >= self.hourly_limit or (
+        for history in (self.attempts, self.consumed):
+            while history and now - history[0] >= 3600:
+                history.popleft()
+        if self.active or len(self.consumed) >= self.hourly_limit or len(self.attempts) >= self.attempt_limit or (
             self.pending is not None and now < self.pending[1]
         ):
             raise web.HTTPTooManyRequests()
         token = secrets.token_urlsafe(32)
         self.pending = (hashlib.sha256(token.encode()).digest(), now + 30)
-        self.issued.append(now)
+        self.attempts.append(now)
         return token
 
     def consume(self, authorization):
@@ -69,10 +82,26 @@ class Tickets:
             raise web.HTTPUnauthorized()
         self.pending = None
         self.active = True
+        self.counted = False
+
+    def connected(self):
+        """Charge a session only after the upstream accepted the connection.
+        Issued/failed connections still consume the bounded attempt allowance."""
+        if not self.active or self.counted:
+            raise RuntimeError("invalid ticket lifecycle")
+        self.consumed.append(self.clock())
+        self.counted = True
+
+
+class ProtocolRejected(Rejected):
+    pass
 
 
 class Budget:
-    def __init__(self):
+    def __init__(self, model=DEFAULT_MODEL):
+        self.model = configured_model(model)
+        self.unknown_usage = 0
+        self.server_events = 0
         self.audio = self.output = self.images = self.responses = self.cost = 0
         self.configured = False
         self.events = 0
@@ -90,6 +119,14 @@ class Budget:
         return result
 
     def client(self, msg):
+        # Optional event_id is allowed only on cancel/truncate for correlation.
+        if isinstance(msg, dict) and "event_id" in msg:
+            event_id = msg["event_id"]
+            if (msg.get("type") not in ("response.cancel", "conversation.item.truncate")
+                    or not isinstance(event_id, str) or not 1 <= len(event_id) <= 128
+                    or not event_id.isascii() or not all(c.isalnum() or c in "_-" for c in event_id)):
+                raise ProtocolRejected()
+            msg = {k: v for k, v in msg.items() if k != "event_id"}
         self.events += 1
         if self.events > 7500 or not isinstance(msg, dict):
             raise Rejected()
@@ -98,7 +135,7 @@ class Budget:
             if self.configured or set(msg) - {"type", "session"}:
                 raise Rejected()
             s = msg.get("session")
-            if not isinstance(s, dict) or s.get("type") != "realtime" or s.get("model", MODEL) != MODEL:
+            if not isinstance(s, dict) or s.get("type") != "realtime" or s.get("model", self.model) != self.model:
                 raise Rejected()
             if (s.get("max_output_tokens") != 512 or s.get("output_modalities") != ["audio"]
                 or set(s) - {"type","model","output_modalities","instructions","tools","tool_choice","max_output_tokens","audio"}):
@@ -176,8 +213,10 @@ class Budget:
             if self.responses > MAX_RESPONSES or self.cost + 512 * 20 > MAX_ESTIMATED_MICRODOLLARS:
                 raise Rejected()
         elif kind == "response.cancel":
-            if set(msg) != {"type"}:
+            if set(msg) != {"type"} and set(msg) != {"type", "response_id"}:
                 raise Rejected()
+            if "response_id" in msg and (not isinstance(msg["response_id"], str) or not 1 <= len(msg["response_id"]) <= 128):
+                raise ProtocolRejected()
         elif kind == "conversation.item.truncate":
             if set(msg) != {"type","item_id","content_index","audio_end_ms"}:
                 raise Rejected()
@@ -188,20 +227,43 @@ class Budget:
             raise Rejected()
 
     def server(self, msg):
+        self.server_events += 1
+        if self.server_events > 24000 or not isinstance(msg, dict):
+            raise ProtocolRejected()
         if msg.get("type") == "response.output_audio.delta":
-            self.output += len(self.decode(msg.get("delta"), 96000))
+            raw=self.decode(msg.get("delta"),96000)
+            if len(raw)%2:
+                raise ProtocolRejected()
+            self.output += len(raw)
             if self.output > MAX_OUTPUT:
                 raise Rejected()
         elif msg.get("type") == "response.done":
-            usage = msg.get("response", {}).get("usage") or {}
-            # Conservative upper estimate for reported tokens, not a guaranteed bill.
-            self.cost += max(0, int(usage.get("input_tokens", 0))) * 10
-            self.cost += max(0, int(usage.get("output_tokens", 0))) * 20
+            response = msg.get("response")
+            if not isinstance(response, dict):
+                raise ProtocolRejected()
+            usage = response.get("usage")
+            if usage is not None and not isinstance(usage, dict):
+                raise ProtocolRejected()
+            values = [None if usage is None else usage.get(k) for k in ("input_tokens", "output_tokens")]
+            if any(v is None for v in values):
+                # Missing usage is not zero cost. A cancelled/failed turn can
+                # legitimately omit it. Count separately and reserve one turn's
+                # maximum output; no extra automatic requests are made.
+                self.unknown_usage += 1
+                self.cost += 512 * 20
+            for value, ceiling, rate in zip(values, (128000, 32000), (10, 20)):
+                if value is None:
+                    continue
+                if type(value) is not int or not 0 <= value <= ceiling:
+                    raise ProtocolRejected()
+                self.cost += value * rate
             if self.cost >= MAX_ESTIMATED_MICRODOLLARS:
                 raise Rejected()
 
 
-def make_app(api_key, credential, hourly_limit=3, upstream=UPSTREAM):
+def make_app(api_key, credential, hourly_limit=3, upstream=None, model=DEFAULT_MODEL):
+    model = configured_model(model)
+    upstream = upstream if upstream is not None else upstream_url(model)
     if not api_key or not api_key.isascii():
         raise ValueError("OPENAI_API_KEY required")
     tickets = Tickets(credential, hourly_limit)
@@ -214,13 +276,14 @@ def make_app(api_key, credential, hourly_limit=3, upstream=UPSTREAM):
     async def realtime(request):
         tickets.consume(request.headers.get("Authorization", ""))
         local = web.WebSocketResponse(max_msg_size=MAX_MESSAGE, heartbeat=15)
-        budget = Budget()
+        budget = Budget(model)
         try:
             await local.prepare(request)
             async with asyncio.timeout(MAX_SESSION_SECONDS):
                 async with ClientSession(timeout=ClientTimeout(total=None, connect=8, sock_connect=8)) as client:
                     async with client.ws_connect(upstream, headers={"Authorization":"Bearer " + api_key},
                         max_msg_size=MAX_MESSAGE, heartbeat=15) as remote:
+                        tickets.connected()
                         async def pipe(src, dst, validate):
                             async for frame in src:
                                 if frame.type != WSMsgType.TEXT:
@@ -242,8 +305,10 @@ def make_app(api_key, credential, hourly_limit=3, upstream=UPSTREAM):
         except Exception as exc:
             # Do not reflect provider bodies, headers, exceptions or user payloads.
             status = getattr(exc, "status", None)
-            code = "rate_limit" if status == 429 else "auth" if status in (401,403) else (
-                "limit" if isinstance(exc, (Rejected, TimeoutError)) else "network")
+            code = ("rate_limit" if status == 429 else "auth" if status in (401,403)
+                    else "model" if status == 404 else "configuration" if status == 400
+                    else "protocol" if isinstance(exc, (ProtocolRejected, ValueError, TypeError, KeyError, AttributeError))
+                    else "limit" if isinstance(exc, (Rejected, TimeoutError)) else "network")
             if not local.closed:
                 try:
                     await local.send_json({"type":"error","error":{"code":code}})
@@ -262,6 +327,7 @@ def make_app(api_key, credential, hourly_limit=3, upstream=UPSTREAM):
 
 if __name__ == "__main__":
     web.run_app(make_app(os.environ["OPENAI_API_KEY"], os.environ["AURA_PAIRING_CREDENTIAL"],
-                         int(os.environ.get("AURA_HOURLY_SESSIONS", "3"))),
+                         int(os.environ.get("AURA_HOURLY_SESSIONS", "3")),
+                         model=os.environ.get("AURA_REALTIME_MODEL", DEFAULT_MODEL)),
                 host="127.0.0.1", port=int(os.environ.get("AURA_PORT","8765")),
                 access_log=None, print=None)

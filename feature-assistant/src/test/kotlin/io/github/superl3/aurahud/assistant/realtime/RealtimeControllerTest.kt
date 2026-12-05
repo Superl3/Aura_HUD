@@ -19,11 +19,13 @@ class RealtimeControllerTest {
         val sent = mutableListOf<JSONObject>()
         var closed = false
         var reject = false
+        var rejectVisual = false
         override fun send(json: String): Boolean {
             if (closed || reject) return false
             sent.add(JSONObject(json))
             return true
         }
+        override fun sendVisual(json:String)=!rejectVisual && send(json)
         fun event(type: String, vararg args: Pair<String, Any?>) {
             check(input.trySend(RealtimeGa.event(type, *args).toString()).isSuccess)
         }
@@ -45,15 +47,19 @@ class RealtimeControllerTest {
         var count = 0
         var stopped = 0
         var finished = 0
+        var totalBytes=0L
+        var completed=0
         override fun offer(itemId: String, pcm24Mono: ByteArray): Boolean {
-            pending = true; count++; return true
+            pending = true; count++; totalBytes+=pcm24Mono.size; return true
         }
         override suspend fun stopAndPlayedMs(itemId: String): Int { pending = false; stopped++; return 5 }
+        override fun complete(itemId:String) { completed++ }
         override fun hasPending(itemId: String) = pending
         override suspend fun finish() { finished++; pending = false }
     }
     private class Fixture(val scope: TestScope,
-        val dispatcher: HudToolDispatcher = HudToolDispatcher { ToolOutcome("12:00", true) }) {
+        val dispatcher: HudToolDispatcher = HudToolDispatcher { ToolOutcome("12:00", true) },
+        halfDuplex:Boolean=false) {
         var allowed = RealtimeConsent(true, true, true, false)
         val media = Media()
         val speaker = Speaker()
@@ -61,7 +67,8 @@ class RealtimeControllerTest {
         var connections = 0
         fun now() = 10_000_000_000L + scope.testScheduler.currentTime * 1_000_000L
         val controller = RealtimeController(scope, RealtimeConnector { connections++; wire },
-            media, speaker, dispatcher, { allowed }, ::now)
+            media, speaker, dispatcher, { allowed }, ::now,
+            halfDuplex=halfDuplex, mediaDispatcher=StandardTestDispatcher(scope.testScheduler))
         fun start(source: VisualSource = VisualSource.REAL_CAMERA, mode: RealtimeMode = RealtimeMode.ASSISTANT) {
             assertTrue(controller.start(mode, source))
             scope.runCurrent()
@@ -287,5 +294,233 @@ class RealtimeControllerTest {
         runCurrent()
         assertEquals(RealtimeIssue.MEDIA, g.controller.state.value.issue)
         assertEquals(0, g.wire.count("input_audio_buffer.append"))
+    }
+
+    @Test fun summaryTwentyFiveCommitsWithoutAutomaticResponses() = runTest {
+        val f=Fixture(this)
+        f.start(VisualSource.NONE, RealtimeMode.SUMMARY)
+        repeat(25) { f.question("q$it") }
+        assertEquals(RealtimeStatus.Phase.LISTENING, f.controller.state.value.phase)
+        assertEquals(0,f.wire.count("response.create"))
+        assertTrue(f.controller.requestSummary())
+        runCurrent()
+        assertEquals(1,f.wire.count("response.create"))
+        f.stop()
+    }
+
+    @Test fun wireBurstAndFastTwentySecondsAudioPreserveOrderAndBytes() = runTest {
+        val f=Fixture(this)
+        f.start(VisualSource.NONE)
+        f.question("q")
+        f.created("r")
+        val raw=Base64.getEncoder().encodeToString(ByteArray(3200) { (it%127).toByte() })
+        // 300 deltas without allowing the controller to run = exactly 20s.
+        repeat(300) {
+            f.wire.event("response.output_audio.delta","response_id" to "r","item_id" to "a",
+                "content_index" to 0,"delta" to raw)
+        }
+        f.wire.event("response.done","response" to RealtimeGa.obj("id" to "r","status" to "completed",
+            "usage" to RealtimeGa.obj("input_tokens" to 20,"output_tokens" to 20)))
+        runCurrent()
+        assertEquals(960000L,f.speaker.totalBytes)
+        assertEquals(960000L,f.controller.state.value.receivedAudioBytes)
+        assertEquals(300,f.speaker.count)
+        assertEquals(1,f.speaker.completed)
+        assertNull(f.controller.state.value.issue)
+        f.speaker.pending=false
+        advanceTimeBy(101);runCurrent()
+        assertEquals(RealtimeStatus.Phase.LISTENING,f.controller.state.value.phase)
+        f.stop()
+    }
+
+    @Test fun fastWireBurstInterruptHasPriorityAndLateCallNeverExecutes() = runTest {
+        var calls=0
+        val f=Fixture(this,HudToolDispatcher { calls++; ToolOutcome("private",false) })
+        f.start(VisualSource.NONE)
+        f.question("q")
+        f.created("r")
+        f.audio("r","a")
+        repeat(300) {
+            f.wire.event("response.output_audio_transcript.delta","response_id" to "r","delta" to "x")
+        }
+        assertTrue(f.controller.interrupt())
+        val late=RealtimeGa.obj("type" to "function_call","status" to "completed","call_id" to "late",
+            "name" to "get_memos","arguments" to "{}")
+        f.wire.event("response.done","response" to RealtimeGa.obj("id" to "r","status" to "cancelled",
+            "output" to JSONArray().put(late),"usage" to null))
+        runCurrent()
+        assertEquals(1,f.wire.count("response.cancel"))
+        assertEquals(5,f.wire.last("conversation.item.truncate").getInt("audio_end_ms"))
+        assertEquals(0,calls)
+        assertTrue(f.wire.last("conversation.item.create").toString().contains("not executed"))
+        assertEquals(1,f.controller.state.value.unknownUsageTurns)
+        assertEquals(1,f.wire.count("response.create"))
+        // Correlated cancel-not-active can arrive after done.
+        val cancelId=f.wire.last("response.cancel").getString("event_id")
+        f.wire.event("error","error" to RealtimeGa.obj("code" to "response_cancel_not_active","event_id" to cancelId))
+        runCurrent()
+        assertEquals(RealtimeStatus.Phase.LISTENING,f.controller.state.value.phase)
+        f.stop()
+    }
+
+    @Test fun audioBeforeToolApprovalMustDrainAndInterruptInvalidatesUnstartedCalls() = runTest {
+        val calls=mutableListOf<String>()
+        val f=Fixture(this,HudToolDispatcher { calls.add(it.callId); ToolOutcome("synthetic",true) })
+        f.start(VisualSource.NONE)
+        f.question("q")
+        f.created("r")
+        f.audio("r","a")
+        val out=JSONArray().put(RealtimeGa.obj("type" to "function_call","status" to "completed",
+            "call_id" to "first","name" to "get_time","arguments" to "{}"))
+            .put(RealtimeGa.obj("type" to "function_call","status" to "completed",
+                "call_id" to "second","name" to "get_battery","arguments" to "{}"))
+        f.done("r",output=out)
+        assertTrue(calls.isEmpty())
+        assertTrue(f.controller.interrupt())
+        runCurrent()
+        assertTrue(calls.isEmpty())
+        val results=f.wire.sent.filter { it.optString("type")=="conversation.item.create" }
+        assertEquals(2,results.size)
+        assertTrue(results.all { it.toString().contains("not executed") })
+        f.stop()
+    }
+
+    @Test fun incompleteAndRateLimitedTurnsDoNotKillSessionOrRetry() = runTest {
+        val f=Fixture(this)
+        f.start(VisualSource.NONE)
+        f.question("q1");f.created("r1")
+        f.wire.event("response.done","response" to RealtimeGa.obj("id" to "r1","status" to "incomplete",
+            "status_details" to RealtimeGa.obj("reason" to "max_output_tokens"),"usage" to null))
+        runCurrent()
+        assertEquals(RealtimeIssue.LIMIT,f.controller.state.value.issue)
+        assertEquals(RealtimeStatus.Phase.LISTENING,f.controller.state.value.phase)
+        assertEquals(1,f.wire.count("response.create"))
+        f.question("q2");f.created("r2")
+        f.wire.event("response.done","response" to RealtimeGa.obj("id" to "r2","status" to "failed",
+            "status_details" to RealtimeGa.obj("error" to RealtimeGa.obj("code" to "rate_limit_exceeded")),
+            "usage" to RealtimeGa.obj("input_tokens" to 1,"output_tokens" to null)))
+        runCurrent()
+        assertEquals(RealtimeIssue.RATE_LIMIT,f.controller.state.value.issue)
+        assertEquals(RealtimeStatus.Phase.LISTENING,f.controller.state.value.phase)
+        assertEquals(2,f.controller.state.value.unknownUsageTurns)
+        assertEquals(2,f.wire.count("response.create"))
+        f.question("q3")
+        assertEquals(3,f.wire.count("response.create"))
+        assertNull(f.controller.state.value.issue)
+        f.stop()
+    }
+
+    @Test fun gapAndStaleAudioAreCountedNotFabricatedAndImageCongestionDegrades() = runTest {
+        val f=Fixture(this)
+        f.start()
+        fun frame(ts:Long,gap:Long=0)=RealtimeAudioSample(f.media.epoch,
+            AudioFrame(ByteArray(640),16000,1,ts,DataOrigin.DEVICE),gap)
+        f.media.pcm.send(frame(f.now()-1))
+        runCurrent()
+        advanceTimeBy(20);runCurrent()
+        f.media.pcm.send(frame(f.now()-1))
+        runCurrent()
+        advanceTimeBy(40);runCurrent()
+        f.media.pcm.send(frame(f.now()-1,1))
+        runCurrent()
+        assertEquals(2880L,f.controller.state.value.sentAudioBytes)
+        assertEquals(1L,f.controller.state.value.missingAudioFrames)
+        advanceTimeBy(300);runCurrent()
+        f.media.pcm.send(frame(f.now()-260_000_000))
+        runCurrent()
+        assertEquals(2L,f.controller.state.value.missingAudioFrames)
+        assertEquals(3,f.wire.count("input_audio_buffer.append"))
+        f.media.image.send(f.frame())
+        f.wire.rejectVisual=true
+        runCurrent()
+        f.question("q1")
+        assertEquals(0,f.controller.state.value.images)
+        assertEquals(1,f.controller.state.value.skippedImages)
+        assertEquals(1,f.wire.last("conversation.item.create").getJSONObject("item").getJSONArray("content").length())
+        f.created("r1");f.done("r1")
+        f.wire.rejectVisual=false
+        f.question("q2")
+        assertEquals(0,f.controller.state.value.images) // never replay skipped JPEG
+        f.stop()
+    }
+
+    @Test fun interruptBeforeCreatedTruncatesFirstLateAudioToZero()=runTest {
+        val f=Fixture(this)
+        f.start(VisualSource.NONE)
+        f.question("q")
+        assertTrue(f.controller.interrupt())
+        runCurrent()
+        assertEquals(1,f.wire.count("response.cancel"))
+        f.created("r")
+        f.audio("r","late_audio")
+        assertEquals(0,f.speaker.count)
+        f.done("r","cancelled")
+        assertEquals("late_audio",f.wire.last("conversation.item.truncate").getString("item_id"))
+        assertEquals(0,f.wire.last("conversation.item.truncate").getInt("audio_end_ms"))
+        assertEquals(RealtimeStatus.Phase.LISTENING,f.controller.state.value.phase)
+        f.stop()
+    }
+
+    @Test fun queuedToolsRunInOrderOnlyAfterActualDrain()=runTest {
+        val calls=mutableListOf<String>()
+        val f=Fixture(this,HudToolDispatcher { request ->
+            assertTrue(request.isCurrent())
+            calls.add(request.callId)
+            ToolOutcome("synthetic",true)
+        })
+        f.start(VisualSource.NONE)
+        f.question("q");f.created("r");f.audio("r","a")
+        val out=JSONArray().put(RealtimeGa.obj("type" to "function_call","status" to "completed",
+            "call_id" to "first","name" to "get_time","arguments" to "{}"))
+            .put(RealtimeGa.obj("type" to "function_call","status" to "completed",
+                "call_id" to "second","name" to "get_battery","arguments" to "{}"))
+        f.done("r",output=out)
+        assertEquals(emptyList<String>(),calls)
+        assertEquals(1,f.wire.count("response.create"))
+        f.speaker.pending=false
+        advanceTimeBy(101);runCurrent()
+        assertEquals(listOf("first","second"),calls)
+        val results=f.wire.sent.filter { it.optString("type")=="conversation.item.create" }
+        assertEquals(listOf("first","second"),results.map{it.getJSONObject("item").getString("call_id")})
+        assertEquals(2,f.wire.count("response.create"))
+        f.stop()
+    }
+
+    @Test fun halfDuplexOmissionIsNotLossAndBufferedEchoCannotEscapeAfterDrain()=runTest {
+        val f=Fixture(this,halfDuplex=true)
+        f.start(VisualSource.NONE)
+        f.question("q");f.created("r");f.audio("r","a")
+        fun pcm(ts:Long)=RealtimeAudioSample(f.media.epoch,
+            AudioFrame(ByteArray(640),16000,1,ts,DataOrigin.DEVICE))
+        f.media.pcm.send(pcm(f.now()-1));runCurrent()
+        assertEquals(0,f.wire.count("input_audio_buffer.append"))
+        f.done("r")
+        f.speaker.pending=false
+        val beforeDrain=f.now()
+        advanceTimeBy(101);runCurrent()
+        f.media.pcm.send(pcm(beforeDrain));runCurrent()
+        advanceTimeBy(20);runCurrent()
+        f.media.pcm.send(pcm(f.now()-1));runCurrent()
+        assertEquals(1,f.wire.count("input_audio_buffer.append"))
+        assertEquals(2L,f.controller.state.value.omittedAudioFrames)
+        assertEquals(0L,f.controller.state.value.missingAudioFrames)
+        f.stop()
+    }
+
+    @Test fun revokedConsentInvalidatesQueuedToolAndPrivateResult()=runTest {
+        var called=0
+        val f=Fixture(this,HudToolDispatcher { called++; ToolOutcome("PRIVATE",true) })
+        f.start(VisualSource.NONE)
+        f.question("q");f.created("r");f.audio("r","a")
+        f.done("r",output=JSONArray().put(RealtimeGa.obj("type" to "function_call","status" to "completed",
+            "call_id" to "private","name" to "get_memos","arguments" to "{}")))
+        assertEquals(0,called)
+        f.allowed=f.allowed.copy(micUpload=false)
+        f.speaker.pending=false
+        advanceTimeBy(101);runCurrent()
+        assertEquals(0,called)
+        assertEquals(RealtimeIssue.CONSENT,f.controller.state.value.issue)
+        assertFalse(f.wire.sent.any{it.toString().contains("PRIVATE")})
+        assertTrue(f.wire.closed)
     }
 }

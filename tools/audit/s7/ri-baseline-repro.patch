@@ -1,0 +1,88 @@
+diff --git a/app/src/main/kotlin/io/github/superl3/aurahud/PuckRealtimePorts.kt b/app/src/main/kotlin/io/github/superl3/aurahud/PuckRealtimePorts.kt
+index c59067c..204121b 100644
+--- a/app/src/main/kotlin/io/github/superl3/aurahud/PuckRealtimePorts.kt
++++ b/app/src/main/kotlin/io/github/superl3/aurahud/PuckRealtimePorts.kt
+@@ -60,9 +60,12 @@ internal class PuckRealtimeMedia(
+  * An unavailable playback head is a media error, never a fabricated duration. */
+ internal class PuckRealtimePlayback(
+     private val scope:CoroutineScope,
+-    private val speaker:PcmSpeaker,
++    private val play:suspend(Long,Flow<PlaybackPcm>,()->Boolean)->PlaybackEnd,
++    private val playbackState:()->PlaybackState,
+     private val allowed:()->Boolean
+ ):RealtimePlayback {
++    constructor(scope:CoroutineScope,speaker:PcmSpeaker,allowed:()->Boolean):this(
++        scope,{gen,frames,gate->speaker.play(gen,24000,frames,gate)},{speaker.state.value},allowed)
+     private class Item(val id:String,val generation:Long) {
+         val queue=Channel<PlaybackPcm>(8)
+         var job:Job?=null
+@@ -82,7 +85,7 @@ internal class PuckRealtimePlayback(
+             val next=Item(itemId,serial.incrementAndGet())
+             current=next
+             next.job=scope.launch {
+-                next.result=speaker.play(next.generation,24000,next.queue.receiveAsFlow()) {
++                next.result=play(next.generation,next.queue.receiveAsFlow()) {
+                     allowed()
+                 }
+             }
+@@ -107,7 +110,7 @@ internal class PuckRealtimePlayback(
+         item.queue.cancel()
+         withContext(NonCancellable) { item.job?.cancelAndJoin() }
+         current=null
+-        val s=speaker.state.value
++        val s=playbackState()
+         val presented=s.presentedSamples
+         if(s.generation!=item.generation || presented==null || !s.releaseConfirmed)
+             throw RealtimeFailure(RealtimeIssue.MEDIA)
+diff --git a/app/src/test/kotlin/io/github/superl3/aurahud/BaselineRealtimeBurstTest.kt b/app/src/test/kotlin/io/github/superl3/aurahud/BaselineRealtimeBurstTest.kt
+new file mode 100644
+index 0000000..2513b30
+--- /dev/null
++++ b/app/src/test/kotlin/io/github/superl3/aurahud/BaselineRealtimeBurstTest.kt
+@@ -0,0 +1,16 @@
++package io.github.superl3.aurahud
++import io.github.superl3.aurahud.hardware.*
++import kotlinx.coroutines.*
++import kotlinx.coroutines.test.*
++import org.junit.Assert.*
++import org.junit.Test
++@OptIn(ExperimentalCoroutinesApi::class)
++class BaselineRealtimeBurstTest {
++    @Test fun ordinaryTwentySecondBurstMustBeAccepted()=runTest {
++        val owner=CoroutineScope(SupervisorJob()+StandardTestDispatcher(testScheduler))
++        val playback=PuckRealtimePlayback(owner,{_,_,_->awaitCancellation()},{PlaybackState()},{true})
++        try {
++            repeat(1000) { i -> assertTrue("rejected 20ms delta $i",playback.offer("a",ByteArray(960))) }
++        } finally { owner.cancel() }
++    }
++}
+diff --git a/feature-assistant/src/test/kotlin/io/github/superl3/aurahud/assistant/realtime/RealtimeControllerTest.kt b/feature-assistant/src/test/kotlin/io/github/superl3/aurahud/assistant/realtime/RealtimeControllerTest.kt
+index 3faab77..db0278c 100644
+--- a/feature-assistant/src/test/kotlin/io/github/superl3/aurahud/assistant/realtime/RealtimeControllerTest.kt
++++ b/feature-assistant/src/test/kotlin/io/github/superl3/aurahud/assistant/realtime/RealtimeControllerTest.kt
+@@ -288,4 +288,25 @@ class RealtimeControllerTest {
+         assertEquals(RealtimeIssue.MEDIA, g.controller.state.value.issue)
+         assertEquals(0, g.wire.count("input_audio_buffer.append"))
+     }
++
++    @Test fun baselineSummaryTwentyFiveCommitsShouldSurvive()=runTest {
++        val f=Fixture(this)
++        f.start(VisualSource.NONE,RealtimeMode.SUMMARY)
++        repeat(25){ f.question("q$it") }
++        assertEquals(RealtimeStatus.Phase.LISTENING,f.controller.state.value.phase)
++        assertTrue(f.controller.requestSummary())
++        f.stop()
++    }
++    @Test fun baselineThreeHundredWireDeltasShouldSurvive()=runTest {
++        val f=Fixture(this)
++        f.start(VisualSource.NONE)
++        f.question("q"); f.created("r")
++        val raw=Base64.getEncoder().encodeToString(ByteArray(3200))
++        repeat(300) { f.wire.event("response.output_audio.delta","response_id" to "r","item_id" to "a",
++            "content_index" to 0,"delta" to raw) }
++        runCurrent()
++        assertEquals(300,f.speaker.count)
++        assertNull(f.controller.state.value.issue)
++        f.stop()
++    }
+ }

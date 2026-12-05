@@ -59,6 +59,12 @@ private fun AssistantIssue.label(ko: Boolean): String = when (this) {
     AssistantIssue.CLOUD_CONSENT_REQUIRED -> if (ko) "텍스트 전송 동의 필요" else "Approve sending text"
     AssistantIssue.EMPTY_INPUT -> if (ko) "입력 없음" else "No input"
     AssistantIssue.CANCELLED -> if (ko) "취소됨" else "Cancelled"
+    AssistantIssue.CLOUD_MODEL_MISSING -> if (ko) "\uc6b4\uc601\uc790 AI \ubaa8\ub378 \ud655\uc778 \ud544\uc694" else "Cloud model unavailable"
+    AssistantIssue.RATE_LIMIT -> if (ko) "AI \uc694\uccad \ud55c\ub3c4 \ucd08\uacfc" else "AI rate limit"
+    AssistantIssue.BILLING_REQUIRED -> if (ko) "AI \uacb0\uc81c \ud655\uc778 \ud544\uc694" else "AI billing required"
+    AssistantIssue.CLOUD_CONFIGURATION -> if (ko) "AI \ubaa8\ub378/\uc124\uc815 \uc624\ub958" else "AI configuration error"
+    AssistantIssue.OUTPUT_LIMIT -> if (ko) "AI \uc751\ub2f5 \ud55c\ub3c4 \ub3c4\ub2ec" else "AI output limit"
+    AssistantIssue.CONTENT_BLOCKED -> if (ko) "AI \uc751\ub2f5 \ucc28\ub2e8" else "AI response blocked"
     AssistantIssue.SERVICE_ERROR -> if (ko) "서비스 오류" else "Service error"
 }
 

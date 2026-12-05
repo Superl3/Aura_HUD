@@ -67,11 +67,7 @@ internal class ApprovedRealtimeGateway(
             val wire=GatewayConnector(approval.origin,{ if(allowed()) approval.credential else null },http).connect()
             transport=wire
             if(closed || !allowed()) throw RealtimeFailure(RealtimeIssue.CONSENT)
-            return object:RealtimeTransport {
-                override val events=wire.events
-                override fun send(json:String)=!closed && allowed() && wire.send(json)
-                override fun close()=this@ApprovedRealtimeGateway.close()
-            }
+            return ApprovedRealtimeTransport(wire,{ !closed && allowed() },::close)
         } catch(e:CancellationException) { close(); throw e }
         catch(e:RealtimeFailure) { close(); throw e }
         catch(_:Exception) { close(); throw RealtimeFailure(RealtimeIssue.NETWORK) }
@@ -83,6 +79,18 @@ internal class ApprovedRealtimeGateway(
         client?.dispatcher?.cancelAll(); client?.connectionPool?.evictAll(); client=null
         proxy?.close(); proxy=null
     }
+}
+
+/** Shared consent/epoch check at both actual enqueue boundaries. */
+internal class ApprovedRealtimeTransport(
+    private val wire:RealtimeTransport,
+    private val allowed:()->Boolean,
+    private val closeOwner:()->Unit
+):RealtimeTransport {
+    override val events=wire.events
+    override fun send(json:String)=allowed() && wire.send(json)
+    override fun sendVisual(json:String)=allowed() && wire.sendVisual(json)
+    override fun close()=closeOwner()
 }
 
 /** Process-scoped AI lease retained through controller and speaker cleanup.

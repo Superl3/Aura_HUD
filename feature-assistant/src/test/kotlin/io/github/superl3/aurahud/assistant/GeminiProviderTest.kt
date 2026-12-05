@@ -5,6 +5,12 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
 import org.junit.Assert.*
 import org.junit.Test
+import org.json.JSONObject
+import java.net.URL
+import java.io.ByteArrayOutputStream
+import java.io.ByteArrayInputStream
+import java.security.cert.Certificate
+import javax.net.ssl.HttpsURLConnection
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class GeminiProviderTest {
@@ -44,5 +50,56 @@ class GeminiProviderTest {
         val settings = SessionGeminiSettings()
         assertFalse(settings.configure("../other", "synthetic-test-only", true))
         assertFalse(settings.isConfigured())
+    }
+
+    @Test fun modelSpecificThinkingAndCloudErrors() {
+        assertEquals(0,geminiGenerationConfig("gemini-2.5-flash").getJSONObject("thinkingConfig").getInt("thinkingBudget"))
+        assertEquals(128,geminiGenerationConfig("gemini-2.5-pro").getJSONObject("thinkingConfig").getInt("thinkingBudget"))
+        assertEquals("minimal",geminiGenerationConfig("gemini-3.6-flash").getJSONObject("thinkingConfig").getString("thinkingLevel"))
+        assertFalse(geminiGenerationConfig("test-model").has("thinkingConfig"))
+        assertEquals(512,geminiGenerationConfig("gemini-2.5-pro").getInt("maxOutputTokens"))
+        assertEquals(ProviderResult.Unavailable("CLOUD_MODEL_MISSING"),geminiHttpIssue(404))
+        assertEquals(ProviderResult.Unavailable("RATE_LIMIT"),geminiHttpIssue(429))
+        assertEquals(ProviderResult.Unavailable("BILLING_REQUIRED"),geminiHttpIssue(402))
+        assertEquals(ProviderResult.Unavailable("API_KEY_REQUIRED"),geminiHttpIssue(401))
+    }
+
+    private class HttpEdge(url:URL,val status:Int,val json:String):HttpsURLConnection(url) {
+        val body=ByteArrayOutputStream()
+        var readBody=false
+        var disconnected=false
+        override fun getResponseCode()=status
+        override fun getOutputStream()=body
+        override fun getInputStream():ByteArrayInputStream {
+            readBody=true
+            return ByteArrayInputStream(json.toByteArray(Charsets.UTF_8))
+        }
+        override fun getErrorStream():java.io.InputStream = error("must not read private error body")
+        override fun connect()=Unit
+        override fun disconnect(){ disconnected=true }
+        override fun usingProxy()=false
+        override fun getCipherSuite()="SYNTHETIC"
+        override fun getLocalCertificates():Array<Certificate>?=null
+        override fun getServerCertificates():Array<Certificate>?=null
+    }
+
+    @Test fun actualHttpTransportUsesFixedEndpointThinkingAndSanitizedErrors()=runBlocking {
+        val key=SessionGeminiSettings.Credential("gemini-2.5-flash","synthetic-only")
+        for((status,issue) in listOf(404 to "CLOUD_MODEL_MISSING",429 to "RATE_LIMIT",402 to "BILLING_REQUIRED")) {
+            lateinit var edge:HttpEdge
+            val provider=GeminiHttpTransport { url ->
+                assertEquals("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",url.toString())
+                HttpEdge(url,status,"PRIVATE_SYNTHETIC").also { edge=it }
+            }
+            assertEquals(ProviderResult.Unavailable(issue),provider.generate(key,"synthetic question","en-US"))
+            assertFalse(edge.readBody)
+            assertTrue(edge.disconnected)
+            val config=JSONObject(edge.body.toString("UTF-8")).getJSONObject("generationConfig")
+            assertEquals(512,config.getInt("maxOutputTokens"))
+            assertEquals(0,config.getJSONObject("thinkingConfig").getInt("thinkingBudget"))
+        }
+        val empty=GeminiHttpTransport { url -> HttpEdge(url,200,
+            """{"candidates":[{"finishReason":"MAX_TOKENS","content":{"parts":[{"thought":true,"text":"private thought"}]}}]}""") }
+        assertEquals(ProviderResult.Failure("OUTPUT_LIMIT"),empty.generate(key,"synthetic question","en-US"))
     }
 }
