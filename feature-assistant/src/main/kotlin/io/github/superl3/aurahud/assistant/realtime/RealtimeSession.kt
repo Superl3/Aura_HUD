@@ -28,14 +28,22 @@ interface RealtimePlayback {
     fun complete(itemId: String) = Unit
     /** True while any samples of this item remain queued or audible. */
     fun hasPending(itemId: String): Boolean
+    /** Recoverable local output termination, only after sink cleanup. Fatal
+     * output errors, unknown heads and revoked authorization throw instead. */
+    fun interruption(itemId:String):RealtimeIssue? = null
     suspend fun finish()
 }
 
 /** New connection per explicit start. send must fail if transport cannot accept now. */
+enum class AudioSendResult { ACCEPTED, CONGESTED, REJECTED }
+
 interface RealtimeTransport : AutoCloseable {
     val events: Flow<String>
     fun send(json: String): Boolean
     fun sendVisual(json:String):Boolean = send(json)
+    /** Optional live PCM may be omitted under congestion; no queued retry. */
+    fun sendAudio(json:String):AudioSendResult =
+        if(send(json)) AudioSendResult.ACCEPTED else AudioSendResult.REJECTED
     override fun close()
 }
 fun interface RealtimeConnector { suspend fun connect(): RealtimeTransport }
@@ -52,7 +60,8 @@ data class RealtimeStatus(
     val images: Int = 0, val sentAudioBytes: Long = 0, val receivedAudioBytes: Long = 0,
     val estimatedMicroDollars: Long = 0, val issue: RealtimeIssue? = null,
     val lastMediaAcceptedNanos:Long?=null,
-    val missingAudioFrames:Long=0, val omittedAudioFrames:Long=0, val skippedImages:Int=0, val unknownUsageTurns:Int=0
+    val missingAudioFrames:Long=0, val omittedAudioFrames:Long=0, val skippedImages:Int=0, val unknownUsageTurns:Int=0,
+    val congestedAudioFrames:Long=0, val cancelPending:Boolean=false, val droppedRequests:Int=0
 ) {
     enum class Phase { IDLE, CONNECTING, LISTENING, THINKING, SPEAKING, STOPPED, FAILED }
 }
@@ -80,14 +89,20 @@ class RealtimeController(
     private var operation: Job? = null
     private var currentMode: RealtimeMode? = null
     private var summaries: Channel<Unit>? = null
-    private var interrupts: Channel<Unit>? = null
+    private var interrupts: Channel<Long>? = null
+    // Public methods and the controller actor share Main confinement. A manual
+    // interrupt owns one particular turn; it cannot target a future question.
+    private var activeTurn:Long?=null
+    private var turnSerial=0L
+    private var summaryEligible=false
+    private var summaryOutstanding=false
     private sealed interface Signal {
         data class Wire(val text: String) : Signal
         data class Audio(val sample: RealtimeAudioSample) : Signal
         data class Tool(val turn: Long, val requests: List<Pair<String, ToolOutcome>>) : Signal
         data class Failed(val issue: RealtimeIssue) : Signal
         data object Tick : Signal
-        data object Interrupt : Signal
+        data class Interrupt(val turn:Long) : Signal
         data object Summary : Signal
     }
     fun start(mode: RealtimeMode, source: VisualSource): Boolean {
@@ -98,6 +113,9 @@ class RealtimeController(
             return false
         }
         currentMode = mode
+        activeTurn=null
+        summaryEligible=false
+        summaryOutstanding=false
         mutable.value = RealtimeStatus(gen, RealtimeStatus.Phase.CONNECTING, source)
         operation = scope.launch(start = CoroutineStart.LAZY) {
             try {
@@ -115,30 +133,39 @@ class RealtimeController(
     fun stop() {
         generation++
         currentMode = null
+        activeTurn=null
+        summaryEligible=false
+        summaryOutstanding=false
         operation?.cancel()
         mutable.value = RealtimeStatus(generation, RealtimeStatus.Phase.STOPPED)
     }
     suspend fun awaitStopped() { operation?.join() }
     fun interrupt(): Boolean {
-        return interrupts?.trySend(Unit)?.isSuccess == true
+        val target=activeTurn ?: return false
+        if(interrupts?.trySend(target)?.isSuccess!=true) return false
+        activeTurn=null // duplicate input cannot cancel a later queued question
+        summaryEligible=false
+        return true
     }
     /** Summary never auto-responds to conversation speech. Queue an explicit summary
      * only when the user selects this action in the current approved session. */
     fun requestSummary(): Boolean {
-        if (currentMode != RealtimeMode.SUMMARY ||
-            state.value.phase != RealtimeStatus.Phase.LISTENING) return false
-        return summaries?.trySend(Unit)?.isSuccess == true
+        if (currentMode != RealtimeMode.SUMMARY || !summaryEligible || summaryOutstanding ||
+            state.value.phase != RealtimeStatus.Phase.LISTENING || state.value.cancelPending) return false
+        if(summaries?.trySend(Unit)?.isSuccess!=true) return false
+        summaryOutstanding=true
+        return true
     }
     private fun fail(gen: Long, issue: RealtimeIssue) {
         if (generation == gen) mutable.value = mutable.value.copy(phase = RealtimeStatus.Phase.FAILED,
-            caption = "", issue = issue)
+            caption = "", issue = issue, cancelPending=false)
     }
     private suspend fun runSession(gen: Long, mode: RealtimeMode, source: VisualSource) = coroutineScope {
         // Wire ordering is preserved by one collector. Suspending enqueue propagates
         // pressure to the bounded socket; local interrupt has its own conflated lane.
         // At most eight 512KB messages here; the socket owns the larger bounded burst.
         val channel = Channel<Signal>(8)
-        val urgent = Channel<Unit>(Channel.CONFLATED)
+        val urgent = Channel<Long>(Channel.CONFLATED)
         val ticks = Channel<Unit>(Channel.CONFLATED)
         val summary = Channel<Unit>(Channel.CONFLATED)
         val dropped = AtomicLong()
@@ -163,6 +190,7 @@ class RealtimeController(
         var cancelled = false
         var speakingUser = false
         var queuedQuestion = false
+        var turnId:Long?=null
         var responseId: String? = null
         var audioItem: String? = null
         var audioIndex = 0
@@ -223,19 +251,31 @@ class RealtimeController(
                     omittedAudioFrames=it.omittedAudioFrames+omissions) }
             }
         }
+        fun endTurn() {
+            turnId=null
+            activeTurn=null
+        }
+        fun matchingInterrupt():Boolean {
+            val target=urgent.tryReceive().getOrNull() ?: return false
+            return target==turnId
+        }
+        fun droppedRequest() {
+            update { it.copy(droppedRequests=it.droppedRequests+1,issue=RealtimeIssue.CANCELLED) }
+        }
         fun deleteImage() {
             imageItem?.let { send(RealtimeGa.event("conversation.item.delete", "item_id" to it)) }
             imageItem = null
         }
         suspend fun requestResponse(withImage: Boolean) {
-            if(urgent.tryReceive().isSuccess) {
-                update { it.copy(phase=RealtimeStatus.Phase.LISTENING, caption="") }
-                return
-            }
             if (responseCount >= limits.maxResponses ||
                 mutable.value.estimatedMicroDollars + 512*20L > limits.maxEstimatedMicroDollars)
                 throw RealtimeFailure(RealtimeIssue.LIMIT)
             check(!pending)
+            val next=++turnSerial
+            turnId=next
+            activeTurn=next
+            summaryEligible=false
+            update { it.copy(phase=RealtimeStatus.Phase.THINKING,issue=null,cancelPending=false) }
             if (withImage) {
                 deleteImage()
                 if (source != VisualSource.NONE) {
@@ -251,7 +291,11 @@ class RealtimeController(
                         }
                     }
                     checkConsent()
-                    if(urgent.tryReceive().isSuccess) {
+                    if(matchingInterrupt()) {
+                        // This interrupt explicitly targets the request being
+                        // prepared, not the preceding cancelled response.
+                        endTurn()
+                        droppedRequest()
                         update { it.copy(phase=RealtimeStatus.Phase.LISTENING,caption="") }
                         return
                     }
@@ -278,9 +322,12 @@ class RealtimeController(
             cancelledAudioId = null
             cancelledAudioTruncated = false
             responseId = null
-            update { it.copy(phase = RealtimeStatus.Phase.THINKING, issue = null) }
+            update { it.copy(phase = RealtimeStatus.Phase.THINKING, issue = null,cancelPending=false) }
         }
-        suspend fun interruptCurrent() {
+        suspend fun interruptCurrent(issue:RealtimeIssue?=null) {
+            // Invalidate tool/turn authority before suspending on sink cleanup.
+            endTurn()
+            summaryEligible=false
             ++toolTurn
             activeToolCallId = null
             toolJob?.cancel()
@@ -316,7 +363,15 @@ class RealtimeController(
             pendingToolIds = emptyList()
             startedTools.clear()
             if (!pending) deleteImage()
-            update { it.copy(phase = RealtimeStatus.Phase.LISTENING, caption = "") }
+            update { it.copy(phase = if(pending) RealtimeStatus.Phase.THINKING else RealtimeStatus.Phase.LISTENING,
+                caption = "",issue=issue ?: it.issue,cancelPending=pending && cancelled) }
+        }
+        suspend fun checkPlaybackInterruption():Boolean {
+            val id=audioItem ?: return false
+            val issue=playback.interruption(id) ?: return false
+            checkConsent()
+            interruptCurrent(issue)
+            return true
         }
         suspend fun enqueue(signal: Signal) { channel.send(signal) }
         // A tool approval must not cover an audible response. RM still owns the
@@ -350,11 +405,12 @@ class RealtimeController(
             code.contains("rate_limit") -> RealtimeIssue.RATE_LIMIT
             code.contains("auth") || code.contains("api_key") || code == "invalid_api_key" -> RealtimeIssue.AUTH
             code == "model" || code.contains("model_not_found") || code.contains("unsupported_model") -> RealtimeIssue.MODEL
-            code == "configuration" || code=="invalid_request_error" -> RealtimeIssue.CONFIGURATION
+            code == "configuration" -> RealtimeIssue.CONFIGURATION
             code == "limit" -> RealtimeIssue.LIMIT
             code == "network" -> RealtimeIssue.NETWORK
             else -> RealtimeIssue.PROTOCOL
         }
+        var primaryFailure:Throwable?=null
         try {
             wire = withTimeoutOrNull(10_000) { connector.connect() }
                 ?: throw RealtimeFailure(RealtimeIssue.NETWORK)
@@ -372,15 +428,18 @@ class RealtimeController(
             val setupAt = nowNanos()
             var processed = 0
             while (isActive) {
+                summaryEligible=ready && mode==RealtimeMode.SUMMARY && !pending && !speakingUser &&
+                    audioItem==null && committedIds.isNotEmpty() && !summaryOutstanding
                 if(++processed % 16 == 0) yield()
                 val signal = select<Signal> {
-                    urgent.onReceive { Signal.Interrupt }
+                    urgent.onReceive { Signal.Interrupt(it) }
                     summary.onReceive { Signal.Summary }
                     ticks.onReceive { Signal.Tick }
                     channel.onReceive { it }
                     audioQueue.onReceive { it }
                 }
                 checkConsent()
+                if(signal !is Signal.Failed && signal !is Signal.Interrupt) checkPlaybackInterruption()
                 when (signal) {
                     is Signal.Failed -> throw RealtimeFailure(signal.issue)
                     Signal.Tick -> {
@@ -391,8 +450,10 @@ class RealtimeController(
                             audioItem = null
                             audioItemBytes = 0
                             releaseAudioGate()
-                            if (!followup && toolJob == null && queuedTools.isEmpty())
+                            if (!followup && toolJob == null && queuedTools.isEmpty()) {
+                                endTurn()
                                 update { it.copy(phase = RealtimeStatus.Phase.LISTENING) }
+                            }
                         }
                         startQueuedTools()
                         if (followup && !pending && audioItem == null && !speakingUser) {
@@ -400,11 +461,14 @@ class RealtimeController(
                             requestResponse(false)
                         }
                     }
-                    Signal.Interrupt -> { queuedQuestion = false; interruptCurrent() }
-                    Signal.Summary -> if (mode == RealtimeMode.SUMMARY && ready && !pending &&
-                        !speakingUser && committedIds.isNotEmpty()) {
-                        update { it.copy(caption = "") }
-                        requestResponse(false)
+                    is Signal.Interrupt -> if(signal.turn==turnId) interruptCurrent(RealtimeIssue.CANCELLED)
+                    Signal.Summary -> {
+                        summaryOutstanding=false
+                        if (mode == RealtimeMode.SUMMARY && ready && !pending &&
+                            !speakingUser && audioItem==null && committedIds.isNotEmpty()) {
+                            update { it.copy(caption = "") }
+                            requestResponse(false)
+                        } else droppedRequest()
                     }
                     is Signal.Audio -> {
                         if (!ready) continue
@@ -441,17 +505,30 @@ class RealtimeController(
                             continue
                         }
                         // An interrupt arriving during off-main encoding wins before send.
-                        if(urgent.tryReceive().isSuccess) {
-                            queuedQuestion = false
-                            interruptCurrent()
+                        if(matchingInterrupt()) {
+                            interruptCurrent(RealtimeIssue.CANCELLED)
                             pcm.reset()
                             update { it.copy(omittedAudioFrames=it.omittedAudioFrames+1) }
                             continue
                         }
                         val total = mutable.value.sentAudioBytes + encoded.first
                         if (total > limits.maxAudioBytes) throw RealtimeFailure(RealtimeIssue.LIMIT)
-                        sendText(encoded.second)
-                        update { it.copy(sentAudioBytes = total,lastMediaAcceptedNanos=nowNanos()) }
+                        checkConsent()
+                        when(wire?.sendAudio(encoded.second) ?: AudioSendResult.REJECTED) {
+                            AudioSendResult.ACCEPTED -> update { it.copy(sentAudioBytes = total,lastMediaAcceptedNanos=nowNanos()) }
+                            AudioSendResult.CONGESTED -> {
+                                checkConsent()
+                                // No stale replay or fabricated audio. Keep required
+                                // control capacity, reset interpolation at the gap.
+                                pcm.reset()
+                                update { it.copy(omittedAudioFrames=it.omittedAudioFrames+1,
+                                    congestedAudioFrames=it.congestedAudioFrames+1) }
+                            }
+                            AudioSendResult.REJECTED -> {
+                                checkConsent()
+                                throw RealtimeFailure(RealtimeIssue.BACKPRESSURE)
+                            }
+                        }
                     }
                     is Signal.Tool -> {
                         if (signal.turn != toolTurn) continue
@@ -472,7 +549,8 @@ class RealtimeController(
                         val e = withContext(mediaDispatcher) { JSONObject(signal.text) }
                         checkConsent()
                         // The locally requested cancel must not wait behind the wire burst.
-                        if(urgent.tryReceive().isSuccess) { queuedQuestion = false; interruptCurrent() }
+                        if(matchingInterrupt()) interruptCurrent(RealtimeIssue.CANCELLED)
+                        checkPlaybackInterruption()
                         val type = e.optString("type")
                         when (type) {
                             "session.created" -> if (!configured) {
@@ -519,6 +597,8 @@ class RealtimeController(
                             }
                             "input_audio_buffer.speech_started" -> {
                                 speakingUser = true
+                                summaryEligible=false
+                                if(queuedQuestion) droppedRequest()
                                 queuedQuestion = false
                                 interruptCurrent()
                             }
@@ -534,7 +614,10 @@ class RealtimeController(
                                     // overlap old playback/approval with a fresh response.
                                     if (pending || audioItem!=null || pendingToolIds.isNotEmpty()) {
                                         interruptCurrent()
-                                        if(pending) queuedQuestion = true else requestResponse(true)
+                                        if(pending) {
+                                            if(queuedQuestion) droppedRequest()
+                                            queuedQuestion = true
+                                        } else requestResponse(true)
                                     } else requestResponse(true)
                                 }
                             }
@@ -562,9 +645,9 @@ class RealtimeController(
                                 if (raw.length > 128_000) throw RealtimeFailure(RealtimeIssue.BACKPRESSURE)
                                 val bytes = withContext(mediaDispatcher) { Base64.getDecoder().decode(raw) }
                                 checkConsent()
-                                if(urgent.tryReceive().isSuccess) {
-                                    queuedQuestion = false
-                                    interruptCurrent()
+                                if(matchingInterrupt()) interruptCurrent(RealtimeIssue.CANCELLED)
+                                checkPlaybackInterruption()
+                                if(cancelled) {
                                     if(cancelledAudioId==null) { cancelledAudioId=id; cancelledAudioIndex=e.optInt("content_index") }
                                     continue
                                 }
@@ -575,7 +658,13 @@ class RealtimeController(
                                 audioItemBytes += bytes.size
                                 audioIndex = e.optInt("content_index")
                                 if(halfDuplex) mutedThrough.set(Long.MAX_VALUE)
-                                if (!playback.offer(id, bytes)) throw RealtimeFailure(RealtimeIssue.BACKPRESSURE)
+                                if (!playback.offer(id, bytes)) {
+                                    // An actual sink terminal event is not a full
+                                    // ring. Reconcile its confirmed head first.
+                                    checkConsent()
+                                    if(checkPlaybackInterruption()) continue
+                                    throw RealtimeFailure(RealtimeIssue.BACKPRESSURE)
+                                }
                                 update { it.copy(receivedAudioBytes = total, phase = RealtimeStatus.Phase.SPEAKING) }
                             }
                             "response.output_audio_transcript.delta", "response.output_text.delta" ->
@@ -616,9 +705,10 @@ class RealtimeController(
                                 val reason=details?.optString("reason").orEmpty()
                                 val error=details?.optJSONObject("error")
                                 val code=error?.optString("code").orEmpty().ifBlank { error?.optString("type").orEmpty() }
+                                // Cancellation must not mask fatal provider/auth failures.
                                 val turnIssue=when(status) {
-                                    "completed" -> null
-                                    "cancelled" -> if(wasCancelled) null else RealtimeIssue.CANCELLED
+                                    "completed" -> if(wasCancelled) mutable.value.issue else null
+                                    "cancelled" -> if(wasCancelled) mutable.value.issue else RealtimeIssue.CANCELLED
                                     "incomplete" -> when(reason) {
                                         "max_output_tokens" -> RealtimeIssue.LIMIT
                                         "content_filter" -> RealtimeIssue.CONTENT_FILTER
@@ -693,12 +783,13 @@ class RealtimeController(
                                     startQueuedTools()
                                 }
                                 if(toolJob==null && queuedTools.isEmpty()) deleteImage()
+                                if(audioItem==null && toolJob==null && queuedTools.isEmpty()) endTurn()
                                 update { it.copy(
                                     phase=when {
                                         audioItem?.let(playback::hasPending)==true -> RealtimeStatus.Phase.SPEAKING
                                         toolJob!=null || queuedTools.isNotEmpty() -> RealtimeStatus.Phase.THINKING
                                         else -> RealtimeStatus.Phase.LISTENING
-                                    }, issue=turnIssue) }
+                                    }, issue=turnIssue,cancelPending=false) }
                             }
                             "error" -> {
                                 val error=e.optJSONObject("error")
@@ -714,11 +805,17 @@ class RealtimeController(
                     }
                 }
             }
+        } catch(t:Throwable) {
+            primaryFailure=t
+            throw t
         } finally {
             ++toolTurn
             activeToolCallId = null
             pendingToolIds = emptyList()
             if (generation == gen) currentMode = null
+            endTurn()
+            summaryEligible=false
+            summaryOutstanding=false
             summaries = null
             interrupts = null
             urgent.cancel()
@@ -732,11 +829,20 @@ class RealtimeController(
             wire?.close()
             frames.clear()
             // Stop the speaker before waiting for media teardown, even on revocation.
-            withContext(NonCancellable) {
-                try { audioItem?.let { playback.stopAndPlayedMs(it) } }
-                finally { playback.finish() }
+            try {
+                withContext(NonCancellable) {
+                    try { audioItem?.let { playback.stopAndPlayedMs(it) } }
+                    finally { playback.finish() }
+                }
+            } catch(cleanup:Throwable) {
+                // Preserve the original consent/network failure. The speaker
+                // still quarantines its ownership on unconfirmed release.
+                val original=primaryFailure
+                if(original==null) throw cleanup
+                if(original!==cleanup) original.addSuppressed(cleanup)
+            } finally {
+                coroutineContext.cancelChildren()
             }
-            coroutineContext.cancelChildren()
         }
     }
 }
