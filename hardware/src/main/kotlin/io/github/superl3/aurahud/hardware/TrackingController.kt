@@ -226,7 +226,12 @@ internal class TrackingController(
         emit()
     }
 
-    override fun onTrackingFrame(frame: NativeTrackingFrame) {
+    override fun onTrackingFrame(frame: NativeTrackingFrame) =
+        onTrackingPacket(TrackingPacket(frame))
+
+    /** Only the paired packet from the generation-bound mailbox reaches this path. */
+    fun onTrackingPacket(packet: TrackingPacket) {
+        val frame=packet.frame
         if (!active || managed || session?.generation !== frame.generation) return
         val t = frame.receivedElapsedRealtimeNanos
         if (lastNative?.let { t <= it } == true) return
@@ -246,7 +251,8 @@ internal class TrackingController(
         val gesture = natural?.let { detector ->
             fun geometry(side: HandSide, sample: NativeHandSample?): GestureGeometry? {
                 if (handAt[side]!=t || sample==null || headPose?.monotonicNanos!=t) return null
-                val joints=runCatching { pinch.nativeJoints?.invoke(sample) }.getOrNull() ?: return null
+                val joints=if(side==HandSide.LEFT) packet.leftJoints else packet.rightJoints
+                if(joints.isEmpty()) return null
                 return NaturalHandGeometry.measure(headPose ?: return null,side,sample,joints)
             }
             val left=geometry(HandSide.LEFT,frame.leftHand)
@@ -263,7 +269,7 @@ internal class TrackingController(
                 else wrist?.reset()
                 if (wrist?.occupies()==true) {
                     headAction=null
-                    headDetector.reset()
+                    headDetector.cancelNod()
                     detector.reset()
                     null
                 } else if (headAction!=null || phase==HeadGesturePhase.NOD_DOWN ||

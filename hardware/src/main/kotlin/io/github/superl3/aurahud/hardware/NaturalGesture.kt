@@ -83,15 +83,22 @@ internal object NaturalHandGeometry {
         // Dorsal/watch side faces the head, not the palm-launcher posture.
         val dorsalFacing=normal.dot(wristDirection)
         val wristAnchor=Vec3(wristRay.dot(right),wristRay.dot(up),wristRay.dot(forward))
+        val transverse=abs(handUp.dot(right))
+        val wristPalmDistance=(palm-wrist).length()
         val wristPose=WristGeometry(
             strict=wristDistance in .23f.. .60f && wristAlignment>=.97f &&
-                dorsalFacing>=.72f && wristAlignment-alignment>=.008f && pinch>=.045f,
+                dorsalFacing>=.72f && wristAlignment-alignment>=.008f && pinch>=.045f &&
+                transverse>=.65f && wristPalmDistance in .025f.. .16f,
             relaxed=wristDistance in .20f.. .70f && wristAlignment>=.94f &&
-                dorsalFacing>=.55f && wristAlignment-alignment>=.002f && pinch>=.035f,
+                dorsalFacing>=.55f && wristAlignment-alignment>=.002f && pinch>=.035f &&
+                transverse>=.45f && wristPalmDistance in .020f.. .18f,
             anchor=wristAnchor,headOrigin=origin,headForward=forward,headRight=right)
         return GestureGeometry(
-            distance in .25f.. .65f && alignment >= .87f && facing >= .65f && extension >= .035f,
-            distance in .20f.. .75f && alignment >= .78f && facing >= .45f && extension >= .020f,
+            // Intentionally exclude a frontal palm: Android XR reserves palm-up
+            // pinch gestures. This oblique-palm profile is a mitigation to test
+            // on-device, not a guarantee about the system recognizer.
+            distance in .25f.. .65f && alignment >= .87f && facing in .25f.. .70f && extension >= .035f,
+            distance in .20f.. .75f && alignment >= .78f && facing in .10f.. .82f && extension >= .020f,
             pinch,anchor,origin,forward,right,wristPose)
     }
 }

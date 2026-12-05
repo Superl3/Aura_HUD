@@ -105,11 +105,14 @@ class NaturalGestureTest {
         for(side in HandSide.entries) {
             val sign=if(side==HandSide.LEFT) 1f else -1f
             val joints=mapOf("PALM" to pos(0f,0f,-.4f), "WRIST" to pos(0f,-.07f,-.4f),
-                "INDEX_METACARPAL" to pos(sign*.03f,.01f,-.4f), "LITTLE_METACARPAL" to pos(-sign*.03f,.01f,-.4f),
+                "INDEX_METACARPAL" to pos(sign*.018f,.01f,-.376f), "LITTLE_METACARPAL" to pos(-sign*.018f,.01f,-.424f),
                 "MIDDLE_TIP" to pos(0f,.09f,-.4f),"RING_TIP" to pos(-sign*.01f,.08f,-.4f),
                 "LITTLE_TIP" to pos(-sign*.025f,.07f,-.4f))
             val sample=NativeHandSample(true,pos(-.03f,.05f,-.4f),pos(.03f,.05f,-.4f))
             assertTrue(NaturalHandGeometry.measure(head,side,sample,joints)!!.strictIntent)
+            val frontal=joints+("INDEX_METACARPAL" to pos(sign*.03f,.01f,-.4f))+
+                ("LITTLE_METACARPAL" to pos(-sign*.03f,.01f,-.4f))
+            assertFalse(NaturalHandGeometry.measure(head,side,sample,frontal)!!.relaxedIntent)
             assertNull(NaturalHandGeometry.measure(head,side,sample,joints-"WRIST"))
             assertNull(NaturalHandGeometry.measure(head,side,sample,joints+("PALM" to joints.getValue("PALM").copy(positionTracked=false))))
             assertFalse(NaturalHandGeometry.measure(head,side,sample,joints+("INDEX_METACARPAL" to joints.getValue("LITTLE_METACARPAL"))+("LITTLE_METACARPAL" to joints.getValue("INDEX_METACARPAL")))!!.relaxedIntent)

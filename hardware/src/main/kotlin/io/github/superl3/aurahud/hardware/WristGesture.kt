@@ -50,8 +50,14 @@ internal class WristGestureDetector {
     }
     fun sample(time: Long, left: WristGeometry?, right: WristGeometry?) {
         if(time<0 || last?.let { time<=it }==true) return
-        if(last?.let { time-it>MAX_SAMPLE_GAP }==true) reset()
+        if(last?.let { time-it>MAX_SAMPLE_GAP }==true) {
+            val wasEngaged=hold!=null || latched!=null || blocked
+            reset()
+            if(wasEngaged) blocked=true
+        }
         last=time; expireReceipt(time)
+        if(left==null) loss(HandSide.LEFT)
+        if(right==null) loss(HandSide.RIGHT)
         val all=mapOf(HandSide.LEFT to left,HandSide.RIGHT to right)
         val aligned=all.filterValues { it?.relaxed==true }.keys
         if(aligned.size>1) {
