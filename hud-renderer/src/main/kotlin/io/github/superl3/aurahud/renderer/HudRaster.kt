@@ -37,8 +37,10 @@ internal object HudRaster {
             paint.typeface=Typeface.create("sans-serif",if(bold) Typeface.BOLD else Typeface.NORMAL)
             var chosen:StaticLayout?=null
             var chosenSize=size
-            var current=size
-            while(true) {
+            // At most three font tiers per changed page; do not repeatedly
+            // lay out a long streaming AI response for every 2 px decrement.
+            val sizes=listOf(size,(size+minSize)/2f,minSize).distinct()
+            for(current in sizes) {
                 paint.textSize=current
                 val lineHeight=paint.fontMetrics.let { it.descent-it.ascent }.coerceAtLeast(1f)
                 val max=(rect.height/lineHeight).toInt().coerceAtLeast(1).coerceAtMost(lines)
@@ -50,8 +52,6 @@ internal object HudRaster {
                     chosenSize=current
                     if(layout.getEllipsisCount(layout.lineCount-1)==0) break
                 }
-                if(current<=minSize) break
-                current=(current-2f).coerceAtLeast(minSize)
             }
             val layout=chosen ?: return 0
             paint.textSize=chosenSize

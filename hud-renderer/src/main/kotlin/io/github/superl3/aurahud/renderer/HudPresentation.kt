@@ -45,6 +45,8 @@ internal class HudPresentation(private val locale: Locale, private val zone: Tim
         FeatureId.TRANSLATION -> l("Translation", "번역")
         FeatureId.CONVERSATE -> l("Conversate", "대화")
         FeatureId.ASSISTANT -> l("Assistant", "어시스턴트")
+        // Future M3 menu additions remain visible without guessing their state.
+        else -> id.name.replace('_',' ').lowercase(locale)
     }
     private fun featureIcon(id: FeatureId) = when(id) {
         FeatureId.NOTIFICATIONS -> HudIcon.BELL
@@ -54,6 +56,7 @@ internal class HudPresentation(private val locale: Locale, private val zone: Tim
         FeatureId.TRANSLATION -> HudIcon.TRANSLATE
         FeatureId.CONVERSATE -> HudIcon.CHAT
         FeatureId.ASSISTANT -> HudIcon.SPARK
+        else -> HudIcon.NOTE
     }
     fun withFeedback(page: HudPage, feedback: HudGestureFeedback?): HudPage =
         page.copy(gestureFeedback=feedback,statusChips=feedback?.activity?.chips(locale).orEmpty())
@@ -71,7 +74,7 @@ internal class HudPresentation(private val locale: Locale, private val zone: Tim
             ),layout=HudLayout.GLANCE)
         }
         is HudContent.Menu -> {
-            HudPage(l("Menu", "메뉴"), c.items.take(7).mapIndexed { i, id ->
+            HudPage(l("Menu", "메뉴"), c.items.take(HudLayoutMetrics.MAX_MENU_ITEMS).mapIndexed { i, id ->
                 HudRow(featureName(id), selected=i==0,icon=featureIcon(id),feature=id)
             }, menuGrid=true,layout=HudLayout.GRID)
         }

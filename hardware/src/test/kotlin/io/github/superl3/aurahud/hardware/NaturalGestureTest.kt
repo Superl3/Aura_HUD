@@ -100,6 +100,25 @@ class NaturalGestureTest {
     }
 
     private fun pos(x:Float,y:Float,z:Float)=NativePoseSample(x,y,z,0f,0f,0f,1f,true,true,true,true)
+    @Test fun wristLookUsesRealHorizontalWristDorsalGeometryForBothSides() {
+        val head=HeadPose(0f,0f,0f,0f,0f,0f,1f,1L,DataOrigin.DEVICE)
+        for(side in HandSide.entries) {
+            val sign=if(side==HandSide.LEFT) 1f else -1f
+            val x=.07f*sign
+            val joints=mapOf("PALM" to pos(x,0f,-.4f),"WRIST" to pos(0f,0f,-.4f),
+                "INDEX_METACARPAL" to pos(x,.03f,-.4f),"LITTLE_METACARPAL" to pos(x,-.03f,-.4f),
+                "MIDDLE_TIP" to pos(x+.09f*sign,0f,-.4f),"RING_TIP" to pos(x+.08f*sign,-.01f,-.4f),
+                "LITTLE_TIP" to pos(x+.07f*sign,-.025f,-.4f))
+            val sample=NativeHandSample(true,pos(x,.03f,-.4f),pos(x,-.03f,-.4f))
+            val result=NaturalHandGeometry.measure(head,side,sample,joints)!!
+            assertTrue(result.wrist!!.strict)
+            assertFalse(result.relaxedIntent)
+            assertNull(NaturalHandGeometry.measure(head,side,sample,joints-"WRIST"))
+            assertFalse(NaturalHandGeometry.measure(head,side,sample,
+                joints+("WRIST" to pos(x,-.07f,-.4f)))!!.wrist!!.strict)
+        }
+    }
+
     @Test fun actualJointGeometryMirrorsHandsRejectsMissingUntrackedAndAwayPalm() {
         val head=HeadPose(0f,0f,0f,0f,0f,0f,1f,1L,DataOrigin.DEVICE)
         for(side in HandSide.entries) {

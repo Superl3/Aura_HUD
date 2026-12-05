@@ -54,7 +54,9 @@ class LiveHardware internal constructor(private val context: Context,
                 SystemClock.elapsedRealtimeNanos()-item.event.monotonicNanos in 0..MAX_SAMPLE_GAP &&
                 when(item.event.source) {
                     InputSource.HEAD_GESTURE -> s.generation===item.native && s.headOrientationUsable
-                    InputSource.HAND_TRACKING -> s.generation===item.native && s.pinchHands.isNotEmpty()
+                    InputSource.HAND_TRACKING -> s.generation===item.native &&
+                        (s.naturalGesture?.matches(item.event,SystemClock.elapsedRealtimeNanos(),s.pinchHands)
+                            ?: s.pinchHands.isNotEmpty())
                     else -> true
                 }
         } }.map { it.event }

@@ -18,11 +18,12 @@ internal object HudLayoutMetrics {
     const val BOTTOM=HEIGHT-20
     const val STATUS_HEIGHT=45
     const val TITLE_HEIGHT=76
+    const val MAX_MENU_ITEMS=12
     fun titleTop(hasStatus:Boolean)=TOP+if(hasStatus) STATUS_HEIGHT else 0
     fun bodyTop(hasStatus:Boolean)=titleTop(hasStatus)+TITLE_HEIGHT+8
     fun gridCells(rows:List<HudRow>, top:Int): List<Pair<HudRow,HudRect>> {
         require(top in TOP..BOTTOM-4)
-        val input=rows.take(7)
+        val input=rows.take(MAX_MENU_ITEMS)
         // Utility rotates its canonical list to designate the selected first item.
         // For that specific order, keep positions fixed so only focus moves.
         // Custom lists retain Utility's supplied order; no independent selection.
@@ -32,11 +33,12 @@ internal object HudLayoutMetrics {
             ids==canonical.drop(start)+canonical.take(start)
         }
         val cells=if(canonicalRotation) canonical.map { id -> input.single { it.feature==id } } else input
-        val cellWidth=(WIDTH-2*MARGIN-20)/2
+        val columns=if(cells.size<=8) 2 else 3
+        val cellWidth=(WIDTH-2*MARGIN-(columns-1)*20)/columns
         val cellHeight=(BOTTOM-top)/4
         return cells.mapIndexed { index,row ->
-            val x=MARGIN+index%2*(cellWidth+20)
-            val y=top+index/2*cellHeight
+            val x=MARGIN+index%columns*(cellWidth+20)
+            val y=top+index/columns*cellHeight
             row to HudRect(x,y,x+cellWidth,y+cellHeight)
         }
     }

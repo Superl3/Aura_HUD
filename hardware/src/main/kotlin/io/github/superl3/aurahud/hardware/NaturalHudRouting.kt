@@ -1,6 +1,8 @@
 package io.github.superl3.aurahud.hardware
 
 import io.github.superl3.aurahud.contract.*
+import java.util.Collections
+import java.util.WeakHashMap
 
 /** Main-dispatcher, composition-scoped consumption helper for M3.
  * Nothing here opens a feature, starts capture, touches idle or owns HUD state.
@@ -9,11 +11,16 @@ import io.github.superl3.aurahud.contract.*
 class NaturalHudRouting {
     private var generation: TrackingGeneration? = null
     private var consumedAt: Long = Long.MIN_VALUE
+    private val retired=Collections.newSetFromMap(WeakHashMap<TrackingGeneration,Boolean>())
 
     private fun consume(snapshot: TrackingSnapshot, expected: TrackingGeneration,
                         time: Long, now: Long): Boolean {
         if(snapshot.generation!==expected || time<0 || now-time !in 0..MAX_SAMPLE_GAP) return false
-        if(generation!==expected) { generation=expected; consumedAt=Long.MIN_VALUE }
+        if(expected in retired) return false
+        if(generation!==expected) {
+            generation?.let { retired.add(it) }
+            generation=expected
+        }
         if(time<=consumedAt) return false
         consumedAt=time
         return true
