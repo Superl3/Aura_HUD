@@ -16,7 +16,10 @@ import java.net.Inet4Address;
  */
 final class PrivateWifiRequest {
     private final LocalWifiLease<Network> lease=new LocalWifiLease<>();
+    private static final long RECOVERY_DELAY_MS=3000L;
+    private final Handler main=new Handler(Looper.getMainLooper());
     private ConnectivityManager cm;
+    private Runnable retry;
     private ConnectivityManager.NetworkCallback callback;
     private String ssid;
     private PairingProfile profile;
@@ -26,12 +29,19 @@ final class PrivateWifiRequest {
     private boolean ready;
     synchronized void start(Context context,PairingProfile p,Object owner){
         if(Build.VERSION.SDK_INT<29)throw new IllegalStateException("Local Wi-Fi request unsupported");
-        if(lease.ownedBy(owner)&&p.ssid.equals(ssid))return;
+        if(lease.ownedBy(owner)&&profile!=null&&p.ssid.equals(ssid)&&p.pass.equals(profile.pass)
+                &&(callback!=null||retry!=null))return;
         stopLocked("IDLE");
         cm=context.getApplicationContext().getSystemService(ConnectivityManager.class);
         if(cm==null)throw new IllegalStateException("Connectivity unavailable");
         final long epoch=lease.begin(owner);
-        ssid=p.ssid;profile=p;status="REQUESTING";
+        ssid=p.ssid;profile=p;
+        requestLocked(epoch);
+    }
+    private void requestLocked(long epoch){
+        if(!lease.current(epoch)||cm==null||profile==null)return;
+        PairingProfile p=profile;
+        status="REQUESTING";
         try{
             NetworkRequest request=new NetworkRequest.Builder()
                 .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
@@ -45,28 +55,43 @@ final class PrivateWifiRequest {
                 @android.annotation.TargetApi(31) Listener(int flags){super(flags);}
                 @Override public void onAvailable(Network n){synchronized(PrivateWifiRequest.this){
                     if(!lease.current(epoch))return;
-                    if(!lease.select(epoch,n)){stopLocked("AMBIGUOUS_NETWORK");return;}
-                    update();
+                    if(!lease.select(epoch,n)){failLocked(epoch,"AMBIGUOUS_NETWORK");return;}
+                    update(epoch);
                 }}
                 @Override public void onCapabilitiesChanged(Network n,NetworkCapabilities c){synchronized(PrivateWifiRequest.this){
                     if(!lease.matches(epoch,n))return;
-                    if(!validCapabilities(c,ssid)){stopLocked("IDENTITY_LOST");return;}
-                    caps=c;update();
+                    if(!validCapabilities(c,ssid)){failLocked(epoch,"IDENTITY_LOST");return;}
+                    caps=c;update(epoch);
                 }}
                 @Override public void onLinkPropertiesChanged(Network n,LinkProperties lp){synchronized(PrivateWifiRequest.this){
                     if(!lease.matches(epoch,n))return;
-                    links=lp;update();
+                    links=lp;update(epoch);
                 }}
                 @Override public void onLost(Network n){synchronized(PrivateWifiRequest.this){
-                    if(lease.matches(epoch,n))stopLocked("LOST");
+                    if(!lease.matches(epoch,n))return;
+                    long next=lease.recover(epoch,n);
+                    if(next<0){failLocked(epoch,"LOST_BEFORE_READY");return;}
+                    clearRequestLocked();
+                    status="RECOVERING";
+                    retry=new Runnable(){
+                        @Override public void run(){synchronized(PrivateWifiRequest.this){
+                            if(retry!=this||!lease.current(next))return;
+                            retry=null;
+                            // Android may reuse approval or show a new exact-network consent UI.
+                            // Never accept consent programmatically, retry a denied request, or
+                            // select a different SSID. A rejected/expired attempt needs user action.
+                            try{requestLocked(next);}catch(RuntimeException ignored){}
+                        }}
+                    };
+                    main.postDelayed(retry,RECOVERY_DELAY_MS);
                 }}
                 @Override public void onUnavailable(){synchronized(PrivateWifiRequest.this){
-                    if(lease.current(epoch))stopLocked("UNAVAILABLE_OR_DENIED");
+                    if(lease.current(epoch))failLocked(epoch,"UNAVAILABLE_OR_DENIED");
                 }}
             }
             callback=Build.VERSION.SDK_INT>=31?new Listener(ConnectivityManager.NetworkCallback.FLAG_INCLUDE_LOCATION_INFO):new Listener();
-            cm.requestNetwork(request,callback,new Handler(Looper.getMainLooper()),45000);
-        }catch(RuntimeException e){stopLocked("REQUEST_FAILED");throw e;}
+            cm.requestNetwork(request,callback,main,45000);
+        }catch(RuntimeException e){failLocked(epoch,"REQUEST_FAILED");throw e;}
     }
     private static boolean validCapabilities(NetworkCapabilities caps,String ssid){
         if(caps==null||!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)||
@@ -79,9 +104,10 @@ final class PrivateWifiRequest {
         }
         return true;
     }
-    private void update(){
+    private void update(long epoch){
         ready=lease.network()!=null&&validCapabilities(caps,ssid)&&links!=null&&
             WifiIdentity.hostFromLinks(links,profile)!=null;
+        if(ready)lease.markReady(epoch,lease.network());
         status=ready?"READY":"WAITING_FOR_IP";
     }
     synchronized boolean active(){return lease.active();}
@@ -96,10 +122,22 @@ final class PrivateWifiRequest {
     }
     synchronized void release(Object owner){if(lease.ownedBy(owner))stopLocked("IDLE");}
     synchronized void reset(){stopLocked("IDLE");}
-    private void stopLocked(String reason){
-        lease.end();ready=false;ssid=null;profile=null;caps=null;links=null;
+    /** Invalidate old callbacks before unregister. Keep owner/profile on terminal failure
+     * so app-only mode never quietly falls back to an unrelated Wi-Fi network. */
+    private void failLocked(long epoch,String reason){
+        if(lease.restart(epoch)<0)return;
+        clearRequestLocked();
+        status=reason;
+    }
+    private void clearRequestLocked(){
+        if(retry!=null){main.removeCallbacks(retry);retry=null;}
+        ready=false;caps=null;links=null;
         ConnectivityManager.NetworkCallback old=callback;callback=null;
-        ConnectivityManager manager=cm;cm=null;status=reason;
-        if(manager!=null&&old!=null)try{manager.unregisterNetworkCallback(old);}catch(RuntimeException ignored){}
+        if(cm!=null&&old!=null)try{cm.unregisterNetworkCallback(old);}catch(RuntimeException ignored){}
+    }
+    private void stopLocked(String reason){
+        lease.end();
+        clearRequestLocked();
+        ssid=null;profile=null;cm=null;status=reason;
     }
 }

@@ -327,7 +327,14 @@ class PuckCompanionTransport(context: Context) : AuthenticatedCompanionTransport
         return ApprovedRecordingTransfer(live.auxiliary.reserve(AuxKind.RECORDING),
             source, length, source.lastModified())
     }
-    override suspend fun disconnect() = withContext(Dispatchers.IO) { synchronized(this@PuckCompanionTransport) { stopLocked() } }
+    override suspend fun disconnect() = withContext(Dispatchers.IO) {
+        synchronized(this@PuckCompanionTransport) {
+            stopLocked()
+            // App-only request belongs solely to this transport. Explicit disconnect
+            // must cancel both its platform request and any scheduled recovery.
+            io.github.superl3.puckbridge.BridgeLink.releasePrivateWifi(this@PuckCompanionTransport)
+        }
+    }
     suspend fun forgetPhone(): ProviderResult<Unit> = withContext(Dispatchers.IO) {
         synchronized(this@PuckCompanionTransport) {
             stopLocked()

@@ -311,7 +311,10 @@ internal object PhoneLink {
         ++policyVersion
         val previous = session
         session = null
-        if (!keepFailure || state != ConnectionState.FAILED) status.value = Status(ConnectionState.DISCONNECTED)
+        if (!keepFailure || state != ConnectionState.FAILED) {
+            status.value = Status(ConnectionState.DISCONNECTED)
+            connectionStep = "IDLE"
+        }
         paired = false
         runCatching { active?.close() }; active = null
         previous?.closeGroup()

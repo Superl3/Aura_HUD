@@ -166,3 +166,20 @@ default network stops the relay; explicit renewed approval is needed.
 CELLULAR stays separate and may not silently fall back to Wi-Fi/VPN.
 Physical cellular-only with no phone VPN, app-only Wi-Fi request,
 long-duration/QUIC and E3 real payload acceptance remain open.
+
+## N9 / owner-scoped local Wi-Fi recovery
+N8 follow-up physical tests: both CELLULAR (phone VPN absent) and CURRENT
+modes passed ordinary app UID UDP DNS, Android resolver, HTTPS 204 and
+IP HTTPS 301. Cellular repeated three times, then trial VPN/relay/probe
+removed and the user's AdGuard VPN restored. N8 app-only exact Wi-Fi
+request READY with AUH3 authenticated (system Wi-Fi also joined). On phone
+group stop/restart, app-only state LOST and no unattended reconnect by
+34.8 s; explicit saved-profile request restored AUH3 without enrollment.
+N9 preserves explicit app-only intent across loss and terminal request
+failure. A previously READY platform request earns one replacement after
+3 s; old callbacks are invalidated, exact saved profile unchanged. Denial,
+timeout, identity mismatch or loss before READY needs explicit retry.
+Disconnect/forget/close cancel pending recovery. Never silently choose an
+unrelated network while app-only intent is active. Android may still require
+approval. Phone disconnect diagnostic resets to IDLE. Added three lease
+regressions. Device recovery confirmation pending.
