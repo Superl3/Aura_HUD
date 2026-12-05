@@ -32,6 +32,8 @@ class TrackingSampler {
     bool headSupported_=false, started_=false;
     bool headRetryable_=false;
     unsigned headRearms_=0;
+    bool localRetryable_=false, handCapability_=false;
+    unsigned localRearms_=0;
     int previousPermissions_=-1;
     std::int64_t previousEpoch_=-1;
     hud::LocalResetGate resetGate_;
@@ -87,6 +89,23 @@ class TrackingSampler {
         return result==XR_ERROR_TIME_INVALID || result==XR_ERROR_RUNTIME_FAILURE ||
                result==XR_ERROR_LIMIT_REACHED || result==XR_ERROR_SESSION_NOT_RUNNING ||
                result==XR_ERROR_SESSION_NOT_READY;
+    }
+    bool createLocal() {
+        if (local_) return true;
+        XrReferenceSpaceCreateInfo info{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
+        info.referenceSpaceType=XR_REFERENCE_SPACE_TYPE_LOCAL;
+        info.poseInReferenceSpace.orientation.w=1;
+        XrSpace candidate=XR_NULL_HANDLE;
+        const XrResult result=xrCreateReferenceSpace(session_,&info,&candidate);
+        if (!optional(result,"xrCreateReferenceSpace LOCAL") || !candidate) {
+            // A failed call has no usable output. A non-null failed output
+            // is ambiguous; never retry or adopt it.
+            localRetryable_=candidate==XR_NULL_HANDLE && transient(result);
+            return false;
+        }
+        local_=candidate;
+        localRetryable_=false;
+        return true;
     }
     bool destroyHand(XrHandTrackerEXT hand) {
         return optional(destroy_(hand),"xrDestroyHandTrackerEXT");
@@ -149,21 +168,17 @@ public:
         XR(xrEnumerateReferenceSpaces(session,count,&count,types.data()));
         types.resize(count);
         for (auto type:types) LOG("XR_CAP SPACE %d",static_cast<int>(type));
-        if (std::find(types.begin(),types.end(),XR_REFERENCE_SPACE_TYPE_LOCAL)!=types.end()) {
-            XrReferenceSpaceCreateInfo info{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
-            info.referenceSpaceType=XR_REFERENCE_SPACE_TYPE_LOCAL;
-            info.poseInReferenceSpace.orientation.w=1;
-            XrResult result=xrCreateReferenceSpace(session,&info,&local_);
-            if (!optional(result,"xrCreateReferenceSpace LOCAL")) local_=XR_NULL_HANDLE;
-        }
+        if (std::find(types.begin(),types.end(),XR_REFERENCE_SPACE_TYPE_LOCAL)!=types.end())
+            createLocal();
         headSupported_=local_!=XR_NULL_HANDLE;
         bool entryPoints=false;
-        if (extension && systemHands && local_) {
+        if (extension && systemHands && (local_ || localRetryable_)) {
             entryPoints=function(instance,"xrCreateHandTrackerEXT",create_) &&
                         function(instance,"xrDestroyHandTrackerEXT",destroy_) &&
                         function(instance,"xrLocateHandJointsEXT",locate_);
         }
-        hands_.configure(hud::handsSupported(local_!=XR_NULL_HANDLE,extension,systemHands,entryPoints));
+        handCapability_=hud::handsSupported(true,extension,systemHands,entryPoints);
+        hands_.configure(local_!=XR_NULL_HANDLE && handCapability_);
         LOG("TRACKING_SUPPORT head=%d hand=%d",headSupported_,hands_.supported());
     }
     void end() {
@@ -183,6 +198,15 @@ public:
         // STOPPING already retired the old generation. Only a new successful
         // begin can spend a retry; no per-frame or per-focus failure loop.
         end();
+        if (!local_ && localRetryable_ && localRearms_<2) {
+            ++localRearms_;
+            if (createLocal()) {
+                headSupported_=true;
+                // LOCAL never previously existed; there are no old hand handles.
+                hands_.configure(handCapability_);
+                LOG("LOCAL_TRACKING_REARM attempt=%u",localRearms_);
+            }
+        }
         if (!headSupported_ && local_ && headRetryable_ && headRearms_<2) {
             ++headRearms_;
             headRetryable_=false;

@@ -139,6 +139,7 @@ internal object ProcessMedia {
             fail("PERMISSION_REQUIRED"); return null
         }
         try {
+            MediaCaptureService.ensureCaptureChannel(activity)
             if(!MediaCaptureService.notificationsAllowed(activity)) {
                 fail("FOREGROUND_CAPTURE_FAILED"); return null
             }

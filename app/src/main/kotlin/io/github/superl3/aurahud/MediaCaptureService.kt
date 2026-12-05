@@ -104,9 +104,14 @@ open class MediaCaptureService:Service() {
         const val TOKEN="capture_token"
         internal const val CHANNEL="aurahud_media"
         private const val ID=3301
-        internal fun notificationsAllowed(context:Context):Boolean {
+        /** Only at a new explicit capture reservation; runtime reads never
+         * recreate a missing/revoked channel. */
+        internal fun ensureCaptureChannel(context:Context) {
             val manager=context.getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(NotificationChannel(CHANNEL,"AuraHUD capture",NotificationManager.IMPORTANCE_LOW))
+        }
+        internal fun notificationsAllowed(context:Context):Boolean {
+            val manager=context.getSystemService(NotificationManager::class.java)
             val channel=manager.getNotificationChannel(CHANNEL) ?: return false
             return manager.areNotificationsEnabled() && channel.importance!=NotificationManager.IMPORTANCE_NONE
         }

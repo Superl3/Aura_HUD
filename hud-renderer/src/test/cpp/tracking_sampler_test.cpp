@@ -36,6 +36,8 @@ struct State {
     bool head=false,hand=false;
     jint present=0;
     int failCreateAt=0,failDestroyAt=0,failLocateAt=0;
+    int localCreates=0;
+    XrResult localError=XR_SUCCESS;
     XrResult createError=XR_ERROR_LIMIT_REACHED, destroyError=XR_ERROR_RUNTIME_FAILURE,
              locateError=XR_ERROR_TIME_INVALID, headError=XR_SUCCESS;
 } state;
@@ -113,6 +115,8 @@ XRAPI_ATTR XrResult XRAPI_CALL xrEnumerateReferenceSpaces(XrSession,uint32_t cap
     return XR_SUCCESS;
 }
 XRAPI_ATTR XrResult XRAPI_CALL xrCreateReferenceSpace(XrSession,const XrReferenceSpaceCreateInfo*,XrSpace* out) {
+    ++state.localCreates;
+    if (state.localError!=XR_SUCCESS) return state.localError;
     *out=handle<XrSpace>(10);
     return XR_SUCCESS;
 }
@@ -126,8 +130,9 @@ XRAPI_ATTR XrResult XRAPI_CALL xrLocateSpace(XrSpace,XrSpace,XrTime,XrSpaceLocat
 
 #include "NativeTracking.h"
 namespace {
-template<class Body> void scenario(Body body) {
+template<class Body> void scenario(Body body, XrResult initialLocal=XR_SUCCESS) {
     state={};
+    state.localError=initialLocal;
     auto table=jniTable();
     JNIEnv env{&table};
     TrackingSampler sampler(&env,handle<jobject>(1));
@@ -137,6 +142,27 @@ template<class Body> void scenario(Body body) {
 }
 }
 int main() {
+    // R4-03 actual LOCAL initialization, not a substitute state machine.
+    scenario([](TrackingSampler& s) {
+        s.sample(10,true,true);
+        CHECK(!state.head && !state.hand && state.localCreates==1);
+        state.localError=XR_SUCCESS;
+        s.suspend(); s.sample(11,true,true);
+        CHECK(!state.head && !state.hand && state.localCreates==1);
+        s.suspend(); s.sessionBegan(); s.sample(12,true,true);
+        CHECK(state.head && state.hand && state.localCreates==2 && state.creates==2);
+        s.suspend(); s.sessionBegan(); s.sample(13,true,true);
+        CHECK(state.localCreates==2 && state.hand);
+    },XR_ERROR_RUNTIME_FAILURE);
+    scenario([](TrackingSampler& s) {
+        for(int i=0;i<4;++i) {s.suspend();s.sessionBegan();s.sample(10+i,true,true);}
+        CHECK(state.localCreates==3 && !state.head && !state.hand);
+    },XR_ERROR_RUNTIME_FAILURE);
+    scenario([](TrackingSampler& s) {
+        state.localError=XR_SUCCESS;
+        s.suspend(); s.sessionBegan(); s.sample(11,true,true);
+        CHECK(state.localCreates==1 && !state.head && !state.hand);
+    },XR_ERROR_REFERENCE_SPACE_UNSUPPORTED);
     // Partial creation fails with a real OpenXR result. Head still delivers.
     scenario([](TrackingSampler& s) {
         state.failCreateAt=2;

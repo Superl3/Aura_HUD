@@ -50,7 +50,7 @@ class R2MediaInstrumentation : Instrumentation() {
                 check(tail.endUs - tail.lastUs > 100_000L) {
                     "Original 100 ms rejection not reproduced: $tail"
                 }
-                checkFile(fixture, report)
+                checkFile(fixture, report, 75, 23)
                 stage = "negative validation"
                 check(!inspectMp4(fixture, true, 10_000_000L, 10_000_000L)) {
                     "Known PTS span falsely accepted"
@@ -60,19 +60,27 @@ class R2MediaInstrumentation : Instrumentation() {
                     truncated.outputStream().use { it.write(input.readBytes().copyOf(64)) }
                 }
                 check(!inspectMp4(truncated, true)) { "Truncated container falsely accepted" }
-                report.appendLine("PASS negative known-span and truncated-file validation")
+                val corruptTail = File(root, "corrupt-terminal-size.mp4")
+                val bytes = fixture.readBytes()
+                val table = java.nio.ByteBuffer.wrap(bytes)
+                check(table.getInt(2375) == 135)
+                table.putInt(2375, bytes.size)
+                corruptTail.writeBytes(bytes)
+                check(mp4Structure(corruptTail) == Mp4Structure.COMPLETE)
+                check(!inspectMp4(corruptTail, true)) { "Out-of-file terminal sample falsely accepted" }
+                report.appendLine("PASS negative known-span, truncated-file and corrupt terminal sample validation")
                 stage = "EOS fault salvage"
                 val salvaged = record(root, "salvaged", collision = false)
-                checkFile(salvaged, report)
+                checkFile(salvaged.file, report, salvaged.video, salvaged.audio)
                 stage = "rename collision"
                 val retained = record(root, "collision", collision = true)
-                checkFile(retained, report)
+                checkFile(retained.file, report, retained.video, retained.audio)
                 // Simulated missing acknowledgement, not physical camera/mic failure.
                 for ((camera, mic) in listOf(false to true, true to false)) {
                     stage = "prefix camera=$camera mic=$mic"
                     val prefix = record(root, "prefix-$camera-$mic", collision = false,
                         cameraConfirmed = camera, micConfirmed = mic)
-                    checkFile(prefix, report)
+                    checkFile(prefix.file, report, prefix.video, prefix.audio)
                 }
             }
             passed = true
@@ -118,19 +126,25 @@ class R2MediaInstrumentation : Instrumentation() {
         } finally { extractor.release() }
     }
 
-    private fun checkFile(file: File, report: StringBuilder) {
+    private fun checkFile(file: File, report: StringBuilder, expectedVideo: Int, expectedAudio: Int) {
         val label = file.name
         report.appendLine("$label bytes=${file.length()} video=${describeTrack(file, MediaFormat.MIMETYPE_VIDEO_AVC)} audio=${describeTrack(file, MediaFormat.MIMETYPE_AUDIO_AAC)}")
         check(inspectMp4(file, true)) { "$label strict extractor validation failed" }
+        val declared = checkNotNull(declaredMp4Tails(file))
+        check(declared[MediaFormat.MIMETYPE_VIDEO_AVC]?.count == expectedVideo)
+        check(declared[MediaFormat.MIMETYPE_AUDIO_AAC]?.count == expectedAudio)
+        check(describeTrack(file, MediaFormat.MIMETYPE_VIDEO_AVC).count == expectedVideo)
+        check(describeTrack(file, MediaFormat.MIMETYPE_AUDIO_AAC).count == expectedAudio)
         val video = decodeTrack(file, MediaFormat.MIMETYPE_VIDEO_AVC)
-        check(video > 0) { "$label AVC decode returned no samples" }
+        check(video == expectedVideo) { "$label AVC decoded $video expected $expectedVideo" }
         val audio = decodeTrack(file, MediaFormat.MIMETYPE_AUDIO_AAC)
-        check(audio > 0) { "$label AAC decode returned no samples" }
+        check(audio == expectedAudio) { "$label AAC decoded $audio expected $expectedAudio" }
         report.appendLine("PASS $label strict validation and decoder EOS video=$video audio=$audio")
     }
 
+    private data class Recorded(val file: File, val video: Int, val audio: Int)
     private suspend fun record(root: File, name: String, collision: Boolean,
-        cameraConfirmed: Boolean = true, micConfirmed: Boolean = true): File {
+        cameraConfirmed: Boolean = true, micConfirmed: Boolean = true): Recorded {
         val size = MediaSize(320, 240)
         val encoder = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
             .filter { it.isEncoder && it.isHardwareAccelerated }
@@ -176,7 +190,7 @@ class R2MediaInstrumentation : Instrumentation() {
                     check(runCatching { capture.drain() }.isFailure) { "Writer not sealed" }
                     // Diagnostic actually closes GL before cleanup. Production
                     // must quarantine the recorder when camera close is unknown.
-                    return target
+                    return Recorded(target, Math.toIntExact(capture.videoPts.count), Math.toIntExact(capture.audioPts.count))
                 }
             }
             repeat(20) { capture.drain(); delay(5) }
@@ -185,12 +199,12 @@ class R2MediaInstrumentation : Instrumentation() {
             if (!collision) {
                 check(capture.finish() == target)
                 check(capture.finalizationIssue == MediaEnd.ENCODER_ERROR)
-                return target
+                return Recorded(target, Math.toIntExact(capture.videoPts.count), Math.toIntExact(capture.audioPts.count))
             }
             val failure = runCatching { capture.finish() }.exceptionOrNull()
             check(failure is java.io.IOException) { "Expected rename collision, got $failure" }
             check(target.readText() == "existing destination")
-            return root.listFiles()!!.single { it.name.endsWith(".mp4.partial") }
+            return Recorded(root.listFiles()!!.single { it.name.endsWith(".mp4.partial") }, Math.toIntExact(capture.videoPts.count), Math.toIntExact(capture.audioPts.count))
         } finally { check(capture.closeAndConfirm()) { "Codec release unconfirmed" } }
     }
 

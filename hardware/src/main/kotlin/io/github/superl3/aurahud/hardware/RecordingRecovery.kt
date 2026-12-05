@@ -71,6 +71,7 @@ internal fun inspectMp4(file: File, audioRequired: Boolean = false,
         extractor.setDataSource(file.absolutePath)
         var video = false
         var audio = false
+        var declared: Map<String, DeclaredTrackTail>? = null
         for (i in 0 until extractor.trackCount) {
             val format = extractor.getTrackFormat(i)
             val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
@@ -80,10 +81,14 @@ internal fun inspectMp4(file: File, audioRequired: Boolean = false,
             extractor.selectTrack(i)
             try {
                 extractor.seekTo(0, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+                // Reuse a bounded sample buffer across a track's tail scan.
+                var buffer = ByteBuffer.allocate(0)
                 fun readable(): Boolean {
                     val size = extractor.sampleSize
                     if (size <= 0 || size > 8L * 1024 * 1024 || extractor.sampleTrackIndex != i) return false
-                    return extractor.readSampleData(ByteBuffer.allocate(size.toInt()), 0) == size.toInt()
+                    if (buffer.capacity() < size.toInt()) buffer = ByteBuffer.allocate(size.toInt())
+                    buffer.clear()
+                    return extractor.readSampleData(buffer, 0) == size.toInt()
                 }
                 if (!readable() || (isVideo && extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC == 0))
                     return false
@@ -117,6 +122,8 @@ internal fun inspectMp4(file: File, audioRequired: Boolean = false,
                         MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
                     var previous: Long? = null
                     var last: Long? = null
+                    var lastSize = 0L
+                    val expected = (declared ?: (declaredMp4Tails(file) ?: return false).also { declared = it })[mime] ?: return false
                     var reachedEnd = false
                     for (sample in 0 until 1024) {
                         val pts = extractor.sampleTime
@@ -124,13 +131,14 @@ internal fun inspectMp4(file: File, audioRequired: Boolean = false,
                             return false
                         previous = last
                         last = pts
+                        lastSize = extractor.sampleSize
                         if (!extractor.advance()) {
                             reachedEnd = extractor.sampleTrackIndex == -1 && extractor.sampleTime == -1L
                             break
                         }
                     }
-                    if (!unknownSpanTailMatches(first, tail, previous, last ?: return false, reachedEnd))
-                        return false
+                    if (!unknownSpanTailMatches(first, tail, previous, last ?: return false, reachedEnd) ||
+                        !expected.matches(first, last, lastSize)) return false
                 }
                 if (isVideo) video = true else audio = true
             } finally { extractor.unselectTrack(i) }
@@ -234,7 +242,9 @@ internal fun recoverPartials(dir: File, now: Long,
                 inspected++
                 val valid = mp4Structure(file) == Mp4Structure.COMPLETE &&
                     runCatching { validate(file) }.getOrDefault(false)
-                if (cancelled() || System.nanoTime() >= deadline) { limited = true; break }
+                // Finish classifying the one already inspected file while the worker
+                // still holds CameraOwnership, even if the caller timed out. Never
+                // enter another inspection once the budget/cancellation is reached.
                 val suffix = if (valid) ".recovered" else ".retained"
                 val base = file.name.removePrefix(".").removeSuffix(".mp4.partial")
                 val preferred = File(dir, "$base.mp4$suffix")
@@ -247,6 +257,7 @@ internal fun recoverPartials(dir: File, now: Long,
                     // Do not rename to an alternate path or delete on collision.
                     failed = true
                 }
+                if (cancelled() || System.nanoTime() >= deadline) { limited = true; break }
             }
         }
     } catch (_: Exception) { failed = true }

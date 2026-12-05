@@ -120,6 +120,7 @@ class R2CompositionRegressionTest {
     }
     @Test fun capturePolicyDistinguishesPermissionAndNotificationFailure() {
         val req=io.github.superl3.aurahud.hardware.MediaCaptureRequest(recordingFile=java.io.File(activity.filesDir,"test.mp4"))
+        MediaCaptureService.ensureCaptureChannel(activity)
         assertNull(ProcessMedia.capturePolicyEnd(activity,req))
         shadowOf(app).denyPermissions(Manifest.permission.CAMERA)
         assertEquals(io.github.superl3.aurahud.hardware.MediaEnd.PERMISSION_REQUIRED,ProcessMedia.capturePolicyEnd(activity,req))
@@ -127,6 +128,16 @@ class R2CompositionRegressionTest {
         manager.deleteNotificationChannel(MediaCaptureService.CHANNEL)
         manager.createNotificationChannel(NotificationChannel(MediaCaptureService.CHANNEL,"disabled",NotificationManager.IMPORTANCE_NONE))
         assertEquals(io.github.superl3.aurahud.hardware.MediaEnd.POLICY_STOP,ProcessMedia.capturePolicyEnd(activity,req))
+    }
+    @Test fun runtimePolicyNeverRecreatesMissingNotificationChannel() {
+        val req=io.github.superl3.aurahud.hardware.MediaCaptureRequest(recordingFile=java.io.File(activity.filesDir,"test.mp4"))
+        MediaCaptureService.ensureCaptureChannel(activity)
+        assertNull(ProcessMedia.capturePolicyEnd(activity,req))
+        manager.deleteNotificationChannel(MediaCaptureService.CHANNEL)
+        repeat(4) {
+            assertEquals(io.github.superl3.aurahud.hardware.MediaEnd.POLICY_STOP,ProcessMedia.capturePolicyEnd(activity,req))
+            assertNull(manager.getNotificationChannel(MediaCaptureService.CHANNEL))
+        }
     }
     @Test fun exactPreviewLossCannotRearmOrUsePendingKey() {
         val gate=ToolPresentationGate<String>()
