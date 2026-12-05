@@ -69,3 +69,38 @@ Both ADB paths wireless. No device install/permission changes/network switch
 or new physical pairing attempt in N so far. Old 0.5 failure not reproduced;
 do not claim D01-D10 or Internet success. S7 still owns existing device trial.
 Reserve both devices and obtain independent ADB/recovery before D02/D04.
+
+## N2 / physical Wi-Fi recovery candidate
+
+Read-only device continuation (2026-12-05): USB Puck transport restored. Both
+installed N0 APK SHA256 matched 557e400 candidate; Puck secure N screen showed
+saved profile present, exact private Wi-Fi not joined, AUH3 DISCONNECTED.
+Puck WifiConfigManager had old bridge and new PB3 (8-hex SSID suffix) saved
+network entries. Both reported hasEverConnected=true and
+NETWORK_SELECTION_DISABLED_NO_INTERNET_PERMANENT, one no-Internet report each.
+This directly identifies a saved-network selection blocker, not proof of
+every earlier association or TLS failure. Phone locked and group/relay off.
+
+Add explicit Android WifiNetworkSpecifier local-only request for AuraHUD,
+owner/generation-scoped to existing PuckCompanionTransport. No global routing,
+saved-network toggles, credentials in logs, or permission bypass. A pending
+request never uses unrelated LAN; callback-selected network needs Wi-Fi
+identity, IPv4 and on-link host. Release on explicit action, profile change,
+forget or transport owner close. Existing saved system Wi-Fi remains separate.
+System-wide VPN is deliberately not enabled on this experimental app-scoped
+route; test device-specific ownership and routing before expanding it.
+Android reference:
+https://developer.android.com/develop/connectivity/wifi/wifi-bootstrap
+Physical validation pending. This is a source candidate, not a measured fix.
+
+N0 physical continuation: phone group created with Internet relay disabled;
+selected-bond RFCOMM completed on both screens, Puck saved profile and system
+Wi-Fi. Manually selected exact PB3 in Android settings. Puck reported exact
+Wi-Fi joined and both devices had same-subnet IPv4; bidirectional ICMP and
+shell source-bound TCP connect to the live registered AuraHUD port succeeded.
+AUH3 remained CONNECTING on both, including a renewed offer while already
+joined. No app TCP session established in observations. Shell TCP is not
+app-UID reachability or TLS proof. Do not infer the precise discovery failure
+without runtime phase evidence. Add sanitized discovery RX/accepted and TX
+counts, host/route failure codes, and phone TCP/TLS/AUH3 stage to N2 UI.
+No user messages, credentials, API request, or external upload.

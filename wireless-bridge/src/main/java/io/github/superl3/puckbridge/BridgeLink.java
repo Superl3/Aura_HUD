@@ -17,6 +17,23 @@ public final class BridgeLink {
     private BridgeLink() {}
     private static PairingProfile cached;
     private static boolean loaded;
+    private static final PrivateWifiRequest privateWifi=new PrivateWifiRequest();
+    public static synchronized void requestPrivateWifi(Context c,Object owner){
+        PairingProfile p=profile(c);
+        if(p==null)throw new IllegalStateException("No private profile");
+        if(vpnRunning(c))throw new IllegalStateException("Stop VPN first");
+        privateWifi.start(c,p,owner);
+    }
+    public static void releasePrivateWifi(Object owner){privateWifi.release(owner);}
+    public static boolean privateWifiRequested(){return privateWifi.active();}
+    public static String privateWifiStatus(){return privateWifi.status();}
+    public static Network privateWifiNetwork(Context c){return privateWifi.readyNetwork(profile(c));}
+    private static volatile String announcement="IDLE";
+    private static final java.util.concurrent.atomic.AtomicLong announced=new java.util.concurrent.atomic.AtomicLong();
+    public static String puckDiscoveryStatus(){return announcement+" / sent="+announced.get();}
+    public static String phoneDiscoveryStatus(){
+        Rendezvous r=BridgeService.rendezvous;return r==null?"OFF":r.diagnostics();
+    }
     public static boolean phoneRunning(){return BridgeService.running;}
     public static boolean phoneLocalReady(){return BridgeService.running && BridgeService.wifiReady && !BridgeService.pairingCode.isEmpty();}
     public static boolean phoneInternetRequested(){return BridgeService.internetRequested;}
@@ -44,18 +61,24 @@ public final class BridgeLink {
     }
     public static void announce(Context c,Network n,Inet4Address local,String name,int port){
         PairingProfile p=profile(c);
-        if(p==null||!matchesWifi(c,n))return;
+        if(p==null){announcement="NO_PROFILE";return;}
+        if(!matchesWifi(c,n)){announcement="NOT_PRIVATE_NETWORK";return;}
         try{
-            Inet4Address host=WifiIdentity.currentHost(c,n,p);
-            if(host!=null)Rendezvous.announce(n,local,host.getHostAddress(),name,port);
-        }catch(Exception ignored){}
+            Inet4Address host=privateWifi.host(n,p);
+            if(host==null)host=WifiIdentity.currentHost(c,n,p);
+            if(host==null){announcement="NO_UNAMBIGUOUS_HOST";return;}
+            if(Rendezvous.announce(n,local,host.getHostAddress(),name,port)){
+                announced.incrementAndGet();announcement="SENT";
+            }else announcement="ON_LINK_CHECK_FAILED";
+        }catch(java.io.IOException e){announcement="SEND_IO_FAILED";}
+        catch(RuntimeException e){announcement="SEND_POLICY_FAILED";}
     }
     public static boolean hasProfile(Context c){return profile(c)!=null;}
     public static synchronized void saveProfile(Context c,String code)throws Exception {
         PairingProfile next=PairingProfile.parse(code);
         if(!next.modern())throw new IllegalArgumentException("Old profile");
         if(vpnRunning(c))throw new IllegalStateException("Stop VPN first");
-        PairingProfile.save(c,"puck",next);cached=next;loaded=true;
+        PairingProfile.save(c,"puck",next);privateWifi.reset();cached=next;loaded=true;
     }
     public static void resetPhoneProfile(Context c){
         if(phoneRunning())throw new IllegalStateException("Stop local group first");
@@ -63,7 +86,7 @@ public final class BridgeLink {
     }
     public static synchronized void forgetProfile(Context c){
         if(vpnRunning(c))throw new IllegalStateException("Stop VPN first");
-        PairingProfile.forget(c,"puck");cached=null;loaded=true;
+        PairingProfile.forget(c,"puck");privateWifi.reset();cached=null;loaded=true;
     }
     private static synchronized PairingProfile profile(Context c){
         if(loaded)return cached;
@@ -73,11 +96,11 @@ public final class BridgeLink {
     public static boolean matchesWifi(Context c,Network n){
         PairingProfile p=profile(c);
         ConnectivityManager cm=c.getSystemService(ConnectivityManager.class);
-        return p!=null && cm!=null && WifiIdentity.matches(c,n,cm.getNetworkCapabilities(n),p.ssid);
+        return p!=null && (n.equals(privateWifi.readyNetwork(p)) || (cm!=null && WifiIdentity.matches(c,n,cm.getNetworkCapabilities(n),p.ssid)));
     }
     public static boolean joined(Context c){
         PairingProfile p=profile(c);
-        return p!=null && WifiIdentity.joined(c,p.ssid);
+        return p!=null && (privateWifi.readyNetwork(p)!=null || (!privateWifi.active()&&WifiIdentity.joined(c,p.ssid)));
     }
     /** Called only after an explicit local user action, in a FLAG_SECURE dialog. */
     public static String manualWifi(Context c){
@@ -102,7 +125,7 @@ public final class BridgeLink {
     public static boolean approvedPeer(Context c,InetAddress peer){
         PairingProfile p=profile(c);
         ConnectivityManager cm=c.getSystemService(ConnectivityManager.class);
-        if(p==null||peer==null||cm==null)return false;
+        if(p==null||peer==null||cm==null||privateWifi.active())return false;
         int matches=0;
         for(Network n:cm.getAllNetworks())if(peer.equals(WifiIdentity.currentHost(c,n,p)))matches++;
         return matches==1;

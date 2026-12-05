@@ -19,6 +19,9 @@ internal object PhoneLink {
     private val status = MutableStateFlow(Status(ConnectionState.DISCONNECTED))
     val connection = status.asStateFlow()
     val state get() = status.value.connection
+    @Volatile var connectionStep = "IDLE"
+        private set
+    @Synchronized private fun step(token: Long, value: String) { if (lifetime == token) connectionStep = value }
     @Volatile var paired = false
         private set
     @Volatile private var lifetime = 0L
@@ -59,6 +62,7 @@ internal object PhoneLink {
         val ctx = context.applicationContext
         val token = ++lifetime
         status.value = Status(ConnectionState.CONNECTING)
+        connectionStep = "SEARCHING"
         worker = Thread {
             var code: PairCode? = null
             try {
@@ -75,6 +79,7 @@ internal object PhoneLink {
                         // They remain untrusted and are not persisted; every attempt repeats TLS pinning.
                         val groupHint = io.github.superl3.puckbridge.BridgeLink.hint(name(approved))
                         val discovered = groupHint?.let { LanEndpoint(name(approved), it.address, it.port) }
+                        step(token, if (groupHint != null) "GROUP_HINT" else "NSD_SEARCH")
                         val hints = listOfNotNull(discovered, lastEndpoint, manualHint).distinctBy { it.address to it.port }
                         val endpoints = sequence {
                             yieldAll(hints)
@@ -89,6 +94,7 @@ internal object PhoneLink {
                             var live: Session? = null
                             try {
                                 val source = groupHint?.takeIf { it.address == endpoint.address && it.port == endpoint.port }?.source
+                                step(token, "TCP_CONNECT")
                                 val secure = Lan.connect(ctx, endpoint, approved, source) { opening ->
                                     synchronized(this) {
                                         if (lifetime != token || policyVersion != policy) false
@@ -101,6 +107,7 @@ internal object PhoneLink {
                                     active = secure
                                 }
                                 // All DNS-SD candidates are untrusted. No secret sent before pin verification.
+                                step(token, "TLS_AUTH")
                                 val (input, output) = Tls.authenticatePhone(secure, approved, auxiliaryProtocol = true)
                                 val authenticated = synchronized(this) {
                                     if (lifetime != token || policyVersion != policy || active !== secure || !allowed())
@@ -110,6 +117,7 @@ internal object PhoneLink {
                                     Session(secure).also {
                                         session = it
                                         status.value = Status(ConnectionState.CONNECTED, it.generation)
+                                        connectionStep = "AUTHENTICATED"
                                     }
                                 }
                                 live = authenticated
@@ -136,6 +144,7 @@ internal object PhoneLink {
                                     }
                                 }.run()
                             } catch (_: Exception) {
+                                step(token, if (socket == null) "TCP_OR_ROUTE_FAILED" else "TLS_OR_SESSION_FAILED")
                                 // Wrong pin/secret, stale epoch, timeout or broken link. Try next hint.
                             } finally {
                                 runCatching { socket?.close() }

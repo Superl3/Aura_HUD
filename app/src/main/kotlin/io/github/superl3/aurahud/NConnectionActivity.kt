@@ -78,7 +78,8 @@ class NConnectionActivity : ComponentActivity() {
             if(ControlsExchange.lookup(token)?.phone!==transport){finish();return}
             status.text=t("Saved Wi-Fi profile: ", "저장된 Wi-Fi 연결 정보: ")+(if(BridgeLink.hasProfile(this@NConnectionActivity))t("yes", "있음")else t("no", "없음"))+
                 "\n"+t("Exact Wi-Fi joined: ", "전용 Wi-Fi 연결: ")+(if(BridgeLink.joined(this@NConnectionActivity))t("yes", "연결됨")else t("not confirmed", "미확인"))+
-                "\nAUH3: "+transport.authenticatedState.value.connection.name
+                "\n"+t("App-only Wi-Fi: ", "앱 전용 Wi-Fi: ")+BridgeLink.privateWifiStatus()+
+                "\nDiscovery: "+BridgeLink.puckDiscoveryStatus()+"\nAUH3: "+transport.authenticatedState.value.connection.name
             if(!BridgeLink.vpnRunning(this@NConnectionActivity))vpnDetail.text=t("VPN not running. Internet is not verified.", "VPN 꺼짐. 인터넷 연결은 검증되지 않았습니다.")
             handler.postDelayed(this,1000)
         }
@@ -97,6 +98,16 @@ class NConnectionActivity : ComponentActivity() {
         ui.button(local,t("Pair / Puck connects", "페어링 · Puck 연결")){pair(false)}
         ui.button(local,t("Reverse / Puck listens", "역방향 · Puck 대기")){pair(true)}
         ui.button(local,t("Cancel pairing", "페어링 취소")){cancelExchange(true);message(t("Cancelled", "취소됨"))}
+        ui.button(local,t("Connect private Wi-Fi (app only)", "전용 Wi-Fi 직접 연결 (앱 전용)")){
+            withPermissions(wifiPermissions()){
+                val result=transport.requestPrivateWifi()
+                message(if(result is ProviderResult.Success)t("Approve Android local Wi-Fi. If the offer expired, re-pair.", "Android 로컬 Wi-Fi 연결을 승인하세요. 인증 시간이 초과되면 다시 페어링하세요.")
+                    else t("Direct Wi-Fi unavailable. Disconnect existing AuraHUD/VPN or use saved Wi-Fi.", "직접 Wi-Fi 연결 불가. 기존 AuraHUD/VPN 연결을 종료하거나 저장된 Wi-Fi를 이용하세요."))
+            }
+        }
+        ui.button(local,t("Release app-only Wi-Fi", "앱 전용 Wi-Fi 종료")){
+            cancelExchange(true);scope.launch{transport.releasePrivateWifi();message(t("App Wi-Fi request released","앱 전용 Wi-Fi 요청 종료"))}
+        }
         ui.button(local,t("Save private Wi-Fi", "전용 Wi-Fi 저장")){withPermissions(wifiPermissions()){saveNetwork()}}
         ui.button(local,t("Open Wi-Fi settings", "Wi-Fi 설정 열기")){open(Settings.ACTION_WIFI_SETTINGS)}
         ui.button(local,t("Connect saved phone", "저장된 스마트폰 연결")){
@@ -209,6 +220,9 @@ class NConnectionActivity : ComponentActivity() {
         }.onFailure{wifiPending=false;message(t("Wi-Fi save unavailable. Re-pair or use Wi-Fi settings.", "Wi-Fi 저장 불가. 다시 페어링하거나 Wi-Fi 설정을 이용하세요."))}
     }
     private fun requestVpn(){
+        if(BridgeLink.privateWifiRequested()){
+            message(t("VPN over app-only Wi-Fi is not verified. Release it and use the saved system Wi-Fi for VPN.", "앱 전용 Wi-Fi의 VPN은 미검증입니다. 해당 연결을 종료하고 시스템에 저장된 Wi-Fi를 이용하세요."));return
+        }
         if(!BridgeLink.nativeAvailable()){message(t("Native VPN engine unavailable in this build", "이 빌드에는 네이티브 VPN 엔진이 없습니다"));return}
         if(!BridgeLink.joined(this)){message(t("Join the exact private Wi-Fi first", "전용 Wi-Fi를 먼저 연결하세요"));return}
         if(BridgeLink.vpnRunning(this))return

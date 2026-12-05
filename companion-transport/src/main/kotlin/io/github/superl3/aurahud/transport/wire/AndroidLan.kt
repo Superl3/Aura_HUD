@@ -136,7 +136,12 @@ internal fun orderCandidates(candidates: List<LanEndpoint>, hint: String?): List
 internal object Lan {
     fun wifi(context: Context): Pair<Network, Inet4Address>? {
         val manager = context.getSystemService(ConnectivityManager::class.java) ?: return null
-        val candidates = manager.allNetworks.filter { network ->
+        val requested = io.github.superl3.puckbridge.BridgeLink.privateWifiNetwork(context)
+        // An explicit direct request is local-only. Do not fall back to home Wi-Fi while
+        // waiting for the exact group. The Network object also covers secondary STA.
+        val visible = if (io.github.superl3.puckbridge.BridgeLink.privateWifiRequested()) listOfNotNull(requested)
+            else manager.allNetworks.toList()
+        val candidates = visible.filter { network ->
             val caps = manager.getNetworkCapabilities(network)
             caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true &&
                 !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)

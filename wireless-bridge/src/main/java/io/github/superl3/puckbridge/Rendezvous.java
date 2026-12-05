@@ -7,6 +7,7 @@ import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 /** Untrusted endpoint hints bound to the exact private group address, then AUH3 pinned TLS. */
 final class Rendezvous implements AutoCloseable {
@@ -27,6 +28,8 @@ final class Rendezvous implements AutoCloseable {
     }
     private final DatagramSocket socket;
     private final Inet4Address local;
+    private final AtomicLong received=new AtomicLong(),accepted=new AtomicLong();
+    String diagnostics(){return "rx="+received.get()+", accepted="+accepted.get();}
     private final ConcurrentHashMap<String,Hint> hints=new ConcurrentHashMap<>();
     Rendezvous(Inet4Address local)throws IOException {
         this.local=local; socket=new DatagramSocket(null);
@@ -38,14 +41,14 @@ final class Rendezvous implements AutoCloseable {
         byte[] b=new byte[64];
         while(!socket.isClosed()){
             try{
-                DatagramPacket p=new DatagramPacket(b,b.length);socket.receive(p);
+                DatagramPacket p=new DatagramPacket(b,b.length);socket.receive(p);received.incrementAndGet();
                 if(!(p.getAddress() instanceof Inet4Address)||!PairingProfile.privateIpv4(p.getAddress().getHostAddress())||p.getAddress().equals(local))continue;
                 String[] parts=parse(new String(p.getData(),0,p.getLength(),StandardCharsets.US_ASCII));
                 if(parts==null||!onLink(local,(Inet4Address)p.getAddress()))continue;
                 long now=SystemClock.elapsedRealtime();
                 hints.entrySet().removeIf(e->e.getValue().expiry<=now);
                 if(hints.size()>=16&&!hints.containsKey(parts[1]))continue;
-                hints.put(parts[1],new Hint((Inet4Address)p.getAddress(),local,Integer.parseInt(parts[2]),now+TTL));
+                hints.put(parts[1],new Hint((Inet4Address)p.getAddress(),local,Integer.parseInt(parts[2]),now+TTL));accepted.incrementAndGet();
             }catch(IOException|RuntimeException e){if(socket.isClosed())return;}
         }
     }
@@ -62,14 +65,15 @@ final class Rendezvous implements AutoCloseable {
         }return false;
     }
     Hint hint(String name){Hint h=hints.get(name);return h!=null&&h.expiry>SystemClock.elapsedRealtime()?h:null;}
-    static void announce(Network network,Inet4Address local,String host,String name,int port)throws IOException {
-        if(!PairingProfile.privateIpv4(host))return;
+    static boolean announce(Network network,Inet4Address local,String host,String name,int port)throws IOException {
+        if(!PairingProfile.privateIpv4(host))return false;
         InetAddress target=InetAddress.getByName(host);
-        if(!(target instanceof Inet4Address)||!onLink(local,(Inet4Address)target))return;
+        if(!(target instanceof Inet4Address)||!onLink(local,(Inet4Address)target))return false;
         byte[] bytes=encode(name,port).getBytes(StandardCharsets.US_ASCII);
         try(DatagramSocket s=new DatagramSocket(null)){
             network.bindSocket(s);s.bind(new InetSocketAddress(local,0));
             s.send(new DatagramPacket(bytes,bytes.length,target,PORT));
+            return true;
         }
     }
     @Override public void close(){socket.close();hints.clear();}

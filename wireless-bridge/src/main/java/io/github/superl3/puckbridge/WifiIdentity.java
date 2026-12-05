@@ -63,7 +63,12 @@ final class WifiIdentity {
         try{
             ConnectivityManager cm=ctx.getSystemService(ConnectivityManager.class);
             if(cm==null||!matches(ctx,network,cm.getNetworkCapabilities(network),profile.ssid))return null;
-            LinkProperties lp=cm.getLinkProperties(network);if(lp==null)return null;
+            return hostFromLinks(cm.getLinkProperties(network),profile);
+        }catch(Exception e){return null;}
+    }
+    static Inet4Address hostFromLinks(LinkProperties lp,PairingProfile profile){
+        try{
+            if(lp==null||profile==null)return null;
             InetAddress dhcp=android.os.Build.VERSION.SDK_INT>=30?lp.getDhcpServerAddress():null;
             List<InetAddress> gateways=new ArrayList<>();
             for(RouteInfo route:lp.getRoutes())if(route.isDefaultRoute()&&route.hasGateway())gateways.add(route.getGateway());

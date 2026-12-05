@@ -48,7 +48,7 @@ class NConnectionActivity : ComponentActivity() {
     private val refresh = object : Runnable {
         override fun run() {
             if (!foreground) return
-            status.text = BridgeLink.phoneStatus() + "\nAUH3: " + PhoneLink.state.name +
+            status.text = BridgeLink.phoneStatus() + "\nDiscovery: " + BridgeLink.phoneDiscoveryStatus() + "\nAUH3: " + PhoneLink.state.name + " / " + PhoneLink.connectionStep +
                 "\n" + t("Pairing: ", "페어링: ") + if (PhoneLink.saved(this@NConnectionActivity)) t("saved", "저장됨") else t("not saved", "미등록")
             start.text = if (BridgeLink.phoneRunning()) t("Stop local connection", "로컬 연결 종료") else t("Start local connection", "로컬 연결 시작")
             internet.text = if (BridgeLink.phoneInternetRequested()) t("Stop Internet sharing only", "인터넷 공유만 종료") else t("Enable Internet sharing", "인터넷 공유 시작")
