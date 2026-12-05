@@ -17,6 +17,8 @@
 #include <array>
 #include <limits>
 #include "TrackingPolicy.h"
+#include "JointAbi.h"
+#include "FrameMetrics.h"
 
 #define LOG(...) __android_log_print(ANDROID_LOG_INFO, "AuraHudNative", __VA_ARGS__)
 namespace {
@@ -87,6 +89,7 @@ struct Resources {
     }
 };
 #include "NativeTracking.h"
+#include "RuntimeInventory.h"
 // Upload only on content revision. The last released image can be submitted
 // repeatedly until another image is acquired and released.
 void upload(Resources& r, const std::vector<XrSwapchainImageOpenGLESKHR>& images,
@@ -132,6 +135,9 @@ int render(JNIEnv* env, jobject activity, std::int64_t token, jobject callbacks,
     XR(xrEnumerateInstanceExtensionProperties(nullptr, 0, &count, nullptr));
     std::vector<XrExtensionProperties> props(count, {XR_TYPE_EXTENSION_PROPERTIES});
     XR(xrEnumerateInstanceExtensionProperties(nullptr, count, &count, props.data()));
+    props.resize(count);
+    LOG("XR_CAP EXTENSION_COUNT %u",count);
+    for (const auto& p:props) LOG("XR_CAP EXT %s %u",p.extensionName,p.extensionVersion);
     auto hasExtension=[&](const char* ext) {
         return std::any_of(props.begin(),props.end(),[&](const auto& p) {
             return std::strcmp(p.extensionName,ext)==0;
@@ -142,6 +148,7 @@ int render(JNIEnv* env, jobject activity, std::int64_t token, jobject callbacks,
     for (const auto* ext:extensions) require(hasExtension(ext),"required OpenXR extension");
     const bool handExtension=hasExtension(XR_EXT_HAND_TRACKING_EXTENSION_NAME);
     if (handExtension) extensions.push_back(XR_EXT_HAND_TRACKING_EXTENSION_NAME);
+    for (const auto* ext:extensions) LOG("XR_CAP ENABLED %s",ext);
     XrInstanceCreateInfoAndroidKHR ai{XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR};
     ai.applicationVM = vm; ai.applicationActivity = activity;
     XrInstanceCreateInfo ci{XR_TYPE_INSTANCE_CREATE_INFO};
@@ -160,6 +167,12 @@ int render(JNIEnv* env, jobject activity, std::int64_t token, jobject callbacks,
     XrSystemProperties system{XR_TYPE_SYSTEM_PROPERTIES};
     if (handExtension) system.next=&handProperties;
     XR(xrGetSystemProperties(r.instance, sys, &system));
+    LOG("XR_CAP SYSTEM vendor=%u name=%s maxLayerCount=%u maxSwapchain=%ux%u position=%u orientation=%u hands=%u",
+        system.vendorId,system.systemName,system.graphicsProperties.maxLayerCount,
+        system.graphicsProperties.maxSwapchainImageWidth,system.graphicsProperties.maxSwapchainImageHeight,
+        system.trackingProperties.positionTracking,system.trackingProperties.orientationTracking,
+        handProperties.supportsHandTracking);
+    logCoreInventory(r.instance,sys);
     require(system.graphicsProperties.maxLayerCount >= 1 &&
             system.graphicsProperties.maxSwapchainImageWidth >= hud::width &&
             system.graphicsProperties.maxSwapchainImageHeight >= hud::height,
@@ -169,6 +182,8 @@ int render(JNIEnv* env, jobject activity, std::int64_t token, jobject callbacks,
     XR(xrEnumerateEnvironmentBlendModes(r.instance, sys, viewConfig, 0, &count, nullptr));
     std::vector<XrEnvironmentBlendMode> modes(count);
     XR(xrEnumerateEnvironmentBlendModes(r.instance, sys, viewConfig, count, &count, modes.data()));
+    modes.resize(count);
+    for (auto mode:modes) LOG("XR_CAP BLEND %d",static_cast<int>(mode));
     auto has = [&](XrEnvironmentBlendMode m) {
         return std::find(modes.begin(), modes.end(), m) != modes.end();
     };
@@ -222,11 +237,14 @@ int render(JNIEnv* env, jobject activity, std::int64_t token, jobject callbacks,
     XR(xrEnumerateSwapchainFormats(r.session,0,&count,nullptr));
     std::vector<int64_t> formats(count);
     XR(xrEnumerateSwapchainFormats(r.session,count,&count,formats.data()));
+    formats.resize(count);
+    for (auto f:formats) LOG("XR_CAP FORMAT 0x%llx",static_cast<unsigned long long>(f));
     int64_t format = 0;
     for (auto f : {GL_RGBA8, GL_SRGB8_ALPHA8}) {
         if (std::find(formats.begin(),formats.end(),f) != formats.end()) { format=f; break; }
     }
     require(format != 0, "no RGBA swapchain format");
+    LOG("XR_CAP FORMAT_SELECTED 0x%llx",static_cast<unsigned long long>(format));
     XrSwapchainCreateInfo sw{XR_TYPE_SWAPCHAIN_CREATE_INFO};
     sw.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT |
                     XR_SWAPCHAIN_USAGE_SAMPLED_BIT | XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT;
@@ -238,6 +256,8 @@ int render(JNIEnv* env, jobject activity, std::int64_t token, jobject callbacks,
     std::vector<XrSwapchainImageOpenGLESKHR> images(count,{XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR});
     XR(xrEnumerateSwapchainImages(r.swap,count,&count,
                                  reinterpret_cast<XrSwapchainImageBaseHeader*>(images.data())));
+    images.resize(count);
+    LOG("XR_CAP SWAPCHAIN images=%u width=%d height=%d",count,hud::width,hud::height);
     XrCompositionLayerQuad quad{XR_TYPE_COMPOSITION_LAYER_QUAD};
     quad.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
     quad.space=r.view; quad.eyeVisibility=XR_EYE_VISIBILITY_BOTH;
@@ -245,7 +265,22 @@ int render(JNIEnv* env, jobject activity, std::int64_t token, jobject callbacks,
     quad.subImage.imageRect.extent={hud::width,hud::height};
     quad.pose.orientation.w=1;
     std::uint64_t uploaded=0, frames=0, layers=0, uploads=0;
-    bool exitSent=false, focused=false, runtimeLost=false;
+    bool exitSent=false, focused=false, visible=false, runtimeLost=false;
+    hud::FrameMetrics metrics;
+    auto elapsedNs=[](Clock::time_point from) {
+        return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            Clock::now()-from).count());
+    };
+    auto report=[&]() {
+        if (!metrics.frames) return;
+        using U=unsigned long long;
+        LOG("XR_PERF frames=%llu layers=%llu skipped=%llu focused=%llu uploads=%llu period_us=%llu wait_us=%llu begin_us=%llu track_us=%llu track_max_us=%llu upload_us=%llu upload_max_us=%llu end_us=%llu end_max_us=%llu",
+            U(metrics.frames),U(metrics.rendered),U(metrics.skipped),U(metrics.focused),U(metrics.uploads),
+            U(metrics.period.meanUs()),U(metrics.wait.meanUs()),U(metrics.begin.meanUs()),
+            U(metrics.tracking.meanUs()),U(metrics.tracking.maxUs()),U(metrics.upload.meanUs()),
+            U(metrics.upload.maxUs()),U(metrics.end.meanUs()),U(metrics.end.maxUs()));
+        metrics={};
+    };
     auto started=Clock::now(), exitDeadline=started;
     LOG("SESSION_READY_FOR_EVENTS");
     while (true) {
@@ -260,6 +295,7 @@ int render(JNIEnv* env, jobject activity, std::int64_t token, jobject callbacks,
                     const bool nowFocused=change->state==XR_SESSION_STATE_FOCUSED;
                     if (focused && !nowFocused) tracking.suspend();
                     focused=nowFocused;
+                    visible=nowFocused || change->state==XR_SESSION_STATE_VISIBLE;
                     if (change->state == XR_SESSION_STATE_READY && !r.running) {
                         if (!mailbox.active(token)) { done=true; break; }
                         XrSessionBeginInfo begin{XR_TYPE_SESSION_BEGIN_INFO};
@@ -306,26 +342,38 @@ int render(JNIEnv* env, jobject activity, std::int64_t token, jobject callbacks,
         }
         XrFrameWaitInfo wi{XR_TYPE_FRAME_WAIT_INFO};
         XrFrameState fs{XR_TYPE_FRAME_STATE};
+        auto phase=Clock::now();
         XR(xrWaitFrame(r.session,&wi,&fs));
+        metrics.wait.add(elapsedNs(phase));
         XrFrameBeginInfo fi{XR_TYPE_FRAME_BEGIN_INFO};
+        phase=Clock::now();
         XR(xrBeginFrame(r.session,&fi));
+        metrics.begin.add(elapsedNs(phase));
         ++frames;
         bool draw=false;
         bool failed=false;
+        const bool allowed=hud::maySubmit(fs.shouldRender,visible,exitSent);
         try {
             // Tracking is independent of HUD visibility; hidden still permits B's intentional
             // reveal gesture while focused. Layer itself remains in VIEW.
+            phase=Clock::now();
             tracking.sample(fs.predictedDisplayTime,focused,!exitSent && mailbox.active(token));
-            auto state=mailbox.read(token);
-            if (fs.shouldRender && !exitSent && hud::needsUpload(state,uploaded)) {
-                upload(r,images,*state.pixels);
-                uploaded=state.revision; ++uploads;
+            metrics.tracking.add(elapsedNs(phase));
+            if (allowed) {
+                auto state=mailbox.read(token);
+                if (hud::needsUpload(state,uploaded)) {
+                    phase=Clock::now();
+                    upload(r,images,*state.pixels);
+                    metrics.upload.add(elapsedNs(phase));
+                    ++metrics.uploads;
+                    uploaded=state.revision; ++uploads;
+                    // A slow upload may race with hide or replacement. Re-read.
+                    state=mailbox.read(token);
+                }
+                draw=hud::submitLayer(true,false,state,uploaded);
+                quad.pose.position={0,state.y,-1.f};
+                quad.size={.40f*state.scale,.20f*state.scale};
             }
-            // Re-read just before submission to avoid presenting stale content after hide.
-            state=mailbox.read(token);
-            draw=hud::submitLayer(fs.shouldRender,exitSent,state,uploaded);
-            quad.pose.position={0,state.y,-1.f};
-            quad.size={.40f*state.scale,.20f*state.scale};
         } catch (const std::exception& e) {
             LOG("FRAME_FAILURE %s",e.what());
             failed=true;
@@ -337,10 +385,15 @@ int render(JNIEnv* env, jobject activity, std::int64_t token, jobject callbacks,
         end.environmentBlendMode=blend;
         end.layerCount=draw?1:0;
         end.layers=draw?&layer:nullptr;
+        phase=Clock::now();
         XR(xrEndFrame(r.session,&end));
+        metrics.end.add(elapsedNs(phase));
+        metrics.finish(draw,allowed,focused,fs.predictedDisplayPeriod);
+        if (metrics.reportDue()) report();
         if (draw) ++layers;
         if (failed) throw std::runtime_error("frame upload failed");
     }
+    report();
     LOG("END frames=%llu layers=%llu uploads=%llu",
         static_cast<unsigned long long>(frames),static_cast<unsigned long long>(layers),
         static_cast<unsigned long long>(uploads));
@@ -375,8 +428,8 @@ Java_io_github_superl3_aurahud_renderer_NativeBridge_publish(JNIEnv* env, jobjec
     try {
         if (!rgba) return mailbox.publish(token,nullptr);
         if (env->GetArrayLength(rgba) != static_cast<jsize>(hud::byteCount)) return JNI_FALSE;
-        if (!mailbox.active(token)) return JNI_FALSE;
-        auto data=std::make_shared<hud::Pixels>(hud::byteCount);
+        auto data=mailbox.acquireWritable(token);
+        if (!data) return JNI_FALSE;
         env->GetByteArrayRegion(rgba,0,static_cast<jsize>(data->size()),
                                 reinterpret_cast<jbyte*>(data->data()));
         if (env->ExceptionCheck()) return JNI_FALSE;
