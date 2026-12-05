@@ -32,7 +32,11 @@ internal data class Vec3(val x: Float, val y: Float, val z: Float) {
 }
 
 internal data class GestureGeometry(val strictIntent: Boolean, val relaxedIntent: Boolean,
-    val pinchMeters: Float, val anchor: Vec3)
+    val pinchMeters: Float, val anchor: Vec3,
+    val headOrigin: Vec3 = Vec3(0f,0f,0f),
+    val headForward: Vec3 = Vec3(0f,0f,-1f),
+    val headRight: Vec3 = Vec3(1f,0f,0f),
+    val wrist: WristGeometry? = null)
 
 /** All input poses are real same-frame tracked positions in LOCAL. Head direction is
  * a geometric proxy, never eye gaze. Palm normal is derived from anatomical joints,
@@ -68,14 +72,27 @@ internal object NaturalHandGeometry {
         val alignment=forward.dot(direction)
         val facing=normal.dot(direction*(-1f))
         val extension=fingers.minOf { (it-palm).dot(handUp) }
-        val center=(thumb+tip)*.5f-origin
-        val anchor=Vec3(center.dot(right),center.dot(up),center.dot(forward))
+        // Palm displacement is less sensitive to opening the thumb and index.
+        val anchor=Vec3(ray.dot(right),ray.dot(up),ray.dot(forward))
         val pinch=(thumb-tip).length()
         if (!anchor.finite() || !pinch.isFinite()) return null
+        val wristRay=wrist-origin
+        val wristDirection=wristRay.unit() ?: return null
+        val wristDistance=wristRay.length()
+        val wristAlignment=forward.dot(wristDirection)
+        // Dorsal/watch side faces the head, not the palm-launcher posture.
+        val dorsalFacing=normal.dot(wristDirection)
+        val wristAnchor=Vec3(wristRay.dot(right),wristRay.dot(up),wristRay.dot(forward))
+        val wristPose=WristGeometry(
+            strict=wristDistance in .23f.. .60f && wristAlignment>=.97f &&
+                dorsalFacing>=.72f && wristAlignment-alignment>=.008f && pinch>=.045f,
+            relaxed=wristDistance in .20f.. .70f && wristAlignment>=.94f &&
+                dorsalFacing>=.55f && wristAlignment-alignment>=.002f && pinch>=.035f,
+            anchor=wristAnchor,headOrigin=origin,headForward=forward,headRight=right)
         return GestureGeometry(
             distance in .25f.. .65f && alignment >= .87f && facing >= .65f && extension >= .035f,
             distance in .20f.. .75f && alignment >= .78f && facing >= .45f && extension >= .020f,
-            pinch,anchor)
+            pinch,anchor,origin,forward,right,wristPose)
     }
 }
 
@@ -85,7 +102,7 @@ internal object NaturalHandGeometry {
 internal class NaturalGestureDetector(private val config: PinchConfig) {
     private data class Hand(var phase: NaturalGesturePhase = NaturalGesturePhase.UNAVAILABLE,
         var since: Long? = null, var armed: Boolean = false)
-    private data class Press(val side: HandSide, val start: Vec3, val since: Long,
+    private data class Press(val side: HandSide, val start: GestureGeometry, val since: Long,
         var maxDrift: Float = 0f, var orthogonal: Float = 0f,
         var closedDwell: Boolean = false)
     private val hands=HandSide.entries.associateWith { Hand() }
@@ -130,7 +147,11 @@ internal class NaturalGestureDetector(private val config: PinchConfig) {
             it.pinchMeters.isFinite() && it.pinchMeters>=0f && it.anchor.finite()
         }
         val geometry=mapOf(HandSide.LEFT to valid(left),HandSide.RIGHT to valid(right))
-        if (press?.let { geometry[it.side]?.relaxedIntent!=true }==true) {
+        if (press?.let { p ->
+                val current=geometry[p.side]
+                current?.relaxedIntent!=true || !stableHead(p.start.headOrigin,p.start.headForward,
+                    p.start.headRight,current.headOrigin,current.headForward,current.headRight)
+            }==true) {
             cancel()
             return null
         }
@@ -160,20 +181,26 @@ internal class NaturalGestureDetector(private val config: PinchConfig) {
             press?.side!=side && hands.getValue(side).armed &&
                 g?.relaxedIntent==true && g.pinchMeters<=config.closeMeters
         }.keys
-        if (candidates.size>1 || (press!=null && candidates.isNotEmpty())) {
+        val competing = press?.let { p -> geometry.any { (side,g) ->
+            side!=p.side && g?.relaxedIntent==true && g.pinchMeters<=config.closeMeters
+        } } == true
+        if (candidates.size>1 || competing) {
             cancel(); return null
         }
         if (press==null) {
             val side=candidates.singleOrNull() ?: return null
             val g=geometry.getValue(side)!!
-            press=Press(side,g.anchor,time)
+            // An unarmed but already closing second intentional hand is still ambiguous.
+            if (geometry.any { (other,value) -> other!=side && value?.relaxedIntent==true &&
+                    value.pinchMeters<=config.closeMeters }) { cancel(); return null }
+            press=Press(side,g,time)
             hands.getValue(side).phase=NaturalGesturePhase.PINCH
             return null
         }
         val p=press!!
         val g=geometry.getValue(p.side)!!
         if (time-p.since>maxPress) { cancel(); return null }
-        val delta=g.anchor-p.start
+        val delta=g.anchor-p.start.anchor
         p.maxDrift=max(p.maxDrift,delta.length())
         p.orthogonal=max(p.orthogonal,hypot(delta.y,delta.z))
         // Dwell is established by a genuinely closed sample, not a later release.

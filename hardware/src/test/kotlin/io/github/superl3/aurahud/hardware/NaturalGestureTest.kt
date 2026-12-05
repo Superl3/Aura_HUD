@@ -82,6 +82,23 @@ class NaturalGestureTest {
         assertNull(send(d,HandSide.LEFT,500,g(.06f)))
     }
 
+
+    @Test fun headTranslationOrRotationDuringPinchCancelsEvenWhenHandLooksLikeDrag() {
+        for(g in listOf(g(.01f,.08f).copy(headOrigin=Vec3(.05f,0f,0f)),
+            g(.01f,.08f).copy(headForward=Vec3(.3f,0f,-.954f)))) {
+            val d=rig(); arm(d,HandSide.LEFT)
+            send(d,HandSide.LEFT,310,g(.01f))
+            assertNull(send(d,HandSide.LEFT,440,g))
+            assertNull(send(d,HandSide.LEFT,460,g.copy(pinchMeters=.06f)))
+        }
+    }
+    @Test fun unarmedCompetingIntentionalPinchCancelsOwner() {
+        val d=rig(); arm(d,HandSide.LEFT)
+        send(d,HandSide.LEFT,310,g(.01f))
+        assertNull(d.sample(ns(440),g(.01f),g(.01f)))
+        assertNull(d.sample(ns(460),g(.06f),g(.01f)))
+    }
+
     private fun pos(x:Float,y:Float,z:Float)=NativePoseSample(x,y,z,0f,0f,0f,1f,true,true,true,true)
     @Test fun actualJointGeometryMirrorsHandsRejectsMissingUntrackedAndAwayPalm() {
         val head=HeadPose(0f,0f,0f,0f,0f,0f,1f,1L,DataOrigin.DEVICE)

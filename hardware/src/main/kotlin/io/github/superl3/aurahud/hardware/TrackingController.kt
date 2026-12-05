@@ -18,7 +18,8 @@ data class TrackingSnapshot(
     val headGesturePhase: HeadGesturePhase = HeadGesturePhase.OFF,
     val leftPinchPhase: PinchPhase = PinchPhase.OFF,
     val rightPinchPhase: PinchPhase = PinchPhase.OFF,
-    val naturalGesture: NaturalGestureSnapshot? = null
+    val naturalGesture: NaturalGestureSnapshot? = null,
+    val wristGesture: WristGestureSnapshot? = null
 )
 
 /** Serialized by LiveHardware; synthetic JVM tests exercise the exact same sink. */
@@ -51,7 +52,8 @@ internal class TrackingController(
     private val headDetector = HeadGestureDetector(gestures)
     private val pinchDetectors = HandSide.entries.associateWith { PinchDetector(pinch) }
     private val natural = if (pinch.enabled && pinch.naturalInteraction) NaturalGestureDetector(pinch) else null
-    private var headActionAt: Long? = null
+    private val wrist = if (natural != null && pinch.wristInvocation) WristGestureDetector() else null
+    private var pendingHeadAction: InputKind? = null
     private var headGranted = false
     private var handGranted = false
     private var headPermissionAt = Long.MIN_VALUE
@@ -92,7 +94,8 @@ internal class TrackingController(
 
     private fun clearHead() {
         natural?.reset()
-        headActionAt = null
+        wrist?.reset()
+        pendingHeadAction = null
         pitchAt = null
         headPose = null
         currentPitch = null
@@ -101,6 +104,7 @@ internal class TrackingController(
 
     private fun clearHand(side: HandSide) {
         natural?.loss(side)
+        wrist?.loss(side)
         handAt.remove(side)
         handSamples.remove(side)
         pinchDetectors.getValue(side).reset()
@@ -108,6 +112,7 @@ internal class TrackingController(
     private fun clearHands() {
         HandSide.entries.forEach(::clearHand)
         natural?.reset()
+        wrist?.reset()
     }
 
     private fun updatePermissions() {
@@ -156,7 +161,7 @@ internal class TrackingController(
             headDetector.phase(currentPitch != null),
             natural?.legacyPhase(HandSide.LEFT) ?: pinchDetectors.getValue(HandSide.LEFT).phase(HandSide.LEFT in handAt),
             natural?.legacyPhase(HandSide.RIGHT) ?: pinchDetectors.getValue(HandSide.RIGHT).phase(HandSide.RIGHT in handAt),
-            natural?.snapshot())
+            natural?.snapshot(),wrist?.snapshot())
         publish(snapshot)
     }
 
@@ -165,6 +170,7 @@ internal class TrackingController(
         updatePermissions()
         expire(clock())
         natural?.expireReceipt(clock())
+        wrist?.expireReceipt(clock())
         emit()
     }
 
@@ -177,6 +183,7 @@ internal class TrackingController(
         // Do not inherit a pinch that started before this calibration.
         pinchDetectors.values.forEach(PinchDetector::reset)
         natural?.reset()
+        wrist?.reset()
         emit()
         return true
     }
@@ -229,29 +236,47 @@ internal class TrackingController(
         if (t > now) { discontinuity(); return }
         lastNative = t
         if (now - t > MAX_SAMPLE_GAP) { discontinuity(); return }
+        pendingHeadAction=null
         acceptHead(frame.head, t)
         acceptHand(HandSide.LEFT, frame.leftHand, t)
         acceptHand(HandSide.RIGHT, frame.rightHand, t)
-        // Evaluate both hands together, never by callback order. Only native samples
-        // located in the same LOCAL frame can authorize the natural interaction.
+        // Natural mode uses a single frame for both hands and the head. No
+        // asynchronous Managed sample or legacy two-tip fallback is accepted.
+        var headAction=pendingHeadAction
         val gesture = natural?.let { detector ->
-            if (headActionAt == t || headDetector.phase(currentPitch != null) in
-                setOf(HeadGesturePhase.LOOK_UP, HeadGesturePhase.NOD_DOWN, HeadGesturePhase.NOD_RETURN)) {
+            fun geometry(side: HandSide, sample: NativeHandSample?): GestureGeometry? {
+                if (handAt[side]!=t || sample==null || headPose?.monotonicNanos!=t) return null
+                val joints=runCatching { pinch.nativeJoints?.invoke(sample) }.getOrNull() ?: return null
+                return NaturalHandGeometry.measure(headPose ?: return null,side,sample,joints)
+            }
+            val left=geometry(HandSide.LEFT,frame.leftHand)
+            val right=geometry(HandSide.RIGHT,frame.rightHand)
+            val phase=headDetector.phase(currentPitch!=null)
+            if (headAction==InputKind.TOGGLE || phase==HeadGesturePhase.LOOK_UP) {
+                wrist?.reset()
                 detector.reset()
                 null
             } else {
-                fun geometry(side: HandSide, sample: NativeHandSample?): GestureGeometry? {
-                    if (side !in handAt || sample == null || headPose?.monotonicNanos != t) return null
-                    val joints = pinch.nativeJoints?.invoke(sample) ?: return null
-                    return NaturalHandGeometry.measure(headPose ?: return null, side, sample, joints)
-                }
-                detector.sample(t, geometry(HandSide.LEFT, frame.leftHand),
-                    geometry(HandSide.RIGHT, frame.rightHand))
+                // A wrist look often includes a downward head tilt. Suppress
+                // nod BACK during a wrist hold/latch; never suppress look-up.
+                if (detector.snapshot().owner==null) wrist?.sample(t,left?.wrist,right?.wrist)
+                else wrist?.reset()
+                if (wrist?.occupies()==true) {
+                    headAction=null
+                    headDetector.reset()
+                    detector.reset()
+                    null
+                } else if (headAction!=null || phase==HeadGesturePhase.NOD_DOWN ||
+                    phase==HeadGesturePhase.NOD_RETURN) {
+                    detector.reset()
+                    null
+                } else detector.sample(t,left,right)
             }
         }
-        // Receipt/side must be visible to M before delivering the semantic event.
+        // Publish first, then issue the exact matching semantic event.
         emit()
-        gesture?.let { input(InputSource.HAND_TRACKING, it.kind, it.monotonicNanos) }
+        headAction?.let { input(InputSource.HEAD_GESTURE,it,t) }
+        gesture?.let { input(InputSource.HAND_TRACKING,it.kind,it.monotonicNanos) }
     }
 
     fun attachManaged(headSupport: Boolean?, handSupport: Boolean?) {
@@ -311,9 +336,8 @@ internal class TrackingController(
             qx,qy,qz,qw,t,DataOrigin.DEVICE) else null
         headPose?.let(pose)
         headDetector.sample(currentPitch, t)?.let {
-            headActionAt = t
-            natural?.reset()
-            input(InputSource.HEAD_GESTURE, it, t)
+            if (natural==null || managed) input(InputSource.HEAD_GESTURE,it,t)
+            else pendingHeadAction=it
         }
     }
 
