@@ -3,6 +3,49 @@
 #include <optional>
 
 namespace hud {
+template<class Result> inline bool xrLoss(Result result,Result pending,Result sessionLost,Result instanceLost) {
+    return result==pending || result==sessionLost || result==instanceLost;
+}
+// One native session, no automatic recreate. READY starts only once per
+// running interval; STOPPING ends only once, then waits for runtime READY.
+enum class SessionEvent { Ready, Stopping, Exiting, Loss, Other };
+enum class SessionDisposition { Continue, Exit, RuntimeLoss };
+class SessionCycle {
+    bool running_=false;
+    bool everStarted_=false;
+public:
+    bool running() const { return running_; }
+    bool awaitingInitialReady() const { return !everStarted_; }
+    template<class Begin,class End,class Suspend,class Retire>
+    SessionDisposition event(SessionEvent state,bool active,bool exitSent,
+                             Begin begin,End end,Suspend suspend,Retire retire) {
+        switch (state) {
+        case SessionEvent::Ready:
+            if (running_) break;
+            if (!active || exitSent) return SessionDisposition::Exit;
+            begin();
+            running_=everStarted_=true;
+            break;
+        case SessionEvent::Stopping:
+            suspend();
+            if (running_) {
+                end();
+                running_=false;
+            }
+            if (!active || exitSent) return SessionDisposition::Exit;
+            break;
+        case SessionEvent::Exiting:
+            retire();
+            return SessionDisposition::Exit;
+        case SessionEvent::Loss:
+            retire();
+            return SessionDisposition::RuntimeLoss;
+        case SessionEvent::Other:
+            break;
+        }
+        return SessionDisposition::Continue;
+    }
+};
 // End old generation on notification; do not re-establish neutral tracking in
 // old LOCAL before the most recent announced changeTime.
 class LocalResetGate {

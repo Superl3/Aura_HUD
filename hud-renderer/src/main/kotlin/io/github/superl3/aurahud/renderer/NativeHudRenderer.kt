@@ -6,6 +6,7 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.activity.ComponentActivity
 import io.github.superl3.aurahud.contract.NativeTrackingSink
+import java.util.concurrent.Executors
 
 /** Main controls presentation; one worker owns XR/EGL and ordered tracking.
  * Lease outlives actual native resource teardown. */
@@ -31,6 +32,12 @@ internal class NativeHudRenderer(
     private var page: HudPage?=null
     private var placement=HudPlacement()
     private val cache=PageCache()
+    private val raster=LatestRaster<HudPage>()
+    private val rasterWorker=Executors.newSingleThreadExecutor { task ->
+        Thread(task,"AuraHUD-Raster")
+    }
+    // Worker-confined diagnostic count. No page contents or pixels are logged.
+    private var rasterCount=0L
     private val retry=Runnable { attemptStart() }
 
     private fun unmanagedDeclared(): Boolean {
@@ -78,6 +85,7 @@ internal class NativeHudRenderer(
             token=next
             stopping=false
             cache.reset()
+            raster.invalidate()
             val runToken=next
             val serial=resumeSerial
             val run=runControl.begin(runToken)
@@ -126,6 +134,7 @@ internal class NativeHudRenderer(
         currentRun=null
         stopping=false
         cache.reset()
+        raster.invalidate()
         if (closed || terminal) return
         if (result!=0) {
             fail(if (result==NATIVE_TEARDOWN_UNCONFIRMED)
@@ -143,12 +152,42 @@ internal class NativeHudRenderer(
     private fun publishPage() {
         if (token==0L || stopping || terminal || !cache.changed(page)) return
         try {
-            if (!NativeBridge.active(token)) return
-            if (!NativeBridge.publish(token,page?.let(HudRaster::rgba)) && NativeBridge.active(token))
-                fail(HudRendererInterruption.RUNTIME_FAILURE)
-            // Token may finish while rasterizing. Let finished() classify the worker exit,
-            // rather than turning a normal teardown race into a terminal publish failure.
+            if (!NativeBridge.active(token)) { raster.invalidate(); return }
+            val next=page
+            if (next==null) {
+                // Hide is synchronous on Main. Old raster results cannot
+                // re-show a hidden page or cross a replacement native token.
+                raster.invalidate()
+                publishPixels(token,null)
+            } else {
+                val snapshot=next.copy(rows=next.rows.toList(),statusChips=next.statusChips.toList())
+                raster.offer(token,snapshot)?.let(::rasterize)
+            }
         } catch (_: Throwable) { fail(HudRendererInterruption.RUNTIME_FAILURE) }
+    }
+    private fun publishPixels(runToken: Long,pixels: ByteArray?) {
+        if (runToken!=token || stopping || terminal || !NativeBridge.active(runToken)) return
+        if (!NativeBridge.publish(runToken,pixels) && NativeBridge.active(runToken))
+            fail(HudRendererInterruption.RUNTIME_FAILURE)
+    }
+    private fun rasterize(work: LatestRaster.Work<HudPage>) {
+        rasterWorker.execute {
+            val start=SystemClock.elapsedRealtimeNanos()
+            val result=runCatching { HudRaster.rgba(work.page) }
+            val micros=(SystemClock.elapsedRealtimeNanos()-start)/1000
+            if (++rasterCount==1L || rasterCount%30==0L)
+                Log.i("AuraHudNative","RASTER count=$rasterCount us=$micros")
+            main.post {
+                val completed=raster.complete(work)
+                if (completed.publish && work.token==token && foreground && !stopping && !terminal && !closed) {
+                    try {
+                        // Ignore failure/results of a token already torn down.
+                        if (NativeBridge.active(work.token)) publishPixels(work.token,result.getOrThrow())
+                    } catch (_: Throwable) { fail(HudRendererInterruption.RUNTIME_FAILURE) }
+                }
+                if (!closed) completed.next?.let(::rasterize)
+            }
+        }
     }
     fun updatePlacement(next: HudPlacement) {
         placement=next
@@ -189,6 +228,7 @@ internal class NativeHudRenderer(
         main.removeCallbacks(retry)
         page=null
         cache.reset()
+        raster.invalidate()
         cancelWorker()
         Log.w("AuraHudNative",reason.name)
         onInterruption(reason)
@@ -197,5 +237,7 @@ internal class NativeHudRenderer(
         if (closed) return
         closed=true
         stop() // Never join or force-release on Main.
+        raster.invalidate()
+        rasterWorker.shutdown()
     }
 }

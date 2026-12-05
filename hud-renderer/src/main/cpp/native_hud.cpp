@@ -17,6 +17,8 @@
 #include <array>
 #include <limits>
 #include "TrackingPolicy.h"
+#include "OptionalHands.h"
+#include "HudColor.h"
 #include "JointAbi.h"
 #include "FrameMetrics.h"
 
@@ -54,7 +56,9 @@ struct Resources {
     EGLDisplay display = EGL_NO_DISPLAY;
     EGLContext context = EGL_NO_CONTEXT;
     EGLSurface surface = EGL_NO_SURFACE;
-    bool running = false;
+    hud::SessionCycle cycle;
+    bool linearTexture=false;
+    hud::Pixels linearUpload;
     ~Resources() {
         auto xrDestroyed=[&](XrResult result,const char* name) {
             if (result==XR_SUCCESS) return true;
@@ -94,6 +98,11 @@ struct Resources {
 // repeatedly until another image is acquired and released.
 void upload(Resources& r, const std::vector<XrSwapchainImageOpenGLESKHR>& images,
             const hud::Pixels& pixels) {
+    const hud::Pixels* uploadPixels=&pixels;
+    if (r.linearTexture) {
+        hud::decodeForLinearTexture(pixels,r.linearUpload);
+        uploadPixels=&r.linearUpload;
+    }
     XrSwapchainImageAcquireInfo ac{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
     uint32_t index = 0;
     XR(xrAcquireSwapchainImage(r.swap, &ac, &index));
@@ -110,7 +119,7 @@ void upload(Resources& r, const std::vector<XrSwapchainImageOpenGLESKHR>& images
     glBindTexture(GL_TEXTURE_2D, images[index].image);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, hud::width, hud::height,
-                    GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+                    GL_RGBA, GL_UNSIGNED_BYTE, uploadPixels->data());
     GLenum error = glGetError();
     glBindTexture(GL_TEXTURE_2D, 0);
     glFlush();
@@ -240,11 +249,12 @@ int render(JNIEnv* env, jobject activity, std::int64_t token, jobject callbacks,
     formats.resize(count);
     for (auto f:formats) LOG("XR_CAP FORMAT 0x%llx",static_cast<unsigned long long>(f));
     int64_t format = 0;
-    for (auto f : {GL_RGBA8, GL_SRGB8_ALPHA8}) {
+    for (auto f : {GL_SRGB8_ALPHA8, GL_RGBA8}) {
         if (std::find(formats.begin(),formats.end(),f) != formats.end()) { format=f; break; }
     }
     require(format != 0, "no RGBA swapchain format");
-    LOG("XR_CAP FORMAT_SELECTED 0x%llx",static_cast<unsigned long long>(format));
+    r.linearTexture=format==GL_RGBA8;
+    LOG("XR_CAP FORMAT_SELECTED 0x%llx linear_decode=%d",static_cast<unsigned long long>(format),r.linearTexture);
     XrSwapchainCreateInfo sw{XR_TYPE_SWAPCHAIN_CREATE_INFO};
     sw.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT |
                     XR_SWAPCHAIN_USAGE_SAMPLED_BIT | XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT;
@@ -264,7 +274,8 @@ int render(JNIEnv* env, jobject activity, std::int64_t token, jobject callbacks,
     quad.subImage.swapchain=r.swap;
     quad.subImage.imageRect.extent={hud::width,hud::height};
     quad.pose.orientation.w=1;
-    std::uint64_t uploaded=0, frames=0, layers=0, uploads=0;
+    hud::UploadedRevision uploaded;
+    std::uint64_t frames=0, layers=0, uploads=0;
     bool exitSent=false, focused=false, visible=false, runtimeLost=false;
     hud::FrameMetrics metrics;
     auto elapsedNs=[](Clock::time_point from) {
@@ -293,23 +304,34 @@ int render(JNIEnv* env, jobject activity, std::int64_t token, jobject callbacks,
                 if (change->session == r.session) {
                     LOG("STATE %d", change->state);
                     const bool nowFocused=change->state==XR_SESSION_STATE_FOCUSED;
-                    if (focused && !nowFocused) tracking.suspend();
+                    auto lifecycle=hud::SessionEvent::Other;
+                    switch (change->state) {
+                    case XR_SESSION_STATE_READY: lifecycle=hud::SessionEvent::Ready; break;
+                    case XR_SESSION_STATE_STOPPING: lifecycle=hud::SessionEvent::Stopping; break;
+                    case XR_SESSION_STATE_EXITING: lifecycle=hud::SessionEvent::Exiting; break;
+                    case XR_SESSION_STATE_LOSS_PENDING: lifecycle=hud::SessionEvent::Loss; break;
+                    default: break;
+                    }
+                    // Terminal events only retire the generation here; teardown
+                    // attempts child destruction without masking the real loss.
+                    if (focused && !nowFocused &&
+                        (lifecycle==hud::SessionEvent::Other || lifecycle==hud::SessionEvent::Ready))
+                        tracking.suspend();
                     focused=nowFocused;
                     visible=nowFocused || change->state==XR_SESSION_STATE_VISIBLE;
-                    if (change->state == XR_SESSION_STATE_READY && !r.running) {
-                        if (!mailbox.active(token)) { done=true; break; }
+                    auto disposition=r.cycle.event(lifecycle,mailbox.active(token),exitSent,[&] {
                         XrSessionBeginInfo begin{XR_TYPE_SESSION_BEGIN_INFO};
                         begin.primaryViewConfigurationType=viewConfig;
-                        XR(xrBeginSession(r.session,&begin)); r.running=true;
-                    } else if (change->state == XR_SESSION_STATE_STOPPING) {
-                        tracking.suspend();
-                        if (r.running) XR(xrEndSession(r.session));
-                        r.running=false; done=true; break;
-                    } else if (change->state == XR_SESSION_STATE_EXITING ||
-                               change->state == XR_SESSION_STATE_LOSS_PENDING) {
-                        runtimeLost=change->state==XR_SESSION_STATE_LOSS_PENDING;
-                        tracking.suspend(); done=true; break;
+                        XR(xrBeginSession(r.session,&begin));
+                        uploaded={};
+                    },[&] { XR(xrEndSession(r.session)); },
+                    [&] { tracking.suspend(); },[&] { tracking.end(); });
+                    if (disposition!=hud::SessionDisposition::Continue) {
+                        runtimeLost=disposition==hud::SessionDisposition::RuntimeLoss;
+                        done=true; break;
                     }
+                    // Runtime-driven STOPPING leaves the same session/owner
+                    // polling IDLE -> READY; no recreate or repeat begin.
                 }
             } else if (event.type==XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING) {
                 const auto* change=reinterpret_cast<const XrEventDataReferenceSpaceChangePending*>(&event);
@@ -328,7 +350,7 @@ int render(JNIEnv* env, jobject activity, std::int64_t token, jobject callbacks,
         auto now=Clock::now();
         if (!mailbox.active(token)) {
             tracking.suspend();
-            if (!r.running) break;
+            if (!r.cycle.running()) break;
             if (!exitSent) {
                 XR(xrRequestExitSession(r.session));
                 exitSent=true; exitDeadline=now+std::chrono::seconds(5);
@@ -336,9 +358,10 @@ int render(JNIEnv* env, jobject activity, std::int64_t token, jobject callbacks,
             }
             if (now >= exitDeadline) throw std::runtime_error("STOPPING timeout");
         }
-        if (!r.running) {
-            if (now-started > std::chrono::seconds(45)) throw std::runtime_error("READY timeout");
-            std::this_thread::sleep_for(std::chrono::milliseconds(10)); continue;
+        if (!r.cycle.running()) {
+            if (r.cycle.awaitingInitialReady() && now-started > std::chrono::seconds(45))
+                throw std::runtime_error("READY timeout");
+            std::this_thread::sleep_for(std::chrono::milliseconds(r.cycle.awaitingInitialReady()?10:50)); continue;
         }
         XrFrameWaitInfo wi{XR_TYPE_FRAME_WAIT_INFO};
         XrFrameState fs{XR_TYPE_FRAME_STATE};
@@ -361,16 +384,17 @@ int render(JNIEnv* env, jobject activity, std::int64_t token, jobject callbacks,
             metrics.tracking.add(elapsedNs(phase));
             if (allowed) {
                 auto state=mailbox.read(token);
-                if (hud::needsUpload(state,uploaded)) {
+                if (hud::needsUpload(state,uploaded.revision)) {
                     phase=Clock::now();
                     upload(r,images,*state.pixels);
                     metrics.upload.add(elapsedNs(phase));
                     ++metrics.uploads;
-                    uploaded=state.revision; ++uploads;
-                    // A slow upload may race with hide or replacement. Re-read.
-                    state=mailbox.read(token);
+                    uploaded.record(state); ++uploads;
                 }
-                draw=hud::submitLayer(true,false,state,uploaded);
+                // Re-read even on a no-upload frame. Newer visible content can
+                // wait a frame, but hide/cancel (including hide->show) cannot.
+                state=mailbox.read(token);
+                draw=uploaded.draw(true,state);
                 quad.pose.position={0,state.y,-1.f};
                 quad.size={.40f*state.scale,.20f*state.scale};
             }
@@ -378,6 +402,7 @@ int render(JNIEnv* env, jobject activity, std::int64_t token, jobject callbacks,
             LOG("FRAME_FAILURE %s",e.what());
             failed=true;
         }
+        if (draw) draw=uploaded.draw(true,mailbox.read(token));
         const XrCompositionLayerBaseHeader* layer=
             reinterpret_cast<const XrCompositionLayerBaseHeader*>(&quad);
         XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO};

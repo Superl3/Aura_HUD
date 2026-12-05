@@ -226,7 +226,7 @@ internal object HudRaster {
         c.restore()
     }
 
-    /** Original S5.2-compatible bottom-up premultiplied RGBA. */
+    /** Bottom-up sRGB-encoded linear-premultiplied RGB, with linear alpha. */
     fun rgba(page:HudPage):ByteArray {
         val bitmap=draw(page)
         try {
@@ -237,9 +237,9 @@ internal object HudRaster {
                 val p=ints[(HEIGHT-1-y)*WIDTH+x]
                 val a=p ushr 24
                 val i=(y*WIDTH+x)*4
-                bytes[i]=(((p ushr 16) and 255)*a/255).toByte()
-                bytes[i+1]=(((p ushr 8) and 255)*a/255).toByte()
-                bytes[i+2]=((p and 255)*a/255).toByte()
+                bytes[i]=HudColor.encodedPremult((p ushr 16) and 255,a)
+                bytes[i+1]=HudColor.encodedPremult((p ushr 8) and 255,a)
+                bytes[i+2]=HudColor.encodedPremult(p and 255,a)
                 bytes[i+3]=a.toByte()
             }
             return bytes
