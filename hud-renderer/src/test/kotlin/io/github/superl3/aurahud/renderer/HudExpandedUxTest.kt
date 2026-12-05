@@ -1,0 +1,73 @@
+package io.github.superl3.aurahud.renderer
+
+import io.github.superl3.aurahud.contract.*
+import org.junit.Assert.*
+import org.junit.Test
+import java.util.Locale
+import java.util.TimeZone
+
+class HudExpandedUxTest {
+    private val en=HudPresentation(Locale.US,TimeZone.getTimeZone("UTC"))
+    private val ko=HudPresentation(Locale.KOREA,TimeZone.getTimeZone("UTC"))
+    private fun menu(items:List<FeatureId>)=HudState(HudMode.MENU,HudContent.Menu(items))
+    @Test fun canonicalRotationKeepsGridPositionsAndMovesOnlySelection() {
+        val all=FeatureId.entries.toList()
+        for(i in all.indices) {
+            val ordered=all.drop(i)+all.take(i)
+            val page=en.page(menu(ordered))!!
+            val cells=HudLayoutMetrics.gridCells(page.rows,HudLayoutMetrics.bodyTop(true))
+            assertEquals(all,cells.map { it.first.feature })
+            assertEquals(ordered.first(),cells.single { it.first.selected }.first.feature)
+            assertEquals(ordered,page.rows.map { it.feature })
+            assertEquals(all.size,cells.map { it.first.icon }.toSet().size)
+            for((_,rect) in cells) {
+                assertTrue(rect.left>=HudLayoutMetrics.MARGIN)
+                assertTrue(rect.right<=HudLayoutMetrics.WIDTH-HudLayoutMetrics.MARGIN)
+                assertTrue(rect.top>=HudLayoutMetrics.bodyTop(true))
+                assertTrue(rect.bottom<=HudLayoutMetrics.BOTTOM)
+                assertTrue(rect.height>=85)
+            }
+        }
+        val custom=listOf(FeatureId.MEMO,FeatureId.ASSISTANT,FeatureId.NOTIFICATIONS)
+        assertEquals(custom,HudLayoutMetrics.gridCells(en.page(menu(custom))!!.rows,
+            HudLayoutMetrics.bodyTop(false)).map { it.first.feature })
+    }
+    @Test fun independentMediaStateWordsDoNotPretendUnknownIsOff() {
+        val status=HudActivityStatus(HudRecordingState.RECORDING,HudTransferState.OFF,
+            HudMicState.ACTIVE,HudAiState.SPEAKING,HudNetworkState.OFFLINE)
+        assertEquals(listOf("REC ON","TX OFF","MIC ON","AI TALK","NET OFF"),status.chips(Locale.US).map { it.label })
+        assertEquals(listOf("녹화 중","전송 꺼짐","마이크 사용","AI 답변 중","연결 끊김"),status.chips(Locale.KOREA).map { it.label })
+        assertTrue(HudActivityStatus().chips(Locale.US).all { "?" in it.label })
+        assertEquals("TX SEND",status.copy(transfer=HudTransferState.SENDING).chips(Locale.US)[1].label)
+        assertEquals("AI LISTEN",status.copy(ai=HudAiState.LISTENING).chips(Locale.US)[3].label)
+        assertEquals("AI THINK",status.copy(ai=HudAiState.PROCESSING).chips(Locale.US)[3].label)
+    }
+    @Test fun feedbackStatusUpdatesInvalidateOnlyVisibleCurrentPageAndPreserveText() {
+        val live=LivePresentation(ko)
+        val s=HudState().reduce(HudAction.ShowContent(HudContent.Teleprompter("한글\nsecond\n3/3",2,DataOrigin.DEVICE)))
+        val feedback=HudGestureFeedback(activity=HudActivityStatus(recording=HudRecordingState.RECORDING))
+        assertNull(live.page(s,feedback)); live.resume()
+        assertNull(live.page(HudState(),feedback))
+        val p=live.page(s,feedback)!!
+        assertEquals("한글\nsecond\n3/3",p.rows.single().text)
+        val cache=PageCache()
+        assertTrue(cache.changed(p)); assertFalse(cache.changed(live.page(s,feedback.copy())))
+        assertTrue(cache.changed(live.page(s,feedback.copy(activity=HudActivityStatus(recording=HudRecordingState.STOPPED)))))
+        live.interrupt(); assertNull(live.page(s,feedback))
+    }
+    @Test fun featureSpecificLayoutsPreserveContentAndMockOrigin() {
+        val dashboard=HudState().reduce(HudAction.ShowDashboard(DashboardData(0,50,2,DataOrigin.DEVICE)))
+        assertEquals(HudLayout.GLANCE,en.page(dashboard)!!.layout)
+        val notifications=HudContent.Notifications(listOf(
+            NotificationData("1","Mail","Hello","Body",0,DataOrigin.MOCK),
+            NotificationData("2","Calendar","Meeting",null,0,DataOrigin.DEVICE)))
+        val p=en.page(HudState().reduce(HudAction.ShowContent(notifications)))!!
+        assertEquals(HudLayout.NOTIFICATIONS,p.layout)
+        assertEquals(listOf(0,1),p.rows.map { it.group }.distinct())
+        assertTrue(p.rows.first().text.contains("MOCK"))
+        assertEquals(HudRowRole.TITLE,p.rows[1].role)
+        val voice=HudState().reduce(HudAction.ShowContent(HudContent.Transcript(
+            TranscriptData("hello","en-US",false,DataOrigin.DEVICE))))
+        assertEquals(HudLayout.CAPTION,en.page(voice)!!.layout)
+    }
+}
