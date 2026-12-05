@@ -1,5 +1,7 @@
 # AuraHUD
 
+**R3 remediation intake / S7 HOLD:** Start with [R3-REMEDIATION.md](R3-REMEDIATION.md). The independently reviewed f626eaa source is preserved in the prior branch; this branch adds the independent report and targeted RM repairs, not a release or device candidate.
+
 **R2 integrated review / S7 HOLD:** Start with [R3-REVIEW.md](R3-REVIEW.md) and [integrated evidence](docs/audit/R2-INTEGRATION-HANDOFF.md). The complete five-lane repair tree is here. Earlier audit/remediation entrypoints are historical. No device installation or release is approved by this snapshot.
 
 Independent, normally hidden HUD for XREAL Aura + Compute Puck. Native OpenXR (Managed explicit fallback), optical see-through, Korean and English. Not a launcher, DeX utility, system overlay or firmware mod.

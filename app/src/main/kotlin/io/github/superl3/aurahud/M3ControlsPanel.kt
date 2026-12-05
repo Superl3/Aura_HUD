@@ -66,7 +66,7 @@ internal class M3ControlsPanel(
         label(t("Track layout is fixed until stop. Only AI-ready recording can join a separately approved voice/camera AI session.",
             "종료 전까지 트랙 구성이 고정됩니다. AI 준비 녹화만 별도 승인 후 음성·카메라 AI와 병행할 수 있습니다."))
         label(t("Single recording: up to 30 min / 3 GiB sample payload. No automatic rollover.",
-            "?? ?? ?? 30? / ?? ??? 3GiB. ?? ?? ??."))
+            "단일 녹화 최대 30분 / 샘플 데이터 3GiB. 자동 분할 없음."))
         button(t("Stop capture / finalize MP4","캡처 종료 및 MP4 저장")) { ProcessMedia.stopCurrent() }
         button(t("Export last finalized MP4","최근 완료된 MP4 내보내기")) {
             val file=lastRecording()

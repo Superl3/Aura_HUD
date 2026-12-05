@@ -33,16 +33,23 @@ android {
         applicationId = "io.github.superl3.aurahud"
         minSdk = libs.versions.puckMinSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 15
         val s6Gestures = project.providers.gradleProperty("auraS6Gestures").orNull == "true"
         val naturalTrial = project.providers.gradleProperty("auraM3NaturalTrial").orNull == "true"
         val s6Probe = s6Gestures || naturalTrial || project.providers.gradleProperty("auraS6Probe").orNull == "true"
+        // Keep the single installed package and its data. Profiles have distinct codes.
+        // A later default release must advance above every distributed trial code.
+        versionCode = when {
+            naturalTrial -> 17
+            s6Gestures -> 18
+            s6Probe -> 19
+            else -> 16
+        }
         buildConfigField("boolean", "M3_NATURAL_TRIAL", naturalTrial.toString())
         versionName = when {
-            naturalTrial -> "0.5.0-r2-review-natural-trial"
-            s6Gestures -> "0.5.0-r2-review-s6-gestures"
-            s6Probe -> "0.5.0-r2-review-s6-probe"
-            else -> "0.5.0-r2-review"
+            naturalTrial -> "0.5.1-r3-review-natural-trial"
+            s6Gestures -> "0.5.1-r3-review-s6-gestures"
+            s6Probe -> "0.5.1-r3-review-s6-probe"
+            else -> "0.5.1-r3-review"
         }
         buildConfigField("boolean", "S6_PROBE", s6Probe.toString())
         buildConfigField("boolean", "S6_GESTURES", s6Gestures.toString())
