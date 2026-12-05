@@ -1,12 +1,16 @@
 package io.github.superl3.puckbridge;
 
+import android.app.ActivityManager;
 import android.content.Context;
 import android.net.*;
 import android.net.wifi.WifiInfo;
+import android.net.wifi.WifiManager;
+import android.net.wifi.ScanResult;
 import android.net.wifi.WifiNetworkSpecifier;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import java.net.Inet4Address;
 
 /**
@@ -16,7 +20,7 @@ import java.net.Inet4Address;
  */
 final class PrivateWifiRequest {
     private final LocalWifiLease<Network> lease=new LocalWifiLease<>();
-    private static final long RECOVERY_DELAY_MS=3000L;
+    private Context app;
     private final Handler main=new Handler(Looper.getMainLooper());
     private ConnectivityManager cm;
     private Runnable retry;
@@ -32,7 +36,8 @@ final class PrivateWifiRequest {
         if(lease.ownedBy(owner)&&profile!=null&&p.ssid.equals(ssid)&&p.pass.equals(profile.pass)
                 &&(callback!=null||retry!=null))return;
         stopLocked("IDLE");
-        cm=context.getApplicationContext().getSystemService(ConnectivityManager.class);
+        app=context.getApplicationContext();
+        cm=app.getSystemService(ConnectivityManager.class);
         if(cm==null)throw new IllegalStateException("Connectivity unavailable");
         final long epoch=lease.begin(owner);
         ssid=p.ssid;profile=p;
@@ -72,18 +77,7 @@ final class PrivateWifiRequest {
                     long next=lease.recover(epoch,n);
                     if(next<0){failLocked(epoch,"LOST_BEFORE_READY");return;}
                     clearRequestLocked();
-                    status="RECOVERING";
-                    retry=new Runnable(){
-                        @Override public void run(){synchronized(PrivateWifiRequest.this){
-                            if(retry!=this||!lease.current(next))return;
-                            retry=null;
-                            // Android may reuse approval or show a new exact-network consent UI.
-                            // Never accept consent programmatically, retry a denied request, or
-                            // select a different SSID. A rejected/expired attempt needs user action.
-                            try{requestLocked(next);}catch(RuntimeException ignored){}
-                        }}
-                    };
-                    main.postDelayed(retry,RECOVERY_DELAY_MS);
+                    scheduleRecoveryLocked(next);
                 }}
                 @Override public void onUnavailable(){synchronized(PrivateWifiRequest.this){
                     if(lease.current(epoch))failLocked(epoch,"UNAVAILABLE_OR_DENIED");
@@ -92,6 +86,49 @@ final class PrivateWifiRequest {
             callback=Build.VERSION.SDK_INT>=31?new Listener(ConnectivityManager.NetworkCallback.FLAG_INCLUDE_LOCATION_INFO):new Listener();
             cm.requestNetwork(request,callback,main,45000);
         }catch(RuntimeException e){failLocked(epoch,"REQUEST_FAILED");throw e;}
+    }
+    /** Never spend the single replacement request before the exact saved AP has
+     * actually returned. Fresh scan evidence is only an availability hint; Android
+     * still owns consent and association, and AUH3 still authenticates the peer. */
+    @SuppressWarnings("deprecation")
+    private void scheduleRecoveryLocked(long epoch){
+        LocalWifiRecovery window=new LocalWifiRecovery(SystemClock.elapsedRealtime());
+        status="RECOVERING_WAIT_AP";
+        retry=new Runnable(){
+            @Override public void run(){synchronized(PrivateWifiRequest.this){
+                if(retry!=this||!lease.current(epoch)||app==null||profile==null)return;
+                long now=SystemClock.elapsedRealtime();
+                if(window.expired(now)){failLocked(epoch,"RECOVERY_AP_TIMEOUT");return;}
+                ActivityManager.RunningAppProcessInfo process=new ActivityManager.RunningAppProcessInfo();
+                ActivityManager.getMyMemoryState(process);
+                if(process.importance>ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND){
+                    status="RECOVERING_WAIT_FOREGROUND";
+                    main.postDelayed(this,LocalWifiRecovery.POLL_MS);return;
+                }
+                status="RECOVERING_WAIT_AP";
+                try{
+                    WifiManager manager=app.getSystemService(WifiManager.class);
+                    if(manager==null){failLocked(epoch,"RECOVERY_SCAN_UNAVAILABLE");return;}
+                    boolean visible=false;
+                    // Read only the exact saved SSID. Do not retain or report scan lists.
+                    for(ScanResult result:manager.getScanResults()){
+                        if(window.freshMatch(now,ssid,result.SSID,result.timestamp)){
+                            visible=true;break;
+                        }
+                    }
+                    if(visible){
+                        retry=null;
+                        try{requestLocked(epoch);}catch(RuntimeException ignored){}
+                        return;
+                    }
+                    // Honor Android scan limits. Never modify scanning or location settings.
+                    if(window.takeScan(now))manager.startScan();
+                }catch(SecurityException denied){failLocked(epoch,"RECOVERY_SCAN_UNAVAILABLE");return;}
+                catch(RuntimeException failure){failLocked(epoch,"RECOVERY_SCAN_FAILED");return;}
+                main.postDelayed(this,LocalWifiRecovery.POLL_MS);
+            }}
+        };
+        main.postDelayed(retry,LocalWifiRecovery.POLL_MS);
     }
     private static boolean validCapabilities(NetworkCapabilities caps,String ssid){
         if(caps==null||!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)||
@@ -138,6 +175,6 @@ final class PrivateWifiRequest {
     private void stopLocked(String reason){
         lease.end();
         clearRequestLocked();
-        ssid=null;profile=null;cm=null;status=reason;
+        ssid=null;profile=null;cm=null;app=null;status=reason;
     }
 }

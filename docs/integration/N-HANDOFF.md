@@ -183,3 +183,8 @@ Disconnect/forget/close cancel pending recovery. Never silently choose an
 unrelated network while app-only intent is active. Android may still require
 approval. Phone disconnect diagnostic resets to IDLE. Added three lease
 regressions. Device recovery confirmation pending.
+
+## N10 / bounded exact-AP return gate
+N9 exact app-only Wi-Fi READY and both AUH3 authenticated on the physical devices. Phone local group stopped via UI; Puck automatic replacement REQUESTING and AUH3 CONNECTING; phone DISCONNECTED / IDLE. Phone group recreated and address ready; Puck replacement ended UNAVAILABLE_OR_DENIED. This reproduces the unattended recovery gap, not a successful N9 fix. Exact framework failure reason not captured; timing of AP return is a candidate cause, not proven.
+N10 does not spend a replacement before fresh exact SSID scan evidence after loss. Foreground-only wait bounded to 90 s, three scan attempts at most and 30 s spacing, no location/settings changes, no retained scan list. Scan result is availability evidence only; Android approval and AUH3 certificate/secret validation unchanged. Failure or denial remains terminal until explicit retry. Existing lease generation prevents stale callback revival; explicit release cancels wait. Three pure regressions for stale/unrelated observations, bounded scanning and delayed return. Physical N10 verification remains required.
+All physical actions after shared-device instruction use individually queued Shubi ADB shell calls; no hidden Python ADB scripts. No other app/VPN changes.
