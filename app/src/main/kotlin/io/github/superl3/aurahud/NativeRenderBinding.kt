@@ -7,6 +7,8 @@ import io.github.superl3.aurahud.renderer.HudRendererInterruption
 import io.github.superl3.aurahud.renderer.NativeHudHost
 import io.github.superl3.aurahud.renderer.HudPlacement
 import io.github.superl3.aurahud.renderer.HudGestureFeedback
+import io.github.superl3.aurahud.renderer.HudApprovalPreview
+import io.github.superl3.aurahud.renderer.HudApprovalReceipt
 
 /** A2 presentation-only entry. M/C own all input and idle policy. */
 internal class NativeRenderBinding(
@@ -21,7 +23,8 @@ internal class NativeRenderBinding(
             else -> onFailure(reason.name)
         }
     }
-    fun render(state: HudState, feedback: HudGestureFeedback? = null) = host.render(state, feedback)
+    fun render(state: HudState, feedback: HudGestureFeedback? = null, preview:HudApprovalPreview?=null) = host.render(state, feedback, preview)
+    fun approvalReceipt(preview:HudApprovalPreview):HudApprovalReceipt?=host.approvalReceipt(preview)
     fun setPlacement(placement: HudPlacement) = host.setPlacement(placement)
     override fun close() = host.close()
 }

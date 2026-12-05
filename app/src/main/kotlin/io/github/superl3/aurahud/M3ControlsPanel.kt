@@ -67,6 +67,12 @@ internal class M3ControlsPanel(
             "종료 전까지 트랙 구성이 고정됩니다. AI 준비 녹화만 별도 승인 후 음성·카메라 AI와 병행할 수 있습니다."))
         label(t("Single recording: up to 30 min / 3 GiB sample payload. No automatic rollover.",
             "단일 녹화 최대 30분 / 샘플 데이터 3GiB. 자동 분할 없음."))
+        label(t("Recovery preserves old incomplete files privately; recovered/retained data uses storage and is not automatically exported.",
+            "복구 파일은 앱 내부에 보존되며 저장 공간을 사용합니다. 자동 삭제/내보내기 없음."))
+        button(t("Retry idle recovery"," 녹화 없을 때 복구 다시 실행")) {
+            if(ProcessMedia.busy()) status.text=t("Media busy","미디어 사용 중")
+            else ProcessMedia.scope.launch { ProcessMedia.recoverIdle(activity.applicationContext,retry=true) }
+        }
         button(t("Stop capture / finalize MP4","캡처 종료 및 MP4 저장")) { ProcessMedia.stopCurrent() }
         button(t("Export last finalized MP4","최근 완료된 MP4 내보내기")) {
             val file=lastRecording()
@@ -246,7 +252,9 @@ internal class M3ControlsPanel(
                     " finalizeIssue="+(m?.finalizationIssue ?: "-")+" sizeCap="+(m?.fileSizeLimitReached ?: false)+
                     "\nPCM missing="+(m?.pcmDeliveryGapFrames ?: 0)+" stale="+(m?.pcmStaleFrames ?: 0)+
                     " AAC overruns="+(m?.pcmEncoderOverruns ?: 0)+" clock discontinuities="+(m?.audioClockDiscontinuities ?: 0)+
-                    "\nRecovery: "+ProcessMedia.recoveryStatus.value+
+                    "\nClock reanchors="+(m?.audioClockReanchors ?: 0)+" clock recovering="+(m?.audioClockRecoveryPending ?: false)+
+                    " mic late close="+(m?.microphoneLateCloseConfirmed ?: false)+
+                    "\nRecovery (counts this scan): "+ProcessMedia.recoveryStatus.value+
                     "\nLast finalized: "+(ProcessMedia.lastFile.value?.name ?: "-")
                 endpoint.text="Phone endpoint: "+(request.phone?.registeredEndpoint?.value ?: "-")
                 delay(500)

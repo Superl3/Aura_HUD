@@ -7,6 +7,7 @@ import android.os.Binder
 import android.content.pm.ServiceInfo
 import android.os.IBinder
 import io.github.superl3.aurahud.hardware.MediaPhase
+import io.github.superl3.aurahud.hardware.MediaEnd
 import kotlinx.coroutines.*
 
 /** Non-exported typed FGS; only a fresh approved in-process request starts capture.
@@ -49,9 +50,8 @@ open class MediaCaptureService:Service() {
                 var last=""
                 try {
                     while(isActive && !session.completion.isCompleted) {
-                        if(!ProcessMedia.captureAllowed(this@MediaCaptureService,next.request)) {
-                            ProcessMedia.stop(next); break
-                        }
+                        val policy=ProcessMedia.capturePolicyEnd(this@MediaCaptureService,next.request)
+                        if(policy!=null && !next.stopping) ProcessMedia.stop(next,policy)
                         val s=session.state.value
                         val text=when {
                             s.phase==MediaPhase.STOPPING -> "Capture stopping"
@@ -65,7 +65,7 @@ open class MediaCaptureService:Service() {
                         delay(250)
                     }
                 } catch(e:CancellationException) { throw e }
-                catch(_:RuntimeException) { ProcessMedia.stop(next) }
+                catch(_:RuntimeException) { ProcessMedia.stop(next,MediaEnd.POLICY_STOP) }
             }
         } catch(_:RuntimeException) {
             ProcessMedia.reject(next,"FOREGROUND_CAPTURE_FAILED")
@@ -92,7 +92,7 @@ open class MediaCaptureService:Service() {
             .addAction(Notification.Action.Builder(null,"Stop capture",stop).build()).build()
     }
     override fun onDestroy() {
-        run?.let(ProcessMedia::stop)
+        run?.let { ProcessMedia.stop(it,MediaEnd.POLICY_STOP) }
         run=null
         if(promoted) { promoted=false; stopForeground(STOP_FOREGROUND_REMOVE) }
         scope.cancel()

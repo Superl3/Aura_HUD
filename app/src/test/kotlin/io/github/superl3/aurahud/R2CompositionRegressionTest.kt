@@ -108,12 +108,45 @@ class R2CompositionRegressionTest {
         val finished=java.io.File(dir,"keep.mp4").apply { writeBytes(byteArrayOf(2)) }
         kotlinx.coroutines.runBlocking { ProcessMedia.recoverIdle(activity) }
         assertFalse(stale.exists())
+        val retained=java.io.File(dir,"aurahud-stale.mp4.retained")
+        assertTrue(retained.isFile)
+        assertArrayEquals(byteArrayOf(0,0,0,16,109,100,97,116,1),retained.readBytes())
         assertTrue(young.exists())
         assertTrue(finished.exists())
-        assertEquals("RECOVERED=0 REMOVED=1 RETAINED=0",ProcessMedia.recoveryStatus.value)
+        assertEquals("RECOVERED=0 REMOVED=0 RETAINED=1 TIMEOUT=false LIMITED=false FAILED=false",ProcessMedia.recoveryStatus.value)
         assertNull(ProcessMedia.lastFile.value)
         assertFalse(ProcessMedia.busy())
         assertNull(nextCaptureStart())
+    }
+    @Test fun capturePolicyDistinguishesPermissionAndNotificationFailure() {
+        val req=io.github.superl3.aurahud.hardware.MediaCaptureRequest(recordingFile=java.io.File(activity.filesDir,"test.mp4"))
+        assertNull(ProcessMedia.capturePolicyEnd(activity,req))
+        shadowOf(app).denyPermissions(Manifest.permission.CAMERA)
+        assertEquals(io.github.superl3.aurahud.hardware.MediaEnd.PERMISSION_REQUIRED,ProcessMedia.capturePolicyEnd(activity,req))
+        shadowOf(app).grantPermissions(Manifest.permission.CAMERA)
+        manager.deleteNotificationChannel(MediaCaptureService.CHANNEL)
+        manager.createNotificationChannel(NotificationChannel(MediaCaptureService.CHANNEL,"disabled",NotificationManager.IMPORTANCE_NONE))
+        assertEquals(io.github.superl3.aurahud.hardware.MediaEnd.POLICY_STOP,ProcessMedia.capturePolicyEnd(activity,req))
+    }
+    @Test fun exactPreviewLossCannotRearmOrUsePendingKey() {
+        val gate=ToolPresentationGate<String>()
+        val input=ToolApprovalInput()
+        assertFalse(gate.valid("before-submission"))
+        assertTrue(gate.arm("preview1"))
+        val t=SystemClock.uptimeMillis()
+        input.presented(t)
+        assertTrue(gate.valid("preview1"))
+        assertFalse(gate.valid(null))
+        assertFalse(gate.arm("preview2"))
+        assertFalse(gate.valid("preview1"))
+        val k=KeyEvent(t+700,t+700,KeyEvent.ACTION_DOWN,KeyEvent.KEYCODE_F2,0)
+        assertFalse(input.accept(k,t+700,gate.valid("preview1")))
+        assertFalse(input.accept(KeyEvent(t+700,t+701,KeyEvent.ACTION_UP,KeyEvent.KEYCODE_F2,0),t+701,gate.valid("preview1")))
+        val fresh=ToolPresentationGate<String>()
+        assertTrue(fresh.arm("preview2"))
+        assertTrue(fresh.valid("preview2"))
+        assertFalse(fresh.valid("preview3"))
+        assertFalse(fresh.valid("preview2"))
     }
     @Test fun earlyStopReleasesReservationAndLateBindingCannotDispatch() {
         val run=reserve()

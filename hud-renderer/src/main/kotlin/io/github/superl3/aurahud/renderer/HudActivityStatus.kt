@@ -6,7 +6,7 @@ import java.util.Locale
  * never feature selection, consent, configured provider, or a pending request
  * to a positive active indicator. UNKNOWN is intentionally distinct from OFF.
  */
-enum class HudRecordingState { UNKNOWN, STOPPED, STARTING, RECORDING, STOPPING, ERROR }
+enum class HudRecordingState { UNKNOWN, STOPPED, STARTING, RECORDING, STOPPING, SALVAGED, ERROR }
 enum class HudTransferState { UNKNOWN, OFF, SENDING, BLOCKED, ERROR }
 enum class HudMicState { UNKNOWN, OFF, ACTIVE, BLOCKED, ERROR }
 enum class HudAiState { UNKNOWN, IDLE, LISTENING, PROCESSING, SPEAKING, INTERRUPTED, ERROR }
@@ -58,6 +58,7 @@ internal fun HudActivityStatus.chips(locale: Locale): List<HudStatusChip> {
             HudRecordingState.STARTING -> c("REC START","녹화 준비",pending)
             HudRecordingState.RECORDING -> c("REC ON","녹화 중",active)
             HudRecordingState.STOPPING -> c("REC END","녹화 종료중",pending)
+            HudRecordingState.SALVAGED -> c("REC SAVED/ERR","녹화 보존/오류",warning)
             HudRecordingState.ERROR -> c("REC ERR","녹화 오류",warning)
         },
         when(transfer) {

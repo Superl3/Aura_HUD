@@ -44,7 +44,7 @@ internal object ProcessMedia {
     private val ledger=MediaGrantLedger()
     private var engine: PuckMediaEngine?=null
     private var current: Run?=null
-    private var recoveryAttempted=false
+    private var recoveryComplete=false
     private var recoveryRunning=false
     private val recoveryMutable=MutableStateFlow("NOT_RUN")
     val recoveryStatus=recoveryMutable.asStateFlow()
@@ -52,17 +52,19 @@ internal object ProcessMedia {
     /** One idle startup scan, main-confined reservation and off-main disk work.
      * The engine also gates recovery with CameraOwnership and checks each orphan.
      * Recovery never adds a file to the exportable recording list. */
-    suspend fun recoverIdle(context:Context) {
-        if(current!=null || recoveryAttempted || recoveryRunning) return
-        recoveryAttempted=true
+    suspend fun recoverIdle(context:Context, retry:Boolean=false) {
+        if(current!=null || (!retry && recoveryComplete) || recoveryRunning) return
+        recoveryComplete=false
         recoveryRunning=true
         recoveryMutable.value="SCANNING"
         try {
             val media=engine(context)
             val dir=recordingDirectory(context)
             val result=withContext(Dispatchers.IO) { media.recoverAbandonedPartials(dir) }
+            recoveryComplete=result!=null && !result.timedOut && !result.scanLimited && !result.failed
             recoveryMutable.value=result?.let {
-                "RECOVERED="+it.recovered+" REMOVED="+it.removed+" RETAINED="+it.retained
+                "RECOVERED="+it.recovered+" REMOVED="+it.removed+" RETAINED="+it.retained+
+                    " TIMEOUT="+it.timedOut+" LIMITED="+it.scanLimited+" FAILED="+it.failed
             } ?: "UNAVAILABLE"
         } catch(e:CancellationException) { recoveryMutable.value="CANCELLED"; throw e }
         catch(_:Exception) { recoveryMutable.value="FAILED" }
@@ -91,11 +93,16 @@ internal object ProcessMedia {
 
     private fun resumed(activity:Activity?)=activity!=null && !activity.isFinishing && !activity.isDestroyed &&
         (activity as? LifecycleOwner)?.lifecycle?.currentState==Lifecycle.State.RESUMED
-    fun captureAllowed(context:Context,request:MediaCaptureRequest)=
+    fun capturePolicyEnd(context:Context,request:MediaCaptureRequest):MediaEnd? =
         runCatching {
-            hasPermissions(context,request.recordingFile!=null || request.aiImages,request.recordAudio || request.aiPcm) &&
-                MediaCaptureService.notificationsAllowed(context)
-        }.getOrDefault(false)
+            when {
+                !hasPermissions(context,request.recordingFile!=null || request.aiImages,request.recordAudio || request.aiPcm) ->
+                    MediaEnd.PERMISSION_REQUIRED
+                !MediaCaptureService.notificationsAllowed(context) -> MediaEnd.POLICY_STOP
+                else -> null
+            }
+        }.getOrDefault(MediaEnd.POLICY_STOP)
+    fun captureAllowed(context:Context,request:MediaCaptureRequest)=capturePolicyEnd(context,request)==null
     fun externalApproved(run:Run)=run.external?.let { permitted(run,it) }==true
     fun externalApproved()=current?.let(::externalApproved)==true
 
@@ -215,19 +222,19 @@ internal object ProcessMedia {
     fun revoke(run:Run,approval:ExternalMediaGrant) {
         if(!ledger.revokeExternal(run.grant,approval)) return
         run.external=null
-        if(!run.grant.recording) stop(run)
+        if(!run.grant.recording) stop(run,MediaEnd.AUTHORIZATION_REVOKED)
     }
-    fun stopCurrent() { current?.let(::stop) }
-    fun stopToken(token:String?) { current?.takeIf { it.token==token }?.let(::stop) }
-    fun stop(run:Run) {
+    fun stopCurrent() { current?.let { stop(it) } }
+    fun stopToken(token:String?) { current?.takeIf { it.token==token }?.let { stop(it) } }
+    fun stop(run:Run,reason:MediaEnd=MediaEnd.USER_STOP) {
         if(current!==run) return
         run.stopping=true
-        run.session?.stop()
+        run.session?.stop(reason)
         ledger.stop(run.grant)
         run.external=null
         if(run.session==null) finish(run,null)
     }
-    fun reject(run:Run,reason:String) { if(current===run) { stop(run); fail(reason) } }
+    fun reject(run:Run,reason:String) { if(current===run) { stop(run,MediaEnd.POLICY_STOP); fail(reason) } }
     private fun finish(run:Run,final:MediaState?) {
         if(current!==run) return
         ledger.stop(run.grant)

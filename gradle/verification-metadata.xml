@@ -2562,5 +2562,10 @@
             <sha256 value="6e11986ea7250b51f847157e2dc937f32a306804dfce0007a5e81ddb9b95c579" origin="Canonical Maven Central and SHA1 sidecar checked for R3 Linux CI"/>
          </artifact>
       </component>
+      <component group="com.google.guava" name="guava-parent" version="33.4.8-jre">
+         <artifact name="guava-parent-33.4.8-jre.pom">
+            <sha256 value="a03c5199a1be14443df7fd40ba8673b1c6aae04deef6688ce7d573ea489e3a20" origin="Canonical Maven Central and SHA1 sidecar checked for integrated R3"/>
+         </artifact>
+      </component>
    </components>
 </verification-metadata>

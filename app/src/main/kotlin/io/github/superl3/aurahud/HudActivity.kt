@@ -72,8 +72,14 @@ abstract class HudActivity : ComponentActivity() {
                                val session:M3RealtimeSession,val preview:String,
                                val accepted:CompletableDeferred<Boolean>) {
         val input=ToolApprovalInput()
+        val identity=HudApprovalPreview(preview)
+        val presentation=ToolPresentationGate<HudApprovalReceipt>()
+        val expiresAt=SystemClock.uptimeMillis()+7000
     }
     private var toolApproval:ToolApproval?=null
+    protected fun activeApprovalPreview():HudApprovalPreview?=toolApproval?.identity
+    // Managed has no equivalent exact native layer receipt; sensitive tools fail closed.
+    protected open fun presentedApproval(preview:HudApprovalPreview):HudApprovalReceipt?=null
     private var phone: PuckCompanionTransport? = null
     private val phoneOwner = Any()
     private var speechConsent: HudOwnerLease? = null
@@ -351,6 +357,7 @@ abstract class HudActivity : ComponentActivity() {
             m?.recordingActive==true -> HudRecordingState.RECORDING
             ProcessMedia.recordingRequested() && m?.phase==MediaPhase.STOPPING -> HudRecordingState.STOPPING
             ProcessMedia.recordingRequested() -> HudRecordingState.STARTING
+            m?.phase==MediaPhase.FAILED && ProcessMedia.lastWasRecording && m.completedFile!=null -> HudRecordingState.SALVAGED
             m?.phase==MediaPhase.FAILED && ProcessMedia.lastWasRecording -> HudRecordingState.ERROR
             else -> HudRecordingState.STOPPED
         }
@@ -442,8 +449,7 @@ abstract class HudActivity : ComponentActivity() {
         // Explicit approval is a separate physical key, never SELECT/Enter.
         if(event.keyCode==KeyEvent.KEYCODE_F2) {
             toolApproval?.let { ticket ->
-                val eligible=toolApproval===ticket && realtime===ticket.session &&
-                    toolCurrent(ticket.lease,ticket.request) && approvalAudioQuiet(ticket.session)
+                val eligible=approvalEligible(ticket)
                 if(ticket.input.accept(event,SystemClock.uptimeMillis(),eligible))
                     ticket.accepted.complete(true)
             }
@@ -592,20 +598,44 @@ abstract class HudActivity : ComponentActivity() {
         return phase in setOf(RealtimeStatus.Phase.LISTENING,RealtimeStatus.Phase.THINKING) &&
             !speaker.playing && speaker.releaseConfirmed && (speaker.generation==null || speaker.end!=null)
     }
-    private suspend fun confirmRealtimeTool(captured:HudOwnerLease,req:HudToolRequest,
-                                            message:String):Boolean {
-        val session=realtime ?: return false
-        if(!toolCurrent(captured,req) || toolApproval!=null || !approvalAudioQuiet(session)) return false
+    private fun approvalContext(ticket:ToolApproval):Boolean =
+        toolApproval===ticket && realtime===ticket.session && SystemClock.uptimeMillis()<=ticket.expiresAt &&
+            toolCurrent(ticket.lease,ticket.request) && approvalAudioQuiet(ticket.session)
+    private fun approvalEligible(ticket:ToolApproval):Boolean {
+        if(!approvalContext(ticket)) { ticket.presentation.cancel(); return false }
+        return ticket.presentation.valid(presentedApproval(ticket.identity))
+    }
+    /** The exact submitted preview remains live through the protected operation.
+     * Never authorize a cached receipt after a focus/visibility gap. */
+    private suspend fun withRealtimeToolApproval(captured:HudOwnerLease,req:HudToolRequest,
+        message:String, operation:suspend (() -> Boolean)->ToolOutcome):ToolOutcome {
+        fun denied()=ToolOutcome("Denied by user policy",false)
+        val session=realtime ?: return denied()
+        if(managed || !toolCurrent(captured,req) || toolApproval!=null) return denied()
+        if(!approvalAudioQuiet(session)) return ToolOutcome("Denied: audio release not confirmed",false)
         val preview="F2: approve / Enter: cancel\n"+message
         val ticket=ToolApproval(captured,req,session,preview,CompletableDeferred())
         toolApproval=ticket
         try {
             if(!composition.publishAssistant(captured,HudContent.Message(ticket.preview,DataOrigin.DEVICE)) ||
-                toolApproval!==ticket) return false
-            ticket.input.presented(SystemClock.uptimeMillis())
-            return withTimeoutOrNull(7000) { ticket.accepted.await() }==true &&
-                toolApproval===ticket && realtime===session && toolCurrent(captured,req) && approvalAudioQuiet(session)
+                toolApproval!==ticket) return denied()
+            val approved=withTimeoutOrNull(7000) {
+                // Arming starts at the first fresh fully laid-out focused XR submission.
+                while(approvalContext(ticket) && !ticket.accepted.isCompleted) {
+                    val receipt=presentedApproval(ticket.identity)
+                    if(receipt!=null && ticket.presentation.arm(receipt)) {
+                        ticket.input.presented(SystemClock.uptimeMillis())
+                        break
+                    }
+                    delay(25)
+                }
+                while(!ticket.accepted.isCompleted && approvalEligible(ticket)) delay(25)
+                ticket.accepted.isCompleted && ticket.accepted.await() && approvalEligible(ticket)
+            }==true
+            if(!approved || !approvalEligible(ticket)) return denied()
+            return operation { approvalEligible(ticket) }
         } finally {
+            ticket.presentation.cancel()
             ticket.input.cancel()
             if(toolApproval===ticket) {
                 toolApproval=null
@@ -630,8 +660,9 @@ abstract class HudActivity : ComponentActivity() {
                 val whole=utility.memoForEdit() ?: return ok("Memo unavailable")
                 val excerpt=whole.take(48)
                 if(!exactShort(excerpt)) return ok("Memo requires local review")
-                if(confirmRealtimeTool(captured,req,"Send memo excerpt?\n"+excerpt) &&
-                    utility.memoForEdit()==whole && toolCurrent(captured,req)) ok(excerpt) else denied()
+                withRealtimeToolApproval(captured,req,"Send memo excerpt?\n"+excerpt) { authorized ->
+                    if(utility.memoForEdit()==whole && authorized()) ok(excerpt) else denied()
+                }
             }
             HudTool.NOTIFICATIONS -> {
                 val peer=phone ?: return ok("Phone unavailable")
@@ -641,30 +672,32 @@ abstract class HudActivity : ComponentActivity() {
                     ?: return ok("No shared notifications")
                 val excerpt=(latest.appLabel+": "+latest.title).take(48)
                 if(!exactShort(excerpt)) return ok("Notification requires local review")
-                if(confirmRealtimeTool(captured,req,"Send alert excerpt?\n"+excerpt) &&
-                    peer.authenticatedState.value.accepts(observed) && toolCurrent(captured,req)) ok(excerpt)
-                else denied()
+                withRealtimeToolApproval(captured,req,"Send alert excerpt?\n"+excerpt) { authorized ->
+                    if(peer.authenticatedState.value.accepts(observed) && authorized()) ok(excerpt) else denied()
+                }
             }
             HudTool.MEMO_WRITE -> {
                 val text=req.argument ?: return denied()
                 if(!exactShort(text)) return ok("Use local memo editor for longer text")
-                if(!confirmRealtimeTool(captured,req,"Replace memo?\n"+text)) return denied()
-                if(utility.saveMemo(text) { toolCurrent(captured,req) }) ok("Memo saved locally")
-                else ok("Memo not confirmed")
+                withRealtimeToolApproval(captured,req,"Replace memo?\n"+text) { authorized ->
+                    if(utility.saveMemo(text,authorized)) ok("Memo saved locally") else denied()
+                }
             }
             HudTool.TELEPROMPTER -> {
                 if(req.argument!="show") return ok("Teleprompter navigation requires its local HUD owner")
-                if(confirmRealtimeTool(captured,req,"Leave AI and show teleprompter?") && toolCurrent(captured,req))
-                    composition.openFeature(FeatureId.TELEPROMPTER)
-                denied() // changing HUD owner ends this AI lease, never return a stale success
+                withRealtimeToolApproval(captured,req,"Leave AI and show teleprompter?") { authorized ->
+                    if(authorized()) composition.openFeature(FeatureId.TELEPROMPTER)
+                    denied() // changing owner ends this AI lease
+                }
             }
             HudTool.RECORD_START -> ok("Use local recording controls, then approve AI. Capture tracks cannot be added mid-run.")
             HudTool.RECORD_STOP -> {
                 val session=realtime ?: return denied()
                 if(!session.recordingInThisSession()) return ok("No shared recording")
-                if(confirmRealtimeTool(captured,req,"Stop local recording and AI?") &&
-                    realtime===session && toolCurrent(captured,req)) session.stopRecording()
-                denied() // stopping the shared run invalidates the external grant
+                withRealtimeToolApproval(captured,req,"Stop local recording and AI?") { authorized ->
+                    if(realtime===session && authorized()) session.stopRecording()
+                    denied() // stopping invalidates the grant
+                }
             }
         }
     }
@@ -691,6 +724,7 @@ abstract class HudActivity : ComponentActivity() {
         toolApproval?.let { pending ->
             // Enter/SELECT always means decline/interrupt during a preview.
             // Replayed or ambiguous input cannot release any private data.
+            pending.presentation.cancel()
             pending.input.cancel()
             pending.accepted.complete(false)
             if(pending.lease===captured && realtime===pending.session) pending.session.interrupt()
@@ -763,7 +797,7 @@ abstract class HudActivity : ComponentActivity() {
         observeAssistant(captured)
     }
     private fun clearAssistant() {
-        toolApproval?.let { it.input.cancel(); it.accepted.complete(false) }; toolApproval=null
+        toolApproval?.let { it.presentation.cancel(); it.input.cancel(); it.accepted.complete(false) }; toolApproval=null
         realtime?.stop(); realtime=null
         speechConsent = null
         assistantJob?.cancel()
