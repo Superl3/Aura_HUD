@@ -38,10 +38,15 @@ public final class BridgeLink {
     public static boolean phoneLocalReady(){return BridgeService.running && BridgeService.wifiReady && !BridgeService.pairingCode.isEmpty();}
     public static boolean phoneInternetRequested(){return BridgeService.internetRequested;}
     public static boolean phoneRelayReady(){return BridgeService.internetRequested && BridgeService.relay!=null;}
+    public static String phoneRelayStats(){
+        SocksRelay r=BridgeService.relay;
+        return r==null?"Relay counters: off":"Relay TCP="+r.tcp.get()+" UDP="+r.udp.get()+" bytes="+r.bytes.get()
+            +" reject="+r.rejected.get()+" error="+r.errors.get();
+    }
     public static String phoneStatus(){
         return BridgeService.status + "\nWi-Fi: " + (phoneLocalReady()?"Group/address ready":"Not ready")
             + "\nCellular: " + (BridgeService.cellularReady?"Validated":BridgeService.internetRequested?"Waiting":"Off")
-            + "\nInternet relay: " + (phoneRelayReady()?"Listening; Puck internet unverified":"Not listening");
+            + "\nInternet relay: " + (phoneRelayReady()?"Listening; Puck internet unverified":"Not listening")+"\n"+phoneRelayStats();
     }
     public static String phoneProfile(){return phoneLocalReady()?BridgeService.pairingCode:null;}
     public static void startPhone(Context c){c.startForegroundService(new Intent(c,BridgeService.class).setAction("LOCAL_START"));}
@@ -135,7 +140,10 @@ public final class BridgeLink {
         c.startForegroundService(new Intent(c,PuckVpnService.class).setAction("START")
             .putExtra("approvedHost",peer.getHostAddress()).putExtra("approvedAt",android.os.SystemClock.elapsedRealtime()));
     }
-    public static void stopVpn(Context c){c.stopService(new Intent(c,PuckVpnService.class));}
+    public static void stopVpn(Context c){
+        // The framework may hold a bound VpnService even after stopService().
+        if(vpnRunning(c))c.startService(new Intent(c,PuckVpnService.class).setAction("STOP"));
+    }
     public static void queryVpn(Context c){if(vpnRunning(c))c.startService(new Intent(c,PuckVpnService.class).setAction(PuckVpnService.ACTION_QUERY));}
     public static String vpnAction(){return PuckVpnService.ACTION_STATUS;}
     public static String vpnPermission(Context c){return PuckVpnService.statusPermission(c);}

@@ -29,6 +29,13 @@ public final class PuckVpnService extends VpnService {
     private long lastRx;
     private Network bound;
     private final Runnable healthTask=this::healthCheck;
+    private final Runnable statsTask=new Runnable(){
+        @Override public void run(){
+            if(stopping||!started)return;
+            publish(status);
+            main.postDelayed(this,2000);
+        }
+    };
     private void scheduleHealth(long delay){
         if(stopping)return;main.removeCallbacks(healthTask);main.postDelayed(healthTask,delay);
     }
@@ -44,6 +51,7 @@ public final class PuckVpnService extends VpnService {
     private long lastProbe=-1;
     @Override public int onStartCommand(Intent i,int flags,int id){
         if(i!=null&&"STOP".equals(i.getAction())){finish("VPN stopped");return START_NOT_STICKY;}
+        if(stopping)return START_NOT_STICKY;
         if(foreground){publish(status);return START_NOT_STICKY;}
         if(i!=null&&ACTION_QUERY.equals(i.getAction())){stopSelf();return START_NOT_STICKY;}
         try{
@@ -188,7 +196,7 @@ public final class PuckVpnService extends VpnService {
                 int rc=code;
                 main.post(()->{if(!stopping)finish("Native VPN engine exited: "+rc);});
             },"PuckNativeVpn");
-            engine.start();
+            engine.start();main.postDelayed(statsTask,2000);
         }catch(Exception e){finish("VPN establish: "+e.getClass().getSimpleName());}
     }
     private void publish(String s){
@@ -200,20 +208,36 @@ public final class PuckVpnService extends VpnService {
         }catch(Throwable ignored){}
         sendBroadcast(new Intent(ACTION_STATUS).setPackage(getPackageName()).putExtra("status",detail).putExtra("state",state),statusPermission(this));
     }
+    /** Release routing before stopSelf: system binding can defer onDestroy. Main-thread only. */
+    private void releaseRouting(){
+        main.removeCallbacksAndMessages(null);
+        generation++;
+        if(cm!=null&&callback!=null)try{cm.unregisterNetworkCallback(callback);}catch(RuntimeException ignored){}
+        callback=null;
+        worker.shutdownNow();
+        ParcelFileDescriptor old=tun;tun=null;
+        if(old!=null)try{old.close();}catch(IOException ignored){}
+        started=false;
+        // Do not unbind while native threads may still be unwinding. Their
+        // sockets remain on the approved upstream until this process exits.
+        bound=null;wifi=null;
+        if(foreground){stopForeground(STOP_FOREGROUND_REMOVE);foreground=false;}
+    }
     private void finish(String s){
         if(stopping)return;
-        stopping=true;state="stopped";publish(s);stopSelf();
+        stopping=true;state="stopped";publish(s);
+        releaseRouting();stopSelf();
+        // HEV is confined to :n_vpn. Terminate the old generation even if the
+        // system temporarily retains a bound service or the native read blocks.
+        main.postDelayed(()->android.os.Process.killProcess(android.os.Process.myPid()),750);
     }
-    @Override public void onRevoke(){finish("VPN revoked by Android");super.onRevoke();}
+    @Override public void onRevoke(){
+        // Android may invoke onRevoke on a binder thread; serialize with startup/health.
+        main.post(()->finish("VPN revoked by Android"));
+    }
     @Override public void onDestroy(){
-        stopping=true;main.removeCallbacksAndMessages(null);
-        if(cm!=null&&callback!=null)try{cm.unregisterNetworkCallback(callback);}catch(RuntimeException ignored){}
-        worker.shutdownNow();
-        if(tun!=null)try{tun.close();}catch(IOException ignored){}
-        stopForeground(STOP_FOREGROUND_REMOVE);
+        stopping=true;releaseRouting();
         super.onDestroy();
-        // Native upstream quit can wait indefinitely on failed init. The engine is isolated
-        // in :vpn; terminating only this process releases all its descriptors and threads.
         android.os.Process.killProcess(android.os.Process.myPid());
     }
 }

@@ -126,7 +126,7 @@ class NConnectionActivity : ComponentActivity() {
         ui.button(vpn,t("Start VPN / Android approval", "VPN 시작 · Android 승인")){
             withPermissions(wifiPermissions()+Manifest.permission.POST_NOTIFICATIONS){requestVpn()}
         }
-        ui.button(vpn,t("Stop VPN only", "VPN만 종료")){vpnPending=false;vpnApprovalPeer=null;BridgeLink.stopVpn(this)}
+        ui.button(vpn,t("Stop VPN only", "VPN만 종료")){vpnPending=false;vpnApprovalPeer=null;vpnDetail.text=t("Stopping VPN...", "VPN 종료 중...");runCatching{BridgeLink.stopVpn(this)}.onFailure{message(t("VPN stop failed; use Android VPN settings", "VPN 종료 실패. Android VPN 설정을 이용하세요."))}}
         val recovery=ui.card(t("Recovery", "복구"))
         ui.button(recovery,t("Manual Wi-Fi credentials (fallback)", "Wi-Fi 정보 확인 (대체 경로)")){
             val credentials=BridgeLink.manualWifi(this)
