@@ -35,4 +35,27 @@
     <string name="queued">Queued for this connection only. Keep the text and resend manually after a disconnect if needed.</string>
     <string name="connection_notification">Allow connection status notifications</string>
     <string name="paste_pairing_code">Paste private pairing code</string>
+    <string name="aux_info">Optional one-use AI relay and recording receipt. Each requires fresh approval; unused approval expires after 60 seconds or on disconnect.</string>
+    <string name="arm_ai">Allow next AI gateway session</string>
+    <string name="arm_recording">Allow next recording</string>
+    <string name="approve_ai_lane">Allow one paired Puck AI session to %1$s (HTTPS ticket and WSS) using this phone\'s Internet? TLS stays end-to-end. Camera and audio consent are separate on Puck.</string>
+    <string name="approve_recording_lane">Allow one finalized recording from the paired Puck into private app storage (up to 2 GiB)? No automatic upload.</string>
+    <string name="ai_lane_armed">AI relay approved for next request</string>
+    <string name="recording_armed">Recording receipt approved for next request</string>
+    <string name="ai_lane_active">AI relay opening or active</string>
+    <string name="recording_receiving">Recording lane opening or receiving</string>
+    <string name="aux_idle">No auxiliary transfer authorized or active</string>
+    <string name="internet_validated">Phone Internet: Android validated (provider reachability untested)</string>
+    <string name="internet_unavailable">Phone Internet: no validated network</string>
+    <string name="recording_received">Verified recording available in private storage</string>
+    <string name="cancel_aux">Cancel AI relay / recording receipt</string>
+    <string name="export_recording">Export verified recording</string>
+    <string name="delete_recording">Delete received recording</string>
+    <string name="confirm_delete_recording">Delete the received private copy? The original on Puck is not changed.</string>
+    <string name="recording_saved">Recording exported</string>
+    <string name="aux_failed">Auxiliary transfer failed; control connection remains independent.</string>
+    <string name="manual_endpoint">Optional Puck local IPv4:port (if discovery fails)</string>
+    <string name="bad_endpoint">Enter a private numeric IPv4 address and port shown by Puck.</string>
+    <string name="gateway_origin">Approved HTTPS gateway origin (https://host)</string>
+    <string name="bad_gateway">Enter an HTTPS hostname, without credentials or path.</string>
 </resources>
