@@ -21,10 +21,33 @@ data class HudActivityStatus(
 )
 
 internal enum class HudChipTone { NORMAL, ACTIVE, PENDING, WARNING }
-internal data class HudStatusChip(val label: String,val tone: HudChipTone)
+internal enum class HudChipMark { OFF, ACTIVE, PENDING, UNKNOWN, WARNING, CONNECTED }
+internal data class HudStatusChip(
+    val label: String,
+    val tone: HudChipTone,
+    val icon: HudIcon,
+    val mark: HudChipMark
+)
 internal fun HudActivityStatus.chips(locale: Locale): List<HudStatusChip> {
     val ko=locale.language=="ko"
-    fun c(en:String,kr:String,tone:HudChipTone=HudChipTone.NORMAL)=HudStatusChip(if(ko) kr else en,tone)
+    // Keep the full localized status in the model for diagnostics. Raster draws
+    // only a line icon and a state mark (not color alone).
+    val icons=listOf(HudIcon.RECORD,HudIcon.TRANSFER,HudIcon.MIC,HudIcon.SPARK,HudIcon.NETWORK)
+    val unknown=listOf(recording==HudRecordingState.UNKNOWN,transfer==HudTransferState.UNKNOWN,
+        microphone==HudMicState.UNKNOWN,ai==HudAiState.UNKNOWN,network==HudNetworkState.UNKNOWN)
+    var index=0
+    fun c(en:String,kr:String,tone:HudChipTone=HudChipTone.NORMAL):HudStatusChip {
+        val i=index++
+        val mark=when {
+            unknown[i] -> HudChipMark.UNKNOWN
+            tone==HudChipTone.ACTIVE -> HudChipMark.ACTIVE
+            tone==HudChipTone.PENDING -> HudChipMark.PENDING
+            tone==HudChipTone.WARNING -> HudChipMark.WARNING
+            i==4 && network==HudNetworkState.ONLINE -> HudChipMark.CONNECTED
+            else -> HudChipMark.OFF
+        }
+        return HudStatusChip(if(ko) kr else en,tone,icons[i],mark)
+    }
     val active=HudChipTone.ACTIVE
     val pending=HudChipTone.PENDING
     val warning=HudChipTone.WARNING

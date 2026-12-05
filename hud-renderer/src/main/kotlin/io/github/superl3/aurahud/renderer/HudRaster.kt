@@ -74,22 +74,40 @@ internal object HudRaster {
 
         val hasStatus=page.statusChips.isNotEmpty()
         if(hasStatus) {
-            val width=(WIDTH-2*MARGIN)/5
-            page.statusChips.take(5).forEachIndexed { i,chip ->
-                val x=MARGIN+i*width
-                val color=when(chip.tone) {
-                    HudChipTone.NORMAL -> normal
-                    HudChipTone.ACTIVE -> white
-                    HudChipTone.PENDING -> pending
-                    HudChipTone.WARNING -> warning
+            val chips=page.statusChips.take(5)
+            val slot=80f
+            val start=(WIDTH-slot*chips.size)/2f
+            val top=HudLayoutMetrics.TOP.toFloat()
+            chips.forEachIndexed { i,chip ->
+                val x=start+i*slot
+                val color=when(chip.mark) {
+                    HudChipMark.OFF -> Color.argb(160,170,255,180)
+                    HudChipMark.CONNECTED -> normal
+                    HudChipMark.ACTIVE -> if(chip.icon==HudIcon.RECORD) Color.rgb(255,92,92) else white
+                    HudChipMark.PENDING -> pending
+                    HudChipMark.UNKNOWN -> normal
+                    HudChipMark.WARNING -> warning
                 }
-                centered(chip.label,HudRect(x+4,HudLayoutMetrics.TOP,x+width-4,
-                    HudLayoutMetrics.TOP+HudLayoutMetrics.STATUS_HEIGHT-5),30f,23f,color,chip.tone!=HudChipTone.NORMAL)
-                if(chip.tone==HudChipTone.ACTIVE)
-                    line(x+14f,(HudLayoutMetrics.TOP+HudLayoutMetrics.STATUS_HEIGHT-5).toFloat(),
-                        x+width-14f,(HudLayoutMetrics.TOP+HudLayoutMetrics.STATUS_HEIGHT-5).toFloat(),color)
-                if(i<4) line((x+width).toFloat(),HudLayoutMetrics.TOP+4f,(x+width).toFloat(),
-                    HudLayoutMetrics.TOP+HudLayoutMetrics.STATUS_HEIGHT-8f,normal)
+                icon(canvas,chip.icon,x+9f,top+4f,32f,color)
+                val markPaint=Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color=color; style=Paint.Style.FILL }
+                val mx=x+51f
+                val my=top+21f
+                when(chip.mark) {
+                    HudChipMark.ACTIVE -> canvas.drawCircle(mx,my,4.5f,markPaint)
+                    HudChipMark.OFF -> line(mx-5f,my+5f,mx+5f,my-5f,color)
+                    HudChipMark.PENDING -> {
+                        canvas.drawCircle(mx-5f,my,2f,markPaint)
+                        canvas.drawCircle(mx+2f,my,2f,markPaint)
+                        canvas.drawCircle(mx+9f,my,2f,markPaint)
+                    }
+                    HudChipMark.CONNECTED -> {
+                        line(mx-6f,my,mx-1f,my+5f,color)
+                        line(mx-1f,my+5f,mx+8f,my-5f,color)
+                    }
+                    HudChipMark.UNKNOWN, HudChipMark.WARNING ->
+                        centered(if(chip.mark==HudChipMark.UNKNOWN) "?" else "!",
+                            HudRect((mx-12).toInt(),top.toInt(),(mx+13).toInt(),(top+40).toInt()),30f,24f,color,true)
+                }
             }
         }
         val titleY=HudLayoutMetrics.titleTop(hasStatus)
@@ -201,6 +219,9 @@ internal object HudRaster {
             HudIcon.CHAT -> path(3f,4f,21f,4f,21f,16f,12f,16f,6f,21f,6f,16f,3f,16f,3f,4f)
             HudIcon.SPARK -> { path(12f,2f,15f,9f,22f,12f,15f,15f,12f,22f,9f,15f,2f,12f,9f,9f,12f,2f) }
             HudIcon.BATTERY -> { rect(2f,6f,20f,18f); l(22f,10f,22f,14f); l(6f,12f,16f,12f) }
+            HudIcon.RECORD -> { c.drawCircle(12f,12f,9f,p); c.drawCircle(12f,12f,4.5f,p) }
+            HudIcon.TRANSFER -> { l(12f,16f,12f,3f); path(6f,9f,12f,3f,18f,9f); path(4f,14f,4f,21f,20f,21f,20f,14f) }
+            HudIcon.NETWORK -> { path(2f,8f,7f,5f,12f,4f,17f,5f,22f,8f); path(5f,12f,9f,10f,15f,10f,19f,12f); path(9f,16f,12f,14f,15f,16f); c.drawCircle(12f,20f,1f,p) }
         }
         c.restore()
     }
