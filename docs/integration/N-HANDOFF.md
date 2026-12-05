@@ -207,3 +207,30 @@ Unconfirmed removal is explicitly reported. Compatibility 2.4 GHz is the
 new default, automatic band selectable before start; actual GO frequency
 and client count shown. No other group removal, no consent bypass.
 Physical N11 validation required. Both APKs built; three new regressions.
+
+## N12 / authenticated Bluetooth readiness for longer interruption
+N11 physical results: both APKs installed through Shubi, Puck installed
+bytes matched local candidate. Explicit 5 GHz group stop confirmed, 2.4 GHz
+new group at 2462 MHz, client=1, both AUH3 authenticated. A 32 s group
+interruption reproduced auto request failure; one saved exact request
+restored authentication. A subsequent short stop/restart transaction
+(3.56 s from stop action through restart action) recovered Puck app-only
+READY and AUH3 CONNECTED without any Puck input. Second short transaction
+3.05 s; phone observation expired in shared-device queue, so no second PASS.
+N11 push/PR CI succeeded (47521131580, 47521136793).
+N12 optional readiness channel: selected bonded peer stored encrypted and
+bound to the PB3 profile token. Existing pairs may explicitly choose their
+already bonded peer once on each device; new explicit provisioning records
+the selected peer. No automatic bonding or discovery of arbitrary devices.
+Secure RFCOMM with independent 32-byte client/server challenges and
+domain-separated HMAC authenticates readiness only. No Wi-Fi credential,
+media, Internet permission or AUH3 payload is sent. Phone listener lives
+only inside the explicitly started local group service. On Puck loss,
+configured mode waits up to 180 s for authenticated group readiness, then
+issues a single exact-network Android request; no retry after denial.
+Probe deadline 6 s, spacing 8 s, cancellation invalidates pending callbacks.
+Without configured bond, N11 bounded fallback remains. Actual Bluetooth
+readiness and extended interruption acceptance require device verification.
+Local N12 build20 and build21 produced both APKs but full unit tests failed
+in existing Windows SOCKS loopback tests (timeout/reset). Three new HMAC
+tests passed. Preserve both failure logs; do not claim local full PASS.

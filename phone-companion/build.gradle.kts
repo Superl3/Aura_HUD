@@ -13,8 +13,8 @@ android {
         applicationId = "io.github.superl3.aurahud.phone"
         minSdk = libs.versions.phoneMinSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 12
-        versionName = "0.4.10-n11-companion-candidate"
+        versionCode = 13
+        versionName = "0.4.11-n12-companion-candidate"
     }
 }
 dependencies {

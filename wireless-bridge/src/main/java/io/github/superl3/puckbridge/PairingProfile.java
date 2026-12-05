@@ -80,5 +80,28 @@ final class PairingProfile {
         c.updateAAD(role.getBytes(StandardCharsets.UTF_8));
         return parse(new String(c.doFinal(Base64.decode(p[1],Base64.NO_WRAP)),StandardCharsets.UTF_8));
     }
-    static void forget(Context ctx,String role) { if(!ctx.getSharedPreferences("pairings",0).edit().remove(role).commit())throw new IllegalStateException("Reset failed"); }
+    static void saveRecoveryPeer(Context ctx,String role,PairingProfile profile,String address)throws Exception{
+        if(!profile.modern()||!address.matches("(?i)[0-9a-f]{2}(:[0-9a-f]{2}){5}"))throw new IllegalArgumentException("Invalid recovery bond");
+        Cipher c=Cipher.getInstance("AES/GCM/NoPadding");c.init(Cipher.ENCRYPT_MODE,key());
+        c.updateAAD(("recovery-peer-v1:"+role+":"+profile.token).getBytes(StandardCharsets.UTF_8));
+        byte[] encrypted=c.doFinal(address.toUpperCase(Locale.ROOT).getBytes(StandardCharsets.US_ASCII));
+        String data=Base64.encodeToString(c.getIV(),Base64.NO_WRAP)+":"+Base64.encodeToString(encrypted,Base64.NO_WRAP);
+        if(!ctx.getSharedPreferences("pairings",0).edit().putString(role+"-recovery",data).commit())throw new IllegalStateException("Recovery bond save failed");
+    }
+    static String recoveryPeer(Context ctx,String role,PairingProfile profile){
+        if(profile==null||!profile.modern())return null;
+        try{
+            String data=ctx.getSharedPreferences("pairings",0).getString(role+"-recovery",null);
+            if(data==null)return null;
+            String[] pieces=data.split(":",-1);if(pieces.length!=2)return null;
+            Cipher c=Cipher.getInstance("AES/GCM/NoPadding");c.init(Cipher.DECRYPT_MODE,key(),new GCMParameterSpec(128,Base64.decode(pieces[0],Base64.NO_WRAP)));
+            c.updateAAD(("recovery-peer-v1:"+role+":"+profile.token).getBytes(StandardCharsets.UTF_8));
+            String address=new String(c.doFinal(Base64.decode(pieces[1],Base64.NO_WRAP)),StandardCharsets.US_ASCII);
+            return address.matches("[0-9A-F]{2}(:[0-9A-F]{2}){5}")?address:null;
+        }catch(Exception e){return null;}
+    }
+    static void clearRecoveryPeer(Context ctx,String role){
+        if(!ctx.getSharedPreferences("pairings",0).edit().remove(role+"-recovery").commit())throw new IllegalStateException("Recovery bond reset failed");
+    }
+    static void forget(Context ctx,String role) { if(!ctx.getSharedPreferences("pairings",0).edit().remove(role).remove(role+"-recovery").commit())throw new IllegalStateException("Reset failed"); }
 }

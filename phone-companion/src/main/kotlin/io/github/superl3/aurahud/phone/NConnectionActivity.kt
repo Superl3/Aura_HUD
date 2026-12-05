@@ -119,6 +119,20 @@ class NConnectionActivity : ComponentActivity() {
                 .setNegativeButton(android.R.string.cancel,null).show()
         }
         val advanced=ui.card(t("Recovery", "복구"))
+        ui.button(advanced,t("Select Puck for long recovery", "장기 재연결용 Puck 지정")){
+            withPermissions(btPermissions()){
+                BondPicker.choose(this){_,device->
+                    runCatching{BridgeLink.saveRecoveryPeer(this,true,device)}
+                        .onSuccess{message(t("Recovery bond saved","장기 재연결 기기 저장됨"))}
+                        .onFailure{message(t("Start the local group and pair first","로컬 연결과 페어링을 먼저 완료하세요."))}
+                }
+            }
+        }
+        ui.button(advanced,t("Disable long recovery", "장기 재연결 사용 안 함")){
+            runCatching{BridgeLink.clearRecoveryPeer(this,true)}
+                .onSuccess{message(t("Long recovery disabled","장기 재연결 해제"))}
+                .onFailure{message(t("Recovery reset failed","장기 재연결 해제 실패"))}
+        }
         ui.button(advanced,t("Bluetooth settings", "Bluetooth 설정")) { open(Settings.ACTION_BLUETOOTH_SETTINGS) }
         ui.button(advanced,t("Wi-Fi settings", "Wi-Fi 설정")) { open(Settings.ACTION_WIFI_SETTINGS) }
         ui.button(advanced,t("Reset both saved credentials on phone", "스마트폰 연결 정보 초기화")) {
@@ -152,7 +166,9 @@ class NConnectionActivity : ComponentActivity() {
                                 val result=runCatching {
                                     val incoming=Provisioning.expect(envelope,true,saved)
                                     val code=if(saved)null else PairCode.parse(incoming.payload)
-                                    RelayService.begin(this,code)
+                                    val started=RelayService.begin(this,code)
+                                    if(started)runCatching{BridgeLink.saveRecoveryPeer(this,true,device)}
+                                    started
                                 }.getOrDefault(false)
                                 message(if(result)t("Profile exchanged. Waiting for authenticated Puck.", "연결 정보 교환 완료. Puck 인증 대기 중.") else t("AUH3 start failed", "AUH3 연결 시작 실패"))
                             }

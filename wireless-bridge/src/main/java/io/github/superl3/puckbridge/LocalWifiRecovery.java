@@ -3,11 +3,12 @@ package io.github.superl3.puckbridge;
 /** Bounded foreground-only peer availability gate. Monotonic clock, no scan cache. */
 final class LocalWifiRecovery {
     static final long WINDOW_MS=90_000L, POLL_MS=2_000L, SCAN_INTERVAL_MS=30_000L, PLATFORM_FALLBACK_MS=20_000L;
-    private final long lostAt;
+    private final long lostAt,windowMs;
     private int scans;
     private long lastScan;
-    LocalWifiRecovery(long lostAt){this.lostAt=lostAt;}
-    boolean expired(long now){return now<lostAt||now-lostAt>=WINDOW_MS;}
+    LocalWifiRecovery(long lostAt){this(lostAt,WINDOW_MS);}
+    LocalWifiRecovery(long lostAt,long windowMs){this.lostAt=lostAt;this.windowMs=windowMs;}
+    boolean expired(long now){return now<lostAt||now-lostAt>=windowMs;}
     boolean freshMatch(long now,String expected,String actual,long observedMicros){
         if(expired(now)||expected==null||observedMicros<=0)return false;
         long observed=observedMicros/1000L;

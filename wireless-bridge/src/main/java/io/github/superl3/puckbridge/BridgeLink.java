@@ -36,6 +36,25 @@ public final class BridgeLink {
     }
     public static boolean phoneRunning(){return BridgeService.running;}
     public static boolean phoneStopping(){return BridgeService.teardownPending;}
+    public static void saveRecoveryPeer(Context c,boolean phone,android.bluetooth.BluetoothDevice peer)throws Exception{
+        if(peer==null||peer.getBondState()!=android.bluetooth.BluetoothDevice.BOND_BONDED)throw new IllegalArgumentException("Bond required");
+        PairingProfile p=phone?PairingProfile.load(c,"phone"):profile(c);
+        if(p==null)throw new IllegalStateException("Pair first");
+        PairingProfile.saveRecoveryPeer(c,phone?"phone":"puck",p,peer.getAddress());
+        if(phone&&phoneRunning()&&!phoneStopping())c.startService(new Intent(c,BridgeService.class).setAction("RECOVERY_REFRESH"));
+        if(!phone)privateWifi.cancelBeaconRecovery();
+    }
+    public static void clearRecoveryPeer(Context c,boolean phone){
+        PairingProfile.clearRecoveryPeer(c,phone?"phone":"puck");
+        if(phone&&phoneRunning()&&!phoneStopping())c.startService(new Intent(c,BridgeService.class).setAction("RECOVERY_REFRESH"));
+        if(!phone)privateWifi.cancelBeaconRecovery();
+    }
+    public static boolean recoveryPeerConfigured(Context c,boolean phone){
+        try{
+            PairingProfile p=phone?PairingProfile.load(c,"phone"):profile(c);
+            return PairingProfile.recoveryPeer(c,phone?"phone":"puck",p)!=null;
+        }catch(Exception e){return false;}
+    }
     public static boolean phoneLocalReady(){return BridgeService.running && BridgeService.wifiReady && !BridgeService.pairingCode.isEmpty();}
     public static boolean phoneInternetRequested(){return BridgeService.internetRequested;}
     public static boolean phoneRelayReady(){return BridgeService.internetRequested && BridgeService.relay!=null;}
@@ -48,7 +67,7 @@ public final class BridgeLink {
         return BridgeService.status + "\nWi-Fi: " + (phoneLocalReady()?"Group/address ready":"Not ready")
             + " / "+BridgeService.groupResult+(BridgeService.groupFrequency>0?" / "+BridgeService.groupFrequency+" MHz / clients="+BridgeService.groupClients:"")
             + "\nUplink: " + BridgeService.uplinkMode + " / " + (BridgeService.cellularReady?"Verified":BridgeService.internetRequested?BridgeService.cellularStage:"Off")
-            + "\nUplink result: "+BridgeService.uplinkNotice+"\nInternet relay: " + (phoneRelayReady()?"Listening; Puck internet unverified":"Not listening")+"\n"+phoneRelayStats();
+            + "\nBT recovery: "+BridgeService.recoveryStatus()+"\nUplink result: "+BridgeService.uplinkNotice+"\nInternet relay: " + (phoneRelayReady()?"Listening; Puck internet unverified":"Not listening")+"\n"+phoneRelayStats();
     }
     public static String phoneProfile(){return phoneLocalReady()?BridgeService.pairingCode:null;}
     public static void startPhone(Context c,boolean compatibility){

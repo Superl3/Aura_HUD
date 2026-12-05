@@ -41,6 +41,18 @@ public final class BridgeService extends Service {
     private final Runnable stopPoll=this::pollStop;
     static volatile String groupInterface = "";
     static volatile Rendezvous rendezvous;
+    private static volatile RecoveryBeacon.Server recovery;
+    static String recoveryStatus(){RecoveryBeacon.Server s=recovery;return s==null?"Off":s.status();}
+    private void refreshRecovery(){
+        closeRecovery();
+        String address=PairingProfile.recoveryPeer(this,"phone",profile);
+        if(address==null||stopping)return;
+        RecoveryBeacon.Server s=new RecoveryBeacon.Server(this,profile,address,()->running&&wifiReady&&!teardownPending&&rendezvous!=null);
+        recovery=s;s.start();
+    }
+    private void closeRecovery(){
+        RecoveryBeacon.Server s=recovery;recovery=null;if(s!=null)s.close();
+    }
     private final Handler handler=new Handler(Looper.getMainLooper());
     private ConnectivityManager cm;
     private ConnectivityManager.NetworkCallback callback;
@@ -72,6 +84,7 @@ public final class BridgeService extends Service {
         if(i!=null && "STOP".equals(i.getAction())) {beginStop("Stopped");return START_NOT_STICKY;}
         if(running){
             if(stopping)return START_NOT_STICKY;
+            if(i!=null&&"RECOVERY_REFRESH".equals(i.getAction())){refreshRecovery();return START_NOT_STICKY;}
             if(i!=null && "INTERNET_ON".equals(i.getAction())) enableInternet(UplinkPolicy.Mode.CELLULAR);
             if(i!=null && "INTERNET_CURRENT_ON".equals(i.getAction())) enableInternet(UplinkPolicy.Mode.CURRENT);
             if(i!=null && "INTERNET_OFF".equals(i.getAction())) disableInternet("Internet sharing off");
@@ -108,7 +121,7 @@ public final class BridgeService extends Service {
             if (Build.VERSION.SDK_INT >= 33) registerReceiver(p2pEvents, events, Context.RECEIVER_EXPORTED);
             else registerReceiver(p2pEvents, events);
             registered = true;
-            poll();
+            refreshRecovery();poll();
         }catch(Exception e){fatal("Startup: "+e.getClass().getSimpleName());}
         return START_NOT_STICKY;
     }
@@ -404,7 +417,7 @@ public final class BridgeService extends Service {
     private void fatal(String s){if(!stopping)beginStop(s);}
     private void beginStop(String reason){
         if(stopping)return;
-        stopping=true;teardownPending=true;stopReason=reason;
+        stopping=true;teardownPending=true;stopReason=reason;closeRecovery();
         createPendingAtStop=creating;createStopDeadline=createDeadline;
         creating=false;createEpoch++;polling=false;pollEpoch++;
         handler.removeCallbacksAndMessages(null);
@@ -459,7 +472,7 @@ public final class BridgeService extends Service {
         stopSelf();
     }
     @Override public void onDestroy(){
-        stopping=true;shutdown.finish();handler.removeCallbacksAndMessages(null);
+        stopping=true;shutdown.finish();handler.removeCallbacksAndMessages(null);closeRecovery();
         if(registered){try{unregisterReceiver(p2pEvents);}catch(RuntimeException ignored){} registered=false;}
         String reason=status;
         wifiReady=false;cellularReady=false;groupFrequency=0;groupClients=0;
