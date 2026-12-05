@@ -69,17 +69,43 @@ internal class SecretVault(context: Context, private val alias: String) {
     }
 }
 
+internal fun selectIdentityAlias(freshAlias: String, expectedPin: ByteArray?, available: Map<String, ByteArray>): String? =
+    if (expectedPin == null) freshAlias.takeIf { available.containsKey(it) }
+    else available.entries.singleOrNull { Wire.same(expectedPin, it.value) }?.key
+
+private class SingleServerIdentity(
+    private val alias: String,
+    private val key: java.security.PrivateKey,
+    private val chain: Array<X509Certificate>
+) : X509ExtendedKeyManager() {
+    private fun server(keyType: String?): String? = alias.takeIf { keyType == key.algorithm }
+    override fun getServerAliases(keyType: String?, issuers: Array<out java.security.Principal>?): Array<String>? =
+        server(keyType)?.let { arrayOf(it) }
+    override fun chooseServerAlias(keyType: String?, issuers: Array<out java.security.Principal>?, socket: Socket?): String? = server(keyType)
+    override fun chooseEngineServerAlias(keyType: String?, issuers: Array<out java.security.Principal>?, engine: SSLEngine?): String? = server(keyType)
+    override fun getClientAliases(keyType: String?, issuers: Array<out java.security.Principal>?): Array<String>? = null
+    override fun chooseClientAlias(keyType: Array<out String>?, issuers: Array<out java.security.Principal>?, socket: Socket?): String? = null
+    override fun chooseEngineClientAlias(keyType: Array<out String>?, issuers: Array<out java.security.Principal>?, engine: SSLEngine?): String? = null
+    override fun getCertificateChain(requested: String?): Array<X509Certificate>? = chain.copyOf().takeIf { requested == alias }
+    override fun getPrivateKey(requested: String?): java.security.PrivateKey? = key.takeIf { requested == alias }
+}
+
 internal object Tls {
-    private const val ALIAS = "aurahud.puck.tls.v1"
+    private const val LEGACY_ALIAS = "aurahud.puck.tls.v1"
+    private const val RSA_RAW_ALIAS = "aurahud.puck.tls.v2"
+    private const val ALIAS = "aurahud.puck.tls.v3"
     private fun store() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-    fun identity(): Pair<SSLContext, ByteArray> {
+
+    /** Fresh enrollment may create v3 (EC P-256). A saved pin can only select its existing identity. */
+    @Synchronized fun identity(expectedPin: ByteArray? = null): Pair<SSLContext, ByteArray> {
         val ks = store()
-        if (!ks.containsAlias(ALIAS)) {
-            KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_RSA, "AndroidKeyStore").apply {
+        if (expectedPin == null && !ks.containsAlias(ALIAS)) {
+            KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore").apply {
                 initialize(KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
-                    .setKeySize(2048)
-                    .setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA384, KeyProperties.DIGEST_SHA512)
-                    .setSignaturePaddings(KeyProperties.SIGNATURE_PADDING_RSA_PKCS1, KeyProperties.SIGNATURE_PADDING_RSA_PSS)
+                    .setAlgorithmParameterSpec(java.security.spec.ECGenParameterSpec("secp256r1"))
+                    // Conscrypt signs a digest it has already constructed (raw signing).
+                    // Keep the key in AndroidKeyStore; do not weaken certificate pinning.
+                    .setDigests(KeyProperties.DIGEST_NONE, KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA384, KeyProperties.DIGEST_SHA512)
                     .setCertificateSubject(X500Principal("CN=AuraHUD Puck"))
                     .setCertificateNotBefore(Date(System.currentTimeMillis() - 86_400_000))
                     .setCertificateNotAfter(Date(System.currentTimeMillis() + 315_360_000_000L))
@@ -87,13 +113,30 @@ internal object Tls {
             }.generateKeyPair()
         }
         val loaded = store()
-        val certificate = loaded.getCertificate(ALIAS) as X509Certificate
-        val km = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
-        km.init(loaded, null)
-        val ctx = SSLContext.getInstance("TLS").apply { init(km.keyManagers, null, null) }
-        return ctx to Wire.fingerprint(certificate.encoded)
+        val available = listOf(ALIAS, RSA_RAW_ALIAS, LEGACY_ALIAS).mapNotNull { alias ->
+            (loaded.getCertificate(alias) as? X509Certificate)?.let { alias to Wire.fingerprint(it.encoded) }
+        }.toMap()
+        val selected = selectIdentityAlias(ALIAS, expectedPin, available)
+            ?: throw IOException("Pinned TLS identity unavailable")
+        val chain = loaded.getCertificateChain(selected)?.map { it as X509Certificate }?.toTypedArray()
+            ?: throw IOException("Certificate unavailable")
+        require(chain.isNotEmpty())
+        val key = loaded.getKey(selected, null) as? java.security.PrivateKey
+            ?: throw IOException("TLS signing key unavailable")
+        val pin = Wire.fingerprint(chain.first().encoded)
+        // Explicit alias selection avoids presenting a legacy certificate when multiple keys exist.
+        val manager = SingleServerIdentity(selected, key, chain)
+        val ctx = SSLContext.getInstance("TLS").apply { init(arrayOf<KeyManager>(manager), null, null) }
+        return ctx to pin
     }
-    fun clearIdentity() { store().deleteEntry(ALIAS) }
+    @Synchronized fun clearIdentity() {
+        val ks = store()
+        var failure: Exception? = null
+        for (alias in listOf(ALIAS, RSA_RAW_ALIAS, LEGACY_ALIAS)) {
+            try { ks.deleteEntry(alias) } catch (e: Exception) { failure = e }
+        }
+        failure?.let { throw it }
+    }
     fun client(pin: ByteArray): SSLContext {
         require(pin.size == 32)
         val trust = object : X509TrustManager {
@@ -125,6 +168,7 @@ internal object Tls {
     }
     fun configure(socket: SSLSocket) {
         socket.enabledProtocols = socket.supportedProtocols.filter { it == "TLSv1.2" || it == "TLSv1.3" }.toTypedArray()
+        socket.enabledCipherSuites = socket.enabledCipherSuites.filterNot { it.startsWith("TLS_RSA_") || it.startsWith("SSL_RSA_") }.toTypedArray()
         socket.soTimeout = 8000
     }
 }
@@ -133,11 +177,28 @@ internal data class LanEndpoint(val name: String, val address: Inet4Address, val
 internal fun orderCandidates(candidates: List<LanEndpoint>, hint: String?): List<LanEndpoint> =
     candidates.distinctBy { it.address to it.port }.sortedBy { if (it.name == hint) 0 else 1 }
 
+internal class LanConnectionFailure(val phase: String, cause: Exception) :
+    IOException(phase, cause) {
+    val diagnostic: String get() = phase + "/" + (cause?.javaClass?.simpleName ?: "Unknown")
+}
 internal object Lan {
     fun wifi(context: Context): Pair<Network, Inet4Address>? {
         val manager = context.getSystemService(ConnectivityManager::class.java) ?: return null
-        for (network in manager.allNetworks) {
-            if (manager.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true) continue
+        val requested = io.github.superl3.puckbridge.BridgeLink.privateWifiNetwork(context)
+        // An explicit direct request is local-only. Do not fall back to home Wi-Fi while
+        // waiting for the exact group. The Network object also covers secondary STA.
+        val visible = if (io.github.superl3.puckbridge.BridgeLink.privateWifiRequested()) listOfNotNull(requested)
+            else manager.allNetworks.toList()
+        val candidates = visible.filter { network ->
+            val caps = manager.getNetworkCapabilities(network)
+            caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true &&
+                !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        }
+        // Prefer the provisioned private group when present; otherwise ordinary Wi-Fi remains usable.
+        val ordered = candidates.sortedByDescending {
+            io.github.superl3.puckbridge.BridgeLink.matchesWifi(context, it)
+        }
+        for (network in ordered) {
             val address = manager.getLinkProperties(network)?.linkAddresses?.map { it.address }
                 ?.filterIsInstance<Inet4Address>()?.firstOrNull { local(it) } ?: continue
             return network to address
@@ -173,49 +234,69 @@ internal object Lan {
     fun connect(context: Context, endpoint: LanEndpoint, code: PairCode,
         source: Inet4Address? = null, opening: (Socket) -> Boolean): SSLSocket {
         require(local(endpoint.address) && endpoint.port in 1..65535)
-        val manager = context.getSystemService(ConnectivityManager::class.java)
-            ?: throw IOException("Network unavailable")
-        val exposed = manager.allNetworks.flatMap { network ->
-            val caps = manager.getNetworkCapabilities(network)
-            if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true &&
-                caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) != true) emptyList()
-            else manager.getLinkProperties(network)?.linkAddresses.orEmpty().mapNotNull {
-                val address = it.address as? Inet4Address ?: return@mapNotNull null
-                LocalIpv4(address, it.prefixLength, network)
-            }
-        }
-        val route = selectLocalIpv4(exposed, endpoint.address, source)
-        val localAddress: Inet4Address
-        val plain: Socket
-        if (route != null) {
-            localAddress = route.address
-            plain = route.route.socketFactory.createSocket()
-        } else {
-            if (exposed.any { selectLocalIpv4(listOf(it), endpoint.address, source) != null })
-                throw IOException("Ambiguous LAN route")
-            val interfaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
-                .filter { it.isUp && !it.isLoopback }.flatMap { iface ->
-                    iface.interfaceAddresses.mapNotNull {
-                        val address = it.address as? Inet4Address ?: return@mapNotNull null
-                        LocalIpv4(address, it.networkPrefixLength.toInt(), iface.name)
-                    }
-                }
-            localAddress = selectLocalIpv4(interfaces, endpoint.address, source)?.address
-                ?: throw IOException("On-link LAN unavailable")
-            plain = Socket()
-        }
+        var phase = "ROUTE_LOOKUP"
+        var plain: Socket? = null
         try {
+            val manager = context.getSystemService(ConnectivityManager::class.java)
+                ?: throw IOException("Network unavailable")
+            val exposed = manager.allNetworks.flatMap { network ->
+                val caps = manager.getNetworkCapabilities(network)
+                if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true &&
+                    caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) != true) emptyList()
+                else manager.getLinkProperties(network)?.linkAddresses.orEmpty().mapNotNull {
+                    val address = it.address as? Inet4Address ?: return@mapNotNull null
+                    LocalIpv4(address, it.prefixLength, network)
+                }
+            }
+            val route = selectLocalIpv4(exposed, endpoint.address, source)
+            fun interfaceSource(): Inet4Address {
+                phase = "INTERFACE_LOOKUP"
+                val interfaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+                    .filter { it.isUp && !it.isLoopback }.flatMap { iface ->
+                        iface.interfaceAddresses.mapNotNull {
+                            val address = it.address as? Inet4Address ?: return@mapNotNull null
+                            LocalIpv4(address, it.networkPrefixLength.toInt(), iface.name)
+                        }
+                    }
+                return selectLocalIpv4(interfaces, endpoint.address, source)?.address
+                    ?: throw IOException("On-link LAN unavailable")
+            }
+            val localAddress: Inet4Address
+            var networkBound = false
+            if (route != null) {
+                localAddress = route.address
+                phase = "NETWORK_SOCKET"
+                plain = try {
+                    route.route.socketFactory.createSocket().also { networkBound = true }
+                } catch (e: java.net.SocketException) {
+                    // Some P2P group-owner networks are enumerated but not usable by
+                    // Network.bindSocket (OEM netd policy). Only a captured, exact
+                    // on-link source may use the ordinary explicitly bound socket.
+                    if (source == null || source != localAddress || interfaceSource() != source) throw e
+                    phase = "LOCAL_SOCKET"
+                    Socket()
+                }
+            } else {
+                if (exposed.any { selectLocalIpv4(listOf(it), endpoint.address, source) != null })
+                    throw IOException("Ambiguous LAN route")
+                localAddress = interfaceSource()
+                phase = "LOCAL_SOCKET"
+                plain = Socket()
+            }
+            phase = "OPENING_GATE"
             if (!opening(plain)) throw IOException("Connection cancelled")
+            phase = if (networkBound) "NETWORK_BIND" else "LOCAL_BIND"
             plain.bind(InetSocketAddress(localAddress, 0))
+            phase = if (networkBound) "NETWORK_CONNECT" else "LOCAL_CONNECT"
             plain.connect(InetSocketAddress(endpoint.address, endpoint.port), 4000)
+            phase = "SOURCE_CHECK"
             if (plain.localAddress != localAddress) throw IOException("LAN source changed")
-            val socket = Tls.client(code.pin).socketFactory.createSocket(
+            phase = "TLS_LAYER"
+            return Tls.client(code.pin).socketFactory.createSocket(
                 plain, endpoint.address.hostAddress, endpoint.port, true) as SSLSocket
-            // Caller registers the layered socket then uses Tls.authenticatePhone.
-            return socket
         } catch (e: Exception) {
-            runCatching { plain.close() }
-            throw e
+            runCatching { plain?.close() }
+            throw LanConnectionFailure(phase, e)
         }
     }
     @Suppress("DEPRECATION")

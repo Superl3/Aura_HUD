@@ -206,6 +206,9 @@ class ControlsActivity : ComponentActivity() {
         offerText = label("").apply { isSaveEnabled = false }
         importStatus = label(t("No pending import", "가져올 텍스트 없음"))
         if (request.phone != null) {
+            button(t("Wireless connection / Internet", "무선 연결 / 인터넷")) {
+                startActivity(android.content.Intent(this,NConnectionActivity::class.java).putExtra("controlToken",request.token))
+            }
             button(t("Pair a phone", "스마트폰 페어링")) { runPhone { beginPairing() } }
             button(t("Cancel pairing", "페어링 취소")) { runPhone { cancelPairing() } }
             button(t("Connect saved phone", "저장된 스마트폰 연결")) { runPhone { startPaired() } }

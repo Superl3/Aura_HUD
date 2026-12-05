@@ -13,3 +13,4 @@ captures/
 *.aab
 ci-output/
 __pycache__/
+**/.cxx/

@@ -1,0 +1,180 @@
+package io.github.superl3.puckbridge;
+
+import android.app.ActivityManager;
+import android.content.Context;
+import android.net.*;
+import android.net.wifi.WifiInfo;
+import android.net.wifi.WifiManager;
+import android.net.wifi.ScanResult;
+import android.net.wifi.WifiNetworkSpecifier;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import java.net.Inet4Address;
+
+/**
+ * One optional Puck app-scoped Wi-Fi request. The exact WPA2 specifier is approved by Android.
+ * Never changes saved system networks, global proxy, or process default routing.
+ * Owned by the existing companion transport, not the settings Activity or VPN.
+ */
+final class PrivateWifiRequest {
+    private final LocalWifiLease<Network> lease=new LocalWifiLease<>();
+    private Context app;
+    private final Handler main=new Handler(Looper.getMainLooper());
+    private ConnectivityManager cm;
+    private Runnable retry;
+    private ConnectivityManager.NetworkCallback callback;
+    private String ssid;
+    private PairingProfile profile;
+    private NetworkCapabilities caps;
+    private LinkProperties links;
+    private String status="IDLE";
+    private boolean ready;
+    synchronized void start(Context context,PairingProfile p,Object owner){
+        if(Build.VERSION.SDK_INT<29)throw new IllegalStateException("Local Wi-Fi request unsupported");
+        if(lease.ownedBy(owner)&&profile!=null&&p.ssid.equals(ssid)&&p.pass.equals(profile.pass)
+                &&(callback!=null||retry!=null))return;
+        stopLocked("IDLE");
+        app=context.getApplicationContext();
+        cm=app.getSystemService(ConnectivityManager.class);
+        if(cm==null)throw new IllegalStateException("Connectivity unavailable");
+        final long epoch=lease.begin(owner);
+        ssid=p.ssid;profile=p;
+        requestLocked(epoch);
+    }
+    private void requestLocked(long epoch){
+        if(!lease.current(epoch)||cm==null||profile==null)return;
+        PairingProfile p=profile;
+        status="REQUESTING";
+        try{
+            NetworkRequest request=new NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .setNetworkSpecifier(new WifiNetworkSpecifier.Builder().setSsid(p.ssid).setWpa2Passphrase(p.pass).build())
+                .build();
+            // Capability callbacks can contain WifiInfo when location disclosure is allowed.
+            class Listener extends ConnectivityManager.NetworkCallback {
+                Listener(){super();}
+                @android.annotation.TargetApi(31) Listener(int flags){super(flags);}
+                @Override public void onAvailable(Network n){synchronized(PrivateWifiRequest.this){
+                    if(!lease.current(epoch))return;
+                    if(!lease.select(epoch,n)){failLocked(epoch,"AMBIGUOUS_NETWORK");return;}
+                    update(epoch);
+                }}
+                @Override public void onCapabilitiesChanged(Network n,NetworkCapabilities c){synchronized(PrivateWifiRequest.this){
+                    if(!lease.matches(epoch,n))return;
+                    if(!validCapabilities(c,ssid)){failLocked(epoch,"IDENTITY_LOST");return;}
+                    caps=c;update(epoch);
+                }}
+                @Override public void onLinkPropertiesChanged(Network n,LinkProperties lp){synchronized(PrivateWifiRequest.this){
+                    if(!lease.matches(epoch,n))return;
+                    links=lp;update(epoch);
+                }}
+                @Override public void onLost(Network n){synchronized(PrivateWifiRequest.this){
+                    if(!lease.matches(epoch,n))return;
+                    long next=lease.recover(epoch,n);
+                    if(next<0){failLocked(epoch,"LOST_BEFORE_READY");return;}
+                    clearRequestLocked();
+                    scheduleRecoveryLocked(next);
+                }}
+                @Override public void onUnavailable(){synchronized(PrivateWifiRequest.this){
+                    if(lease.current(epoch))failLocked(epoch,"UNAVAILABLE_OR_DENIED");
+                }}
+            }
+            callback=Build.VERSION.SDK_INT>=31?new Listener(ConnectivityManager.NetworkCallback.FLAG_INCLUDE_LOCATION_INFO):new Listener();
+            cm.requestNetwork(request,callback,main,45000);
+        }catch(RuntimeException e){failLocked(epoch,"REQUEST_FAILED");throw e;}
+    }
+    /** Never spend the single replacement request before the exact saved AP has
+     * actually returned. Fresh scan evidence is only an availability hint; Android
+     * still owns consent and association, and AUH3 still authenticates the peer. */
+    @SuppressWarnings("deprecation")
+    private void scheduleRecoveryLocked(long epoch){
+        LocalWifiRecovery window=new LocalWifiRecovery(SystemClock.elapsedRealtime());
+        status="RECOVERING_WAIT_AP";
+        retry=new Runnable(){
+            @Override public void run(){synchronized(PrivateWifiRequest.this){
+                if(retry!=this||!lease.current(epoch)||app==null||profile==null)return;
+                long now=SystemClock.elapsedRealtime();
+                if(window.expired(now)){failLocked(epoch,"RECOVERY_AP_TIMEOUT");return;}
+                ActivityManager.RunningAppProcessInfo process=new ActivityManager.RunningAppProcessInfo();
+                ActivityManager.getMyMemoryState(process);
+                if(process.importance>ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND){
+                    status="RECOVERING_WAIT_FOREGROUND";
+                    main.postDelayed(this,LocalWifiRecovery.POLL_MS);return;
+                }
+                status="RECOVERING_WAIT_AP";
+                try{
+                    WifiManager manager=app.getSystemService(WifiManager.class);
+                    if(manager==null){failLocked(epoch,"RECOVERY_SCAN_UNAVAILABLE");return;}
+                    boolean visible=false;
+                    // Read only the exact saved SSID. Do not retain or report scan lists.
+                    for(ScanResult result:manager.getScanResults()){
+                        if(window.freshMatch(now,ssid,result.SSID,result.timestamp)){
+                            visible=true;break;
+                        }
+                    }
+                    if(visible){
+                        retry=null;
+                        try{requestLocked(epoch);}catch(RuntimeException ignored){}
+                        return;
+                    }
+                    // Honor Android scan limits. Never modify scanning or location settings.
+                    if(window.takeScan(now))manager.startScan();
+                }catch(SecurityException denied){failLocked(epoch,"RECOVERY_SCAN_UNAVAILABLE");return;}
+                catch(RuntimeException failure){failLocked(epoch,"RECOVERY_SCAN_FAILED");return;}
+                main.postDelayed(this,LocalWifiRecovery.POLL_MS);
+            }}
+        };
+        main.postDelayed(retry,LocalWifiRecovery.POLL_MS);
+    }
+    private static boolean validCapabilities(NetworkCapabilities caps,String ssid){
+        if(caps==null||!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN))return false;
+        // The framework supplied this callback for our exact SSID/WPA2 request. A redacted
+        // WifiInfo is not contradictory; an explicitly different SSID is.
+        if(caps.getTransportInfo() instanceof WifiInfo){
+            String actual=((WifiInfo)caps.getTransportInfo()).getSSID();
+            return WifiIdentity.redacted(actual)||WifiIdentity.sameSsid(ssid,actual);
+        }
+        return true;
+    }
+    private void update(long epoch){
+        ready=lease.network()!=null&&validCapabilities(caps,ssid)&&links!=null&&
+            WifiIdentity.hostFromLinks(links,profile)!=null;
+        if(ready)lease.markReady(epoch,lease.network());
+        status=ready?"READY":"WAITING_FOR_IP";
+    }
+    synchronized boolean active(){return lease.active();}
+    synchronized String status(){return status;}
+    synchronized Network readyNetwork(PairingProfile p){
+        if(!ready||p==null||profile==null||!p.ssid.equals(ssid)||!p.pass.equals(profile.pass))return null;
+        return lease.network();
+    }
+    synchronized Inet4Address host(Network n,PairingProfile p){
+        Network current=readyNetwork(p);
+        return current!=null&&current.equals(n)?WifiIdentity.hostFromLinks(links,p):null;
+    }
+    synchronized void release(Object owner){if(lease.ownedBy(owner))stopLocked("IDLE");}
+    synchronized void reset(){stopLocked("IDLE");}
+    /** Invalidate old callbacks before unregister. Keep owner/profile on terminal failure
+     * so app-only mode never quietly falls back to an unrelated Wi-Fi network. */
+    private void failLocked(long epoch,String reason){
+        if(lease.restart(epoch)<0)return;
+        clearRequestLocked();
+        status=reason;
+    }
+    private void clearRequestLocked(){
+        if(retry!=null){main.removeCallbacks(retry);retry=null;}
+        ready=false;caps=null;links=null;
+        ConnectivityManager.NetworkCallback old=callback;callback=null;
+        if(cm!=null&&old!=null)try{cm.unregisterNetworkCallback(old);}catch(RuntimeException ignored){}
+    }
+    private void stopLocked(String reason){
+        lease.end();
+        clearRequestLocked();
+        ssid=null;profile=null;cm=null;app=null;status=reason;
+    }
+}

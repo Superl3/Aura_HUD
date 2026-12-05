@@ -71,6 +71,26 @@ class PuckCompanionTransport(context: Context) : AuthenticatedCompanionTransport
     private var active: Socket? = null
     @Volatile private var lifetime = 0L
 
+    /** Internal source check for the optional N VPN; never display or persist this address. */
+    @Synchronized fun authenticatedPeerAddress(): java.net.InetAddress? =
+        if (session != null && authenticatedState.value.connection == ConnectionState.CONNECTED)
+            active?.takeIf { !it.isClosed }?.inetAddress else null
+
+    /** The settings screen requests an exact local-only Wi-Fi link. This transport owns its lifetime. */
+    @Synchronized fun requestPrivateWifi(): ProviderResult<Unit> {
+        if (session != null) return ProviderResult.Failure("Disconnect current AuraHUD session first")
+        return try {
+            io.github.superl3.puckbridge.BridgeLink.requestPrivateWifi(context, this)
+            ProviderResult.Success(Unit, DataOrigin.DEVICE)
+        } catch (_: Exception) { ProviderResult.Failure("Private Wi-Fi request unavailable") }
+    }
+    suspend fun releasePrivateWifi() = withContext(Dispatchers.IO) {
+        synchronized(this@PuckCompanionTransport) {
+            stopLocked()
+            io.github.superl3.puckbridge.BridgeLink.releasePrivateWifi(this@PuckCompanionTransport)
+        }
+    }
+
     fun acceptsImport(delivery: CompanionDelivery<CompanionText>): Boolean = inbox.acceptsImport(delivery)
     /** Does not persist. Approval is single-use, and M rechecks generation before committing. */
     fun approveImport(delivery: CompanionDelivery<CompanionText>): Boolean = inbox.approve(delivery)
@@ -94,9 +114,9 @@ class PuckCompanionTransport(context: Context) : AuthenticatedCompanionTransport
         catch (_: Exception) { ProviderResult.Failure("Pairing unavailable") }
     }
     /** Cancel only the enrollment window, not an already accepted credential. */
-    suspend fun cancelPairing(): ProviderResult<Unit> = withContext(Dispatchers.IO) {
+    suspend fun cancelPairing(expectedCode: String? = null): ProviderResult<Unit> = withContext(Dispatchers.IO) {
         synchronized(this@PuckCompanionTransport) {
-            if (paired.value || offer.value == null) return@synchronized ProviderResult.Unavailable("No pending pairing")
+            if (paired.value || offer.value == null || (expectedCode != null && offer.value?.code != expectedCode)) return@synchronized ProviderResult.Unavailable("No matching pending pairing")
             stopLocked()
             ProviderResult.Success(Unit, DataOrigin.DEVICE)
         }
@@ -108,7 +128,10 @@ class PuckCompanionTransport(context: Context) : AuthenticatedCompanionTransport
                 if (worker?.isAlive == true && paired.value) return@withContext ProviderResult.Success(Unit, DataOrigin.DEVICE)
                 stopLocked()
                 val code = PairCode.parse(stored)
-                val (tls, pin) = Tls.identity()
+                val (tls, pin) = try { Tls.identity(code.pin) } catch (_: Exception) {
+                    code.secret.fill(0)
+                    return@withContext ProviderResult.Failure("Stored TLS identity unavailable; explicitly forget and pair again")
+                }
                 if (!Wire.same(pin, code.pin)) {
                     code.secret.fill(0)
                     return@withContext ProviderResult.Failure("Identity changed; pair again")
@@ -140,7 +163,8 @@ class PuckCompanionTransport(context: Context) : AuthenticatedCompanionTransport
         worker = Thread {
             try {
                 while (current(token) && allowed(deadline)) {
-                    val address = Lan.wifi(context)?.second
+                    val selected = Lan.wifi(context)
+                    val address = selected?.second
                     if (address == null) { Thread.sleep(2000); continue }
                     val listener = tls.serverSocketFactory.createServerSocket() as SSLServerSocket
                     try {
@@ -169,6 +193,7 @@ class PuckCompanionTransport(context: Context) : AuthenticatedCompanionTransport
                                 val started = runCatching {
                                     nsd.registerService(NsdServiceInfo().apply {
                                         serviceName = name(code.pin); serviceType = Wire.SERVICE_TYPE; port = listener.localPort
+                                        if (android.os.Build.VERSION.SDK_INT >= 33) network = selected?.first
                                     }, NsdManager.PROTOCOL_DNS_SD, registration)
                                 }.isSuccess
                                 if (started) ready.await(4, TimeUnit.SECONDS)
@@ -183,12 +208,16 @@ class PuckCompanionTransport(context: Context) : AuthenticatedCompanionTransport
                             }
                             // Keep the pinned listener usable for an explicit local endpoint
                             // even if Android/OEM multicast discovery fails.
-                            while (current(token) && allowed(deadline) && Lan.wifi(context)?.second == address) {
+                            while (current(token) && allowed(deadline) && Lan.wifi(context) == selected) {
+                                selected?.first?.let { network ->
+                                    io.github.superl3.puckbridge.BridgeLink.announce(context, network, address, name(code.pin), listener.localPort)
+                                }
                                 val socket = try { listener.accept() as SSLSocket } catch (_: java.net.SocketTimeoutException) { continue }
                                 var accepted: Session? = null
                                 try {
                                     synchronized(this) {
                                         if (!current(token)) return@Thread
+                                        if (Lan.wifi(context) != selected) throw IOException("Local link changed")
                                         active = socket
                                     }
                                     Tls.configure(socket)
@@ -298,10 +327,18 @@ class PuckCompanionTransport(context: Context) : AuthenticatedCompanionTransport
         return ApprovedRecordingTransfer(live.auxiliary.reserve(AuxKind.RECORDING),
             source, length, source.lastModified())
     }
-    override suspend fun disconnect() = withContext(Dispatchers.IO) { close() }
+    override suspend fun disconnect() = withContext(Dispatchers.IO) {
+        synchronized(this@PuckCompanionTransport) {
+            stopLocked()
+            // App-only request belongs solely to this transport. Explicit disconnect
+            // must cancel both its platform request and any scheduled recovery.
+            io.github.superl3.puckbridge.BridgeLink.releasePrivateWifi(this@PuckCompanionTransport)
+        }
+    }
     suspend fun forgetPhone(): ProviderResult<Unit> = withContext(Dispatchers.IO) {
         synchronized(this@PuckCompanionTransport) {
             stopLocked()
+            io.github.superl3.puckbridge.BridgeLink.releasePrivateWifi(this@PuckCompanionTransport)
             paired.value = false
             // Both credentials and server identity must be invalidated; attempt both even on failure.
             val cleared = runCatching { vault.clear() }.isSuccess
@@ -310,7 +347,10 @@ class PuckCompanionTransport(context: Context) : AuthenticatedCompanionTransport
             else ProviderResult.Failure("Could not delete credentials")
         }
     }
-    @Synchronized override fun close() { stopLocked() }
+    @Synchronized override fun close() {
+        stopLocked()
+        io.github.superl3.puckbridge.BridgeLink.releasePrivateWifi(this)
+    }
     private fun stopLocked() {
         ++lifetime
         // Invalidate before socket close, queue drain, and worker interruption.
