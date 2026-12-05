@@ -12,6 +12,7 @@ import android.text.InputType
 import android.view.WindowManager
 import android.widget.*
 import androidx.activity.ComponentActivity
+import androidx.activity.result.contract.ActivityResultContracts
 import io.github.superl3.aurahud.contract.ConnectionState
 import io.github.superl3.aurahud.transport.wire.*
 
@@ -19,8 +20,21 @@ class MainActivity : ComponentActivity() {
     private lateinit var status: TextView
     private lateinit var scan: TextView
     private lateinit var code: EditText
+    private lateinit var endpoint: EditText
+    private lateinit var gateway: EditText
     private lateinit var text: EditText
     private lateinit var apps: Button
+    private val saveRecording = registerForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")) { uri ->
+        if (uri != null) Thread {
+            val success = runCatching {
+                RecordingInbox.destination(applicationContext).inputStream().use { source ->
+                    val target = contentResolver.openOutputStream(uri, "w") ?: error("Destination unavailable")
+                    target.use { source.copyTo(it, 64 * 1024) }
+                }
+            }.isSuccess
+            handler.post { if (!isDestroyed) toast(if (success) R.string.recording_saved else R.string.failed) }
+        }.apply { isDaemon = true; start() }
+    }
     private val handler = Handler(Looper.getMainLooper())
     private val refresh = object : Runnable {
         override fun run() {
@@ -31,6 +45,19 @@ class MainActivity : ComponentActivity() {
                 ConnectionState.DISCONNECTED -> R.string.disconnected
             }) + "\n" + getString(if (PhoneLink.saved(this@MainActivity)) R.string.paired else R.string.unpaired) +
                 "\n" + getString(if (RelayListener.instance?.hasAccess() == true) R.string.listener_on else R.string.listener_off)
+            val (armed, active) = PhoneLink.auxiliaryState()
+            status.append("\n" + getString(when {
+                active == AuxKind.AI -> R.string.ai_lane_active
+                active == AuxKind.RECORDING -> R.string.recording_receiving
+                armed == AuxKind.AI -> R.string.ai_lane_armed
+                armed == AuxKind.RECORDING -> R.string.recording_armed
+                PhoneLink.auxiliaryFailed() -> R.string.aux_failed
+                else -> R.string.aux_idle
+            }))
+            status.append("\n" + getString(if (Lan.internet(this@MainActivity) != null)
+                R.string.internet_validated else R.string.internet_unavailable))
+            if (runCatching { RecordingInbox.destination(this@MainActivity).isFile }.getOrDefault(false))
+                status.append("\n" + getString(R.string.recording_received))
             handler.postDelayed(this, 2000)
         }
     }
@@ -70,6 +97,19 @@ class MainActivity : ComponentActivity() {
             importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO
             container.addView(this)
         }
+        endpoint = EditText(this).apply {
+            setHint(R.string.manual_endpoint)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            isSaveEnabled = false
+            importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO
+            container.addView(this)
+        }
+        fun manualHint(): LanEndpoint? {
+            val value = endpoint.text.toString()
+            if (value.isBlank()) return null
+            val (address, port) = parseLocalPeer(value) ?: throw IllegalArgumentException("Invalid peer")
+            return LanEndpoint("", address, port)
+        }
         button(R.string.paste_pairing_code) {
             val clip = getSystemService(ClipboardManager::class.java)?.primaryClip
             val value = clip?.takeIf { it.itemCount == 1 }?.getItemAt(0)?.text?.toString()?.trim()
@@ -81,16 +121,24 @@ class MainActivity : ComponentActivity() {
             if (PhoneLink.saved(this)) { toast(R.string.forget_first); return@button }
             val parsed = runCatching { PairCode.parse(code.text.toString()) }.getOrNull()
             if (parsed == null) { toast(R.string.bad_code); return@button }
+            val hint = try { manualHint() } catch (_: IllegalArgumentException) {
+                parsed.secret.fill(0); toast(R.string.bad_endpoint); return@button
+            }
             AlertDialog.Builder(this).setMessage(R.string.approve_pair)
                 .setPositiveButton(R.string.pair) { _, _ ->
                     code.text.clear()
-                    if (!RelayService.begin(this, parsed)) toast(R.string.failed)
+                    if (!RelayService.begin(this, parsed, hint)) toast(R.string.failed)
                 }.setNegativeButton(android.R.string.cancel) { _, _ -> parsed.secret.fill(0) }
                 .setOnCancelListener { parsed.secret.fill(0) }.show()
         }
         button(R.string.reconnect) {
             if (!PhoneLink.saved(this)) toast(R.string.unpaired)
-            else if (!RelayService.begin(this, null)) toast(R.string.failed)
+            else {
+                val hint = try { manualHint() } catch (_: IllegalArgumentException) {
+                    toast(R.string.bad_endpoint); return@button
+                }
+                if (!RelayService.begin(this, null, hint)) toast(R.string.failed)
+            }
         }
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             button(R.string.connection_notification) {
@@ -105,6 +153,45 @@ class MainActivity : ComponentActivity() {
                     val ok = PhoneLink.forget(this)
                     stopService(Intent(this, RelayService::class.java))
                     toast(if (ok) R.string.unpaired else R.string.failed)
+                }.setNegativeButton(android.R.string.cancel, null).show()
+        }
+        label(R.string.aux_info)
+        gateway = EditText(this).apply {
+            setHint(R.string.gateway_origin)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            isSaveEnabled = false
+            importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO
+            container.addView(this)
+        }
+        button(R.string.arm_ai) {
+            val origin = gateway.text.toString()
+            val host = GatewayOrigin.host(origin)
+            if (host == null) { toast(R.string.bad_gateway); return@button }
+            AlertDialog.Builder(this).setMessage(getString(R.string.approve_ai_lane, host))
+                .setPositiveButton(android.R.string.ok) { _, _ ->
+                    toast(if (PhoneLink.armAuxiliary(AuxKind.AI, origin)) R.string.ai_lane_armed else R.string.failed)
+                }.setNegativeButton(android.R.string.cancel, null).show()
+        }
+        button(R.string.arm_recording) {
+            if (runCatching { RecordingInbox.destination(this).exists() }.getOrDefault(true)) {
+                toast(R.string.recording_received); return@button
+            }
+            AlertDialog.Builder(this).setMessage(R.string.approve_recording_lane)
+                .setPositiveButton(android.R.string.ok) { _, _ ->
+                    toast(if (PhoneLink.armAuxiliary(AuxKind.RECORDING)) R.string.recording_armed else R.string.failed)
+                }.setNegativeButton(android.R.string.cancel, null).show()
+        }
+        button(R.string.cancel_aux) { PhoneLink.cancelAuxiliary() }
+        button(R.string.export_recording) {
+            if (runCatching { RecordingInbox.destination(this).isFile }.getOrDefault(false))
+                saveRecording.launch("AuraHUD-recording.mp4")
+            else toast(R.string.failed)
+        }
+        button(R.string.delete_recording) {
+            AlertDialog.Builder(this).setMessage(R.string.confirm_delete_recording)
+                .setPositiveButton(android.R.string.ok) { _, _ ->
+                    val ok = runCatching { RecordingInbox.destination(this).delete() }.getOrDefault(false)
+                    toast(if (ok) R.string.aux_idle else R.string.failed)
                 }.setNegativeButton(android.R.string.cancel, null).show()
         }
         label(R.string.notification_info)

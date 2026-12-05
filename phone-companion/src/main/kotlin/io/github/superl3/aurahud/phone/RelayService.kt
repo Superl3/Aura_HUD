@@ -13,17 +13,18 @@ class RelayService : Service() {
     companion object {
         private const val CHANNEL = "companion_link"
         private const val ID = 701
-        private var pending: PairCode? = null
-        @Synchronized internal fun begin(context: Context, code: PairCode?): Boolean {
-            pending?.secret?.fill(0)
-            pending = code
+        private class Start(val code: PairCode?, val endpoint: LanEndpoint?)
+        private var pending: Start? = null
+        @Synchronized internal fun begin(context: Context, code: PairCode?, endpoint: LanEndpoint? = null): Boolean {
+            pending?.code?.secret?.fill(0)
+            pending = Start(code, endpoint)
             return try {
                 context.startForegroundService(Intent(context, RelayService::class.java))
                 true
-            } catch (_: Exception) { pending?.secret?.fill(0); pending = null; false }
+            } catch (_: Exception) { pending?.code?.secret?.fill(0); pending = null; false }
         }
-        @Synchronized private fun consume(): PairCode? = pending.also { pending = null }
-        @Synchronized internal fun cancelPending() { pending?.secret?.fill(0); pending = null }
+        @Synchronized private fun consume(): Start? = pending.also { pending = null }
+        @Synchronized internal fun cancelPending() { pending?.code?.secret?.fill(0); pending = null }
     }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var watch: Job? = null
@@ -60,12 +61,13 @@ class RelayService : Service() {
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "stop") { stopSelf(); return START_NOT_STICKY }
-        val code = consume()
+        val request = consume()
+        val code = request?.code
         try {
             // Always satisfy the foreground start contract before an early stop.
             startForeground(ID, notification())
             if (code == null && !PhoneLink.saved(this)) { stopSelf(); return START_NOT_STICKY }
-            PhoneLink.start(this, code)
+            PhoneLink.start(this, code, request?.endpoint)
             watchConnection()
         } catch (_: Exception) {
             code?.secret?.fill(0)
