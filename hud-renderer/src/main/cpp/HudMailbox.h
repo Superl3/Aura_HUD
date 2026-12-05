@@ -14,6 +14,7 @@ using Pixels = std::vector<std::uint8_t>;
 struct Snapshot {
     std::shared_ptr<const Pixels> pixels;
     std::uint64_t revision = 0;
+    std::uint64_t hideEpoch = 0;
     float y = 0.13f;
     float scale = 1.f;
 };
@@ -65,6 +66,7 @@ public:
         if (!token || owner_ != token || cancelled_ ||
             (pixels && pixels->size() != byteCount)) return false;
         if (!pixels && !state_.pixels) return true;
+        if (!pixels) ++state_.hideEpoch;
         state_.pixels = std::move(pixels);
         ++state_.revision;
         return true;
@@ -105,6 +107,17 @@ inline bool submitLayer(bool shouldRender, bool exiting, const Snapshot& s,
                         std::uint64_t uploaded) {
     return shouldRender && !exiting && s.pixels && s.revision == uploaded;
 }
+// Only a continuously visible revision may reuse an uploaded image. A hide
+// followed by show is still a barrier, even if both arrive during upload.
+struct UploadedRevision {
+    std::uint64_t revision=0, hideEpoch=0;
+    void record(const Snapshot& snapshot) {
+        revision=snapshot.revision; hideEpoch=snapshot.hideEpoch;
+    }
+    bool draw(bool allowed,const Snapshot& latest) const {
+        return allowed && revision!=0 && latest.pixels && latest.hideEpoch==hideEpoch;
+    }
+};
 enum class Blend { Unavailable, Additive, Alpha };
 inline Blend selectBlend(bool additive, bool alpha) {
     return additive ? Blend::Additive : alpha ? Blend::Alpha : Blend::Unavailable;

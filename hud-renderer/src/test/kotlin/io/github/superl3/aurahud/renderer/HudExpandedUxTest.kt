@@ -82,6 +82,20 @@ class HudExpandedUxTest {
         assertTrue(cache.changed(live.page(s,feedback.copy(activity=HudActivityStatus(recording=HudRecordingState.STOPPED)))))
         live.interrupt(); assertNull(live.page(s,feedback))
     }
+    @Test fun activeMediaDoesNotOverrideHiddenLayerContract() {
+        val live=LivePresentation(en)
+        live.resume()
+        val activity=HudActivityStatus(HudRecordingState.RECORDING,HudTransferState.SENDING,
+            HudMicState.ACTIVE,HudAiState.SPEAKING,HudNetworkState.ONLINE)
+        val feedback=HudGestureFeedback(activity=activity)
+        assertNull(live.page(HudState(),feedback))
+        val visible=HudState().reduce(HudAction.ShowDashboard(DashboardData(0,50,2,DataOrigin.DEVICE)))
+        val chips=live.page(visible,feedback)!!.statusChips
+        assertEquals(listOf("REC ON","TX SEND","MIC ON","AI TALK","NET ON"),chips.map { it.label })
+        assertNull(live.page(HudState(),feedback))
+        live.interrupt()
+        assertNull(live.page(visible,feedback))
+    }
     @Test fun featureSpecificLayoutsPreserveContentAndMockOrigin() {
         val dashboard=HudState().reduce(HudAction.ShowDashboard(DashboardData(0,50,2,DataOrigin.DEVICE)))
         assertEquals(HudLayout.GLANCE,en.page(dashboard)!!.layout)

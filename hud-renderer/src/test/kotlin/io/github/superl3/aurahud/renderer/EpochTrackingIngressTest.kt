@@ -31,6 +31,21 @@ class EpochTrackingIngressTest {
         bridge.end()
         assertEquals(listOf(second.starts.single().generation), second.ends)
     }
+    @Test fun stopAndReadyInSameForegroundCreateFreshTrackingGeneration() {
+        val sink = Sink()
+        val bridge = EpochTrackingIngress({ sink }, { 1L })
+        bridge.start(1, true, true)
+        assertTrue(bridge.frame(1, 10, 100, 0, IntArray(5), FloatArray(35)))
+        val old = sink.starts.single().generation
+        bridge.end()
+        assertFalse(bridge.frame(1, 11, 101, 0, IntArray(5), FloatArray(35)))
+        bridge.start(1, true, false)
+        assertTrue(bridge.frame(1, 12, 102, 0, IntArray(5), FloatArray(35)))
+        assertNotSame(old, sink.starts.last().generation)
+        assertSame(sink.starts.last().generation, sink.frames.last().generation)
+        assertEquals(listOf(old), sink.ends)
+        assertFalse(sink.starts.last().handSupported)
+    }
     @Test fun foregroundChangedDuringLookupRejectsStart() {
         val sink = Sink()
         var epoch = 1L

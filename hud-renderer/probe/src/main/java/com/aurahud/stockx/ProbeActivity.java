@@ -77,7 +77,7 @@ public final class ProbeActivity extends Activity {
             bridge.abandon(run); token=0; finish(); return;
         }
         if (show) {
-            // Fixed, synthetic green border, premultiplied RGBA. No camera content.
+            // Fixed opaque sRGB green border / transparent black. No camera content.
             byte[] pixels=new byte[1024*512*4];
             for(int y=140;y<372;y++) for(int x=240;x<784;x++) {
                 if (x<250 || x>=774 || y<150 || y>=362) {

@@ -28,8 +28,8 @@ class TrackingSampler {
     PFN_xrCreateHandTrackerEXT create_=nullptr;
     PFN_xrDestroyHandTrackerEXT destroy_=nullptr;
     PFN_xrLocateHandJointsEXT locate_=nullptr;
-    XrHandTrackerEXT hands_[2]={XR_NULL_HANDLE,XR_NULL_HANDLE};
-    bool headSupported_=false, handSupported_=false, started_=false;
+    hud::OptionalHands<XrHandTrackerEXT> hands_;
+    bool headSupported_=false, started_=false;
     int previousPermissions_=-1;
     std::int64_t previousEpoch_=-1;
     hud::LocalResetGate resetGate_;
@@ -56,7 +56,7 @@ class TrackingSampler {
     void start(std::int64_t lifecycleEpoch,int mask) {
         // Kotlin worker finally still ends generation if the start callback throws.
         env_->CallVoidMethod(callbacks_,startedMethod_,static_cast<jlong>(lifecycleEpoch),static_cast<jboolean>(headSupported_),
-                            static_cast<jboolean>(handSupported_));
+                            static_cast<jboolean>(hands_.supported()));
         jniCheck();
         started_=true;
         previousPermissions_=mask;
@@ -69,45 +69,32 @@ class TrackingSampler {
             require(jointFlagsArray_ && jointPoseArray_,"joint JNI arrays");
         }
     }
-    void destroyHands(bool strict) {
-        for (auto& hand : hands_) {
-            if (!hand) continue;
-            XrResult result=destroy_(hand);
-            if (XR_SUCCEEDED(result)) hand=XR_NULL_HANDLE;
-            if (strict) check(result,"xrDestroyHandTrackerEXT");
-            else if (XR_FAILED(result)) LOG("HAND_DESTROY_FAILURE %d",result);
-        }
-    }
-    bool ensureHands(std::int64_t lifecycleEpoch,int mask) {
-        if (!handSupported_ || !(mask&2)) return false;
-        for (int i=0;i<2;++i) {
-            if (hands_[i]) continue;
-            XrHandTrackerCreateInfoEXT info{XR_TYPE_HAND_TRACKER_CREATE_INFO_EXT};
-            info.hand=i==0?XR_HAND_LEFT_EXT:XR_HAND_RIGHT_EXT;
-            info.handJointSet=XR_HAND_JOINT_SET_DEFAULT_EXT;
-            XrHandTrackerEXT tracker=XR_NULL_HANDLE;
-            XrResult result=create_(session_,&info,&tracker);
-            if (result==XR_ERROR_FEATURE_UNSUPPORTED || result==XR_ERROR_FUNCTION_UNSUPPORTED) {
-                destroyHands(true);
-                handSupported_=false;
-                LOG("HAND_TRACKING_UNAVAILABLE");
-                return false;
-            }
-            if (XR_FAILED(result) && !unchanged(lifecycleEpoch,mask)) {
-                destroyHands(true);
-                return false;
-            }
-            if (XR_SUCCEEDED(result)) hands_[i]=tracker;
-            check(result,"xrCreateHandTrackerEXT");
-            require(hands_[i]!=XR_NULL_HANDLE,"hand tracker");
+    // Optional XR features may fail without invalidating the core VIEW quad.
+    // Loss (including the positive XR_SESSION_LOSS_PENDING result) is never swallowed.
+    bool optional(XrResult result,const char* operation) {
+        if (hud::xrLoss(result,XR_SESSION_LOSS_PENDING,XR_ERROR_SESSION_LOST,XR_ERROR_INSTANCE_LOST))
+            check(result,operation);
+        if (XR_FAILED(result)) {
+            LOG("TRACKING_DEGRADED %s code=%d",operation,result);
+            return false;
         }
         return true;
     }
+    bool destroyHand(XrHandTrackerEXT hand) {
+        return optional(destroy_(hand),"xrDestroyHandTrackerEXT");
+    }
+    bool ensureHands(int mask) {
+        if (!(mask&2)) return false;
+        return hands_.ensure([&](int i,XrHandTrackerEXT& tracker) {
+            XrHandTrackerCreateInfoEXT info{XR_TYPE_HAND_TRACKER_CREATE_INFO_EXT};
+            info.hand=i==0?XR_HAND_LEFT_EXT:XR_HAND_RIGHT_EXT;
+            info.handJointSet=XR_HAND_JOINT_SET_DEFAULT_EXT;
+            return optional(create_(session_,&info,&tracker),"xrCreateHandTrackerEXT");
+        },[&](auto hand) { return destroyHand(hand); });
+    }
     template<typename T> bool function(XrInstance instance,const char* name,T& out) {
         XrResult result=xrGetInstanceProcAddr(instance,name,reinterpret_cast<PFN_xrVoidFunction*>(&out));
-        if (result==XR_ERROR_FUNCTION_UNSUPPORTED) return false;
-        check(result,name);
-        return out!=nullptr;
+        return optional(result,name) && out!=nullptr;
     }
 public:
     TrackingSampler(JNIEnv* env,jobject callbacks):env_(env),callbacks_(callbacks) {
@@ -129,7 +116,11 @@ public:
         require(flagsArray_ && poseArray_,"tracking JNI arrays");
     }
     ~TrackingSampler() {
-        destroyHands(false);
+        hands_.cleanup([&](auto hand) {
+            XrResult result=destroy_(hand);
+            if (result!=XR_SUCCESS) LOG("HAND_DESTROY_FAILURE %d",result);
+            return result==XR_SUCCESS;
+        });
         if (local_) {
             XrResult result=xrDestroySpace(local_);
             if (result!=XR_SUCCESS) LOG("LOCAL_DESTROY_FAILURE %d",result);
@@ -153,8 +144,7 @@ public:
             info.referenceSpaceType=XR_REFERENCE_SPACE_TYPE_LOCAL;
             info.poseInReferenceSpace.orientation.w=1;
             XrResult result=xrCreateReferenceSpace(session,&info,&local_);
-            if (result==XR_ERROR_REFERENCE_SPACE_UNSUPPORTED) local_=XR_NULL_HANDLE;
-            else check(result,"xrCreateReferenceSpace LOCAL");
+            if (!optional(result,"xrCreateReferenceSpace LOCAL")) local_=XR_NULL_HANDLE;
         }
         headSupported_=local_!=XR_NULL_HANDLE;
         bool entryPoints=false;
@@ -163,8 +153,8 @@ public:
                         function(instance,"xrDestroyHandTrackerEXT",destroy_) &&
                         function(instance,"xrLocateHandJointsEXT",locate_);
         }
-        handSupported_=hud::handsSupported(local_!=XR_NULL_HANDLE,extension,systemHands,entryPoints);
-        LOG("TRACKING_SUPPORT head=%d hand=%d",headSupported_,handSupported_);
+        hands_.configure(hud::handsSupported(local_!=XR_NULL_HANDLE,extension,systemHands,entryPoints));
+        LOG("TRACKING_SUPPORT head=%d hand=%d",headSupported_,hands_.supported());
     }
     void end() {
         if (!started_) return;
@@ -177,7 +167,7 @@ public:
     }
     void suspend() {
         end();
-        destroyHands(true);
+        hands_.suspend([&](auto hand) { return destroyHand(hand); });
     }
     void referenceChange(XrTime changeTime) {
         end();
@@ -193,10 +183,10 @@ public:
         if (!resetGate_.allow(time)) { suspend(); return; }
         if (started_ && hud::generationChanged(previousEpoch_,previousPermissions_,lifecycleEpoch,mask))
             suspend();
-        if (!(mask&2)) destroyHands(true);
-        const bool previouslySupported=handSupported_;
-        bool sampleHands=ensureHands(lifecycleEpoch,mask);
-        if (previouslySupported!=handSupported_) end();
+        const bool previouslySupported=hands_.supported();
+        if (!(mask&2)) hands_.suspend([&](auto hand) { return destroyHand(hand); });
+        bool sampleHands=ensureHands(mask);
+        if (previouslySupported!=hands_.supported()) end();
         if (!unchanged(lifecycleEpoch,mask)) { suspend(); return; }
         if (!started_) start(lifecycleEpoch,mask);
         std::array<jint,5> flags{};
@@ -212,11 +202,12 @@ public:
         if (headSupported_ && (mask&1)) {
             XrSpaceLocation head{XR_TYPE_SPACE_LOCATION};
             XrResult result=xrLocateSpace(view_,local_,time,&head);
-            if (result==XR_ERROR_FUNCTION_UNSUPPORTED) {
-                end(); headSupported_=false; LOG("HEAD_LOCATE_UNAVAILABLE"); return;
-            }
+            if (hud::xrLoss(result,XR_SESSION_LOSS_PENDING,XR_ERROR_SESSION_LOST,XR_ERROR_INSTANCE_LOST))
+                check(result,"xrLocateSpace VIEW in LOCAL");
             if (XR_FAILED(result) && !unchanged(lifecycleEpoch,mask)) { suspend(); return; }
-            check(result,"xrLocateSpace VIEW in LOCAL");
+            if (!optional(result,"xrLocateSpace VIEW in LOCAL")) {
+                end(); headSupported_=false; return;
+            }
             present|=1;
             hud::packPose(flags,values,0,head.locationFlags,head.pose);
         }
@@ -228,12 +219,11 @@ public:
                 XrHandJointLocationsEXT locations{XR_TYPE_HAND_JOINT_LOCATIONS_EXT};
                 locations.jointCount=static_cast<uint32_t>(joints.size());
                 locations.jointLocations=joints.data();
-                XrResult result=locate_(hands_[i],&info,&locations);
-                if (result==XR_ERROR_FUNCTION_UNSUPPORTED) {
-                    suspend(); handSupported_=false; LOG("HAND_LOCATE_UNAVAILABLE"); return;
-                }
-                if (XR_FAILED(result) && !unchanged(lifecycleEpoch,mask)) { suspend(); return; }
-                check(result,"xrLocateHandJointsEXT");
+                const bool located=hands_.locate(i,[&](auto hand) {
+                    return optional(locate_(hand,&info,&locations),"xrLocateHandJointsEXT");
+                },[&](auto hand) { return destroyHand(hand); });
+                if (!located) { end(); return; }
+                // The JNI callback rechecks permission and epoch before delivery.
                 present|=(2<<i);
                 if (locations.isActive) {
                     present|=(8<<i);

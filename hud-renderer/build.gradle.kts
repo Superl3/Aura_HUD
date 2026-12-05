@@ -34,11 +34,34 @@ dependencies {
     testImplementation(libs.coroutines.test)
 }
 
-// Run the same dependency-free C++ policy regression from the existing Android CI
-// on its Linux host. Explicit task is also usable without a device.
+// The first CI step runs dependency-free policy tests. The module task also
+// exercises the actual TrackingSampler with pinned OpenXR and Android JNI headers.
+val hostLoader = libs.openxr.loader.get()
+val hostHeaderAar = configurations.detachedConfiguration(
+    dependencies.create("${hostLoader.module}:${hostLoader.versionConstraint.requiredVersion}@aar")
+).apply { isTransitive = false }
+val hostHeaders = layout.buildDirectory.dir("native-host-headers")
+val hostPrebuilt = when {
+    System.getProperty("os.name").startsWith("Windows", ignoreCase = true) -> "windows-x86_64"
+    System.getProperty("os.name").startsWith("Mac", ignoreCase = true) -> "darwin-x86_64"
+    else -> "linux-x86_64"
+}
+val extractNativeHostHeaders by tasks.registering(Sync::class) {
+    from({ zipTree(hostHeaderAar.singleFile) }) {
+        include("prefab/modules/headers/include/openxr/**")
+        eachFile { path = path.removePrefix("prefab/modules/headers/include/") }
+        includeEmptyDirs = false
+    }
+    from(androidComponents.sdkComponents.sdkDirectory.map {
+        it.file("ndk/${libs.versions.ndk.get()}/toolchains/llvm/prebuilt/$hostPrebuilt/sysroot/usr/include/jni.h")
+    })
+    into(hostHeaders)
+}
 val nativeHostTest by tasks.registering(Exec::class) {
     group = "verification"
     workingDir(projectDir)
+    dependsOn(extractNativeHostHeaders)
+    environment("RX_NATIVE_HEADERS",hostHeaders.get().asFile.absolutePath)
     commandLine("bash", "src/test/cpp/run-host-tests.sh", layout.buildDirectory.dir("native-host-tests").get().asFile.absolutePath)
 }
 if (System.getProperty("os.name").startsWith("Linux", ignoreCase = true)) {
