@@ -10,6 +10,7 @@ import android.view.inputmethod.EditorInfo
 import android.widget.*
 import io.github.superl3.aurahud.assistant.realtime.*
 import io.github.superl3.aurahud.contract.*
+import io.github.superl3.aurahud.hardware.MediaPhase
 import io.github.superl3.aurahud.systemcontrol.*
 import io.github.superl3.aurahud.transport.ApprovedRecordingTransfer
 import java.io.File
@@ -20,7 +21,10 @@ import kotlinx.coroutines.*
 /** Deliberate local UI only, not exposed to model or remote command. */
 internal class M3ControlsPanel(
     private val activity:ControlsActivity,
-    private val root:LinearLayout,
+    recordingRoot:LinearLayout,
+    aiRoot:LinearLayout,
+    deviceRoot:LinearLayout,
+    diagnosticsRoot:LinearLayout,
     private val request:ControlsExchange.Request,
     private val scope:CoroutineScope,
     private val status:TextView,
@@ -37,16 +41,18 @@ internal class M3ControlsPanel(
     private var monitor:Job?=null
     private var action:Job?=null
     private var transfer:ApprovedRecordingTransfer?=null
+    private var root=recordingRoot
     private val mediaStatus:TextView
+    private val mediaDiagnostics:TextView
+    private val systemDiagnostics:TextView
     private val endpoint:TextView
     private val origin:EditText
     private val credential:EditText
     private val relay:CheckBox
     init {
         title(t("Camera and recording","카메라 및 녹화"))
-        mediaStatus=label("Media idle")
-        label(t("Local recording is separate from AI upload. Hiding the HUD does not stop it.",
-            "로컬 녹화와 AI 전송은 별개입니다. HUD를 숨겨도 녹화는 계속됩니다."))
+        mediaStatus=label(t("Ready to record","녹화 준비"))
+        label(t("Recording continues when HUD is hidden.","HUD를 숨겨도 녹화는 계속됩니다."))
         button(t("Grant camera / mic / notification permissions","카메라·마이크·알림 권한 허용")) {
             val missing=ProcessMedia.requiredPermissions(true,true).filter {
                 activity.checkSelfPermission(it)!=PackageManager.PERMISSION_GRANTED }
@@ -64,10 +70,15 @@ internal class M3ControlsPanel(
         }
         button(t("Send finalized MP4 to paired phone","완료된 MP4를 페어링된 폰으로 전송")) { sendRecording() }
         button(t("Cancel file transfer","파일 전송 취소")) { transfer?.close(); action?.cancel() }
+        root=diagnosticsRoot
+        title(t("Media and connection diagnostics","미디어 · 연결 진단"))
+        mediaDiagnostics=label("")
         endpoint=label("")
-        title(t("Realtime OpenAI gateway","OpenAI 실시간 게이트웨이"))
-        label(t("Requires an operator HTTPS gateway and its separate access credential. No ChatGPT login/API key here. Experimental media path; no automatic reconnect. Manual interrupt: Enter.",
-            "별도 HTTPS 게이트웨이와 접근 자격증명이 필요합니다. ChatGPT 로그인/API 키를 입력하지 마세요. 실기 검증 전 시험 경로이며 자동 재연결하지 않습니다. Enter로 답변 중단."))
+        systemDiagnostics=label("")
+        root=aiRoot
+        title(t("Realtime OpenAI","OpenAI 실시간 AI"))
+        label(t("Use the configured gateway. Enter interrupts a response.","설정된 게이트웨이를 사용합니다. Enter로 답변 중단."))
+        label(t("Do not enter a ChatGPT password or API key.","ChatGPT 비밀번호·API 키는 입력하지 마세요."))
         origin=edit("https://gateway.example",256)
         credential=edit(t("Gateway access credential (not stored)","게이트웨이 접근 자격증명 (저장 안 함)"),256)
         credential.inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
@@ -90,9 +101,11 @@ internal class M3ControlsPanel(
         button(t("Approved conversation summary","승인된 대화 요약")) {
             approveAi(RealtimeMode.SUMMARY,VisualSource.NONE)
         }
+        root=diagnosticsRoot
         label(t("Approved digital-screen capture: not verified / disabled.",
             "승인된 디지털 화면 캡처: 미검증 / 비활성"))
-        title(t("Stock system control","순정 시스템 제어"))
+        root=deviceRoot
+        title(t("Device","기기 제어"))
         button(t("Read volume / brightness / thermal status","음량·밝기·열 상태 조회")) { execute(SystemCommand.ReadState) }
         val volume=edit(t("Media stream index","Android 미디어 음량 인덱스"),4,true)
         button(t("Apply media index","음량 인덱스 적용")) {
@@ -116,6 +129,7 @@ internal class M3ControlsPanel(
             if(ProcessMedia.busy()) status.text=t("Stop capture explicitly before launching another app","다른 앱 실행 전 캡처를 명시적으로 종료하세요")
             else confirm(t("Launch approved app?","승인된 앱 실행?"),app.name) { execute(SystemCommand.Launch(app)) }
         }
+        root=diagnosticsRoot
         label(t("Launcher / quick settings / recenter: E4 accessibility not connected. Lens dimming and panel arrangement: NOT_VERIFIED.",
             "런처·퀵 설정·리센터: E4 접근성 미연결. 렌즈 차광 및 패널 배치: 미검증."))
     }
@@ -127,8 +141,8 @@ internal class M3ControlsPanel(
             if(audio) t("Camera and microphone, local MP4 only. AI upload needs separate approval. Stop via notification or controls.",
                 "카메라 및 마이크를 로컬 MP4에 저장합니다. AI 전송은 별도 승인. 알림 또는 설정에서 종료.")
             else t("Camera only, no microphone or upload.","카메라만 녹화. 마이크 및 외부 전송 없음.")) {
-            status.text=if(ProcessMedia.startRecording(activity,audio)) "Capture requested" else
-                ProcessMedia.issue.value ?: "Capture busy"
+            status.text=if(ProcessMedia.startRecording(activity,audio)) t("Preparing recording","녹화 준비 중") else
+                t("Cannot start recording. Check diagnostics.","녹화 시작 실패. 진단을 확인하세요.")
         }
     }
     private fun approveAi(mode:RealtimeMode,source:VisualSource) {
@@ -186,10 +200,14 @@ internal class M3ControlsPanel(
                 val result=system.execute(command)
                 if(visible.get()) {
                     val s=result.snapshot
-                    status.text=result.status.name+" / "+result.reason+
+                    systemDiagnostics.text=result.status.name+" / "+result.reason+
                         (s?.let { "\nVolume="+it.volume?.let { v -> v.index.toString()+"/"+v.max+" muted="+v.muted }+
                             "\nBrightness="+it.brightness?.level+" automatic="+it.brightness?.automatic+
                             "\nThermal status="+it.thermalStatus } ?: "")
+                    status.text=if(s!=null)
+                        t("Volume","음량")+": "+(s.volume?.let { it.index.toString()+"/"+it.max } ?: "—")+
+                        " · "+t("Brightness","밝기")+": "+(s.brightness?.level?.toString() ?: "—")
+                    else if(result.status==ControlStatus.REQUESTED) t("Request sent","요청 전송됨") else t("Request not confirmed. Check diagnostics.","요청 결과 미확인. 진단을 확인하세요.")
                 }
             } finally { authorization.compareAndSet(command,null) }
         }
@@ -200,7 +218,15 @@ internal class M3ControlsPanel(
             while(visible.get()) {
                 val m=ProcessMedia.state.value
                 val rec=if(m?.recordingActive==true) "REC ON" else if(ProcessMedia.recordingRequested()) "REC PENDING" else "REC OFF"
-                mediaStatus.text=rec+" | "+(m?.phase?.name ?: "IDLE")+
+                mediaStatus.text=when {
+                    m?.recordingActive==true -> t("Recording","녹화 중")
+                    m?.phase==MediaPhase.STOPPING -> t("Finishing recording","녹화 종료 중")
+                    ProcessMedia.recordingRequested() -> t("Preparing recording","녹화 준비 중")
+                    m?.phase==MediaPhase.FAILED && ProcessMedia.lastWasRecording -> t("Recording failed","녹화 실패")
+                    m?.phase==MediaPhase.FINISHED -> t("Recording saved","녹화 저장 완료")
+                    else -> t("Not recording","녹화 꺼짐")
+                }+if(m?.microphoneActive==true) t(" · Mic on"," · 마이크 사용") else ""
+                mediaDiagnostics.text=rec+" | "+(m?.phase?.name ?: "IDLE")+
                     " | CAM="+(m?.cameraActive ?: false)+" MIC="+(m?.microphoneActive ?: false)+
                     "\n"+(ProcessMedia.issue.value ?: "")+" "+(ProcessMedia.lastFile.value?.name ?: "")
                 endpoint.text="Phone endpoint: "+(request.phone?.registeredEndpoint?.value ?: "-")

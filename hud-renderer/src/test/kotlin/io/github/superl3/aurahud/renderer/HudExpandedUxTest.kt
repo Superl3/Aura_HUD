@@ -53,6 +53,22 @@ class HudExpandedUxTest {
         assertEquals("AI LISTEN",status.copy(ai=HudAiState.LISTENING).chips(Locale.US)[3].label)
         assertEquals("AI THINK",status.copy(ai=HudAiState.PROCESSING).chips(Locale.US)[3].label)
     }
+    @Test fun compactStatusMarksPreservePrivacyAndUnknownState() {
+        val status=HudActivityStatus(HudRecordingState.RECORDING,HudTransferState.SENDING,
+            HudMicState.ACTIVE,HudAiState.PROCESSING,HudNetworkState.ONLINE)
+        val chips=status.chips(Locale.US)
+        assertEquals(listOf(HudIcon.RECORD,HudIcon.TRANSFER,HudIcon.MIC,HudIcon.SPARK,HudIcon.NETWORK),
+            chips.map { it.icon })
+        assertEquals(listOf(HudChipMark.ACTIVE,HudChipMark.ACTIVE,HudChipMark.ACTIVE,
+            HudChipMark.PENDING,HudChipMark.CONNECTED),chips.map { it.mark })
+        assertTrue(HudActivityStatus().chips(Locale.US).all { it.mark==HudChipMark.UNKNOWN })
+        val idle=HudActivityStatus(HudRecordingState.STOPPED,HudTransferState.OFF,HudMicState.OFF,
+            HudAiState.IDLE,HudNetworkState.OFFLINE)
+        assertEquals(listOf(HudChipMark.OFF,HudChipMark.OFF,HudChipMark.OFF,HudChipMark.OFF,
+            HudChipMark.WARNING),idle.chips(Locale.KOREA).map { it.mark })
+        assertEquals(HudChipMark.WARNING,status.copy(microphone=HudMicState.BLOCKED).chips(Locale.US)[2].mark)
+    }
+
     @Test fun feedbackStatusUpdatesInvalidateOnlyVisibleCurrentPageAndPreserveText() {
         val live=LivePresentation(ko)
         val s=HudState().reduce(HudAction.ShowContent(HudContent.Teleprompter("한글\nsecond\n3/3",2,DataOrigin.DEVICE)))

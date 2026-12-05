@@ -11,7 +11,7 @@ data class HudPlacement(val position: HudPosition = HudPosition.TOP, val scale: 
     init { require(scale.isFinite() && scale in .65f..1.25f) }
 }
 internal enum class HudLayout { GLANCE, GRID, NOTIFICATIONS, READING, CAPTION }
-internal enum class HudIcon { BELL, NOTE, SCRIPT, MIC, TRANSLATE, CHAT, SPARK, BATTERY }
+internal enum class HudIcon { BELL, NOTE, SCRIPT, MIC, TRANSLATE, CHAT, SPARK, BATTERY, RECORD, TRANSFER, NETWORK }
 internal enum class HudRowRole { BODY, SOURCE, TITLE, METRIC }
 internal data class HudRow(val text: String, val selected: Boolean = false, val maxLines: Int = 1,
     val icon: HudIcon? = null, val role: HudRowRole = HudRowRole.BODY,
