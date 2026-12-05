@@ -4,6 +4,7 @@
 #include <mutex>
 #include <vector>
 #include <cmath>
+#include <array>
 
 namespace hud {
 constexpr int width = 1024;
@@ -24,6 +25,9 @@ class Mailbox {
     std::int64_t generation_ = 0, owner_ = 0;
     bool cancelled_ = false, entered_ = false;
     Snapshot state_;
+    // Two reusable CPU buffers. Never overwrite a published or in-flight snapshot.
+    // If both are held by readers, use a transient buffer instead of blocking.
+    std::array<std::shared_ptr<Pixels>,2> pool_;
 public:
     std::int64_t begin() {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -46,6 +50,15 @@ public:
     bool active(std::int64_t token) {
         std::lock_guard<std::mutex> lock(mutex_);
         return token && owner_ == token && !cancelled_;
+    }
+    std::shared_ptr<Pixels> acquireWritable(std::int64_t token) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!token || owner_!=token || cancelled_) return {};
+        for (auto& slot:pool_) {
+            if (!slot) slot=std::make_shared<Pixels>(byteCount);
+            if (slot.use_count()==1) return slot;
+        }
+        return std::make_shared<Pixels>(byteCount);
     }
     bool publish(std::int64_t token, std::shared_ptr<const Pixels> pixels) {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -80,6 +93,7 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         if (token && owner_ == token) {
             state_ = {};
+            pool_ = {};
             owner_ = 0;
         }
     }

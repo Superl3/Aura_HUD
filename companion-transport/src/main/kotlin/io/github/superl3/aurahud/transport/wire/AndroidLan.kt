@@ -17,6 +17,7 @@ import java.net.Socket
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.NetworkInterface
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.cert.CertificateException
@@ -109,15 +110,18 @@ internal object Tls {
         return SSLContext.getInstance("TLS").apply { init(null, arrayOf<TrustManager>(trust), null) }
     }
     /** The production phone path must complete pinned TLS before it can write the secret. */
-    fun authenticatePhone(socket: SSLSocket, code: PairCode): Pair<DataInputStream, DataOutputStream> {
+    fun authenticatePhone(socket: SSLSocket, code: PairCode, auxiliaryProtocol: Boolean = false): Pair<DataInputStream, DataOutputStream> {
+        verifyPinned(socket, code)
+        val input = DataInputStream(socket.inputStream)
+        val output = DataOutputStream(socket.outputStream)
+        Wire.authenticateClient(input, output, code.secret, snapshotProtocol = true, auxiliaryProtocol = auxiliaryProtocol)
+        return input to output
+    }
+    fun verifyPinned(socket: SSLSocket, code: PairCode) {
         configure(socket)
         socket.startHandshake()
         val cert = socket.session.peerCertificates.firstOrNull() ?: throw CertificateException("No certificate")
         if (!Wire.same(code.pin, Wire.fingerprint(cert.encoded))) throw CertificateException("Pin mismatch")
-        val input = DataInputStream(socket.inputStream)
-        val output = DataOutputStream(socket.outputStream)
-        Wire.authenticateClient(input, output, code.secret, snapshotProtocol = true)
-        return input to output
     }
     fun configure(socket: SSLSocket) {
         socket.enabledProtocols = socket.supportedProtocols.filter { it == "TLSv1.2" || it == "TLSv1.3" }.toTypedArray()
@@ -140,16 +144,71 @@ internal object Lan {
         }
         return null
     }
-    fun local(address: InetAddress): Boolean = address is Inet4Address &&
-        (address.isSiteLocalAddress || address.isLinkLocalAddress) && !address.isLoopbackAddress
+    /** Direct unbound sockets use the default route; other validated networks are not evidence. */
+    fun defaultInternetValidated(context: Context): Boolean {
+        val manager = context.getSystemService(ConnectivityManager::class.java) ?: return false
+        val network = manager.activeNetwork ?: return false
+        val caps = manager.getNetworkCapabilities(network) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }
+    /** Phone egress is explicitly bound to the selected network; advisory, not provider reachability. */
+    fun internet(context: Context): Network? {
+        val manager = context.getSystemService(ConnectivityManager::class.java) ?: return null
+        fun validated(network: Network): Boolean {
+            val caps = manager.getNetworkCapabilities(network) ?: return false
+            return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        }
+        return manager.activeNetwork?.takeIf { validated(it) }
+            ?: manager.allNetworks.firstOrNull { validated(it) }
+    }
+    fun local(address: InetAddress): Boolean = privateIpv4(address)
+
+    /** Use Android Network binding where exposed; a phone acting as P2P group owner/hotspot
+     * may expose an interface address but no app-visible Network. In that case try a unique
+     * on-link private interface with explicit source binding. Never alter process routing.
+     * This is a candidate local path, not a claim of OEM SoftAP or Wi-Fi Direct support.
+     */
     fun connect(context: Context, endpoint: LanEndpoint, code: PairCode,
-        opening: (Socket) -> Boolean): SSLSocket {
+        source: Inet4Address? = null, opening: (Socket) -> Boolean): SSLSocket {
         require(local(endpoint.address) && endpoint.port in 1..65535)
-        val network = wifi(context)?.first ?: throw IOException("Wi-Fi unavailable")
-        val plain = network.socketFactory.createSocket()
+        val manager = context.getSystemService(ConnectivityManager::class.java)
+            ?: throw IOException("Network unavailable")
+        val exposed = manager.allNetworks.flatMap { network ->
+            val caps = manager.getNetworkCapabilities(network)
+            if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true &&
+                caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) != true) emptyList()
+            else manager.getLinkProperties(network)?.linkAddresses.orEmpty().mapNotNull {
+                val address = it.address as? Inet4Address ?: return@mapNotNull null
+                LocalIpv4(address, it.prefixLength, network)
+            }
+        }
+        val route = selectLocalIpv4(exposed, endpoint.address, source)
+        val localAddress: Inet4Address
+        val plain: Socket
+        if (route != null) {
+            localAddress = route.address
+            plain = route.route.socketFactory.createSocket()
+        } else {
+            if (exposed.any { selectLocalIpv4(listOf(it), endpoint.address, source) != null })
+                throw IOException("Ambiguous LAN route")
+            val interfaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+                .filter { it.isUp && !it.isLoopback }.flatMap { iface ->
+                    iface.interfaceAddresses.mapNotNull {
+                        val address = it.address as? Inet4Address ?: return@mapNotNull null
+                        LocalIpv4(address, it.networkPrefixLength.toInt(), iface.name)
+                    }
+                }
+            localAddress = selectLocalIpv4(interfaces, endpoint.address, source)?.address
+                ?: throw IOException("On-link LAN unavailable")
+            plain = Socket()
+        }
         try {
             if (!opening(plain)) throw IOException("Connection cancelled")
+            plain.bind(InetSocketAddress(localAddress, 0))
             plain.connect(InetSocketAddress(endpoint.address, endpoint.port), 4000)
+            if (plain.localAddress != localAddress) throw IOException("LAN source changed")
             val socket = Tls.client(code.pin).socketFactory.createSocket(
                 plain, endpoint.address.hostAddress, endpoint.port, true) as SSLSocket
             // Caller registers the layered socket then uses Tls.authenticatePhone.

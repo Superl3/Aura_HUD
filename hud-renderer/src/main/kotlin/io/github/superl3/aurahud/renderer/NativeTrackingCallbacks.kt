@@ -27,5 +27,12 @@ internal class NativeTrackingCallbacks(
         if (epoch()!=expectedEpoch || permissionMask()!=expectedPermissions || epoch()!=expectedEpoch) return false
         return ingress.frame(expectedEpoch,received,xrTime,present,flags,values)
     }
+    fun wantsFullJoints(expectedEpoch: Long): Boolean = ingress.wantsFullJoints(expectedEpoch)
+    fun frameExtended(xrTime: Long,expectedEpoch: Long,expectedPermissions: Int,present: Int,
+                      flags: IntArray,values: FloatArray,jointFlags: IntArray,jointValues: FloatArray): Boolean {
+        val received=SystemClock.elapsedRealtimeNanos()
+        if (epoch()!=expectedEpoch || permissionMask()!=expectedPermissions || epoch()!=expectedEpoch) return false
+        return ingress.frame(expectedEpoch,received,xrTime,present,flags,values,jointFlags,jointValues)
+    }
     fun finish()=ingress.end()
 }

@@ -672,8 +672,8 @@ class UtilityController(
         }
     }
 
-    suspend fun saveMemo(text: String): Boolean = memoLock.withLock {
-        if (text.length > UtilityText.MAX_TEXT_LENGTH) return@withLock false
+    suspend fun saveMemo(text: String, authorized:()->Boolean = { true }): Boolean = memoLock.withLock {
+        if (text.length > UtilityText.MAX_TEXT_LENGTH || !authorized()) return@withLock false
         try {
             memoStore.save(text)
             installMemo(text)

@@ -6,13 +6,23 @@ static_assert(XR_SPACE_LOCATION_ORIENTATION_VALID_BIT==1 &&
               XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT==4 &&
               XR_SPACE_LOCATION_POSITION_TRACKED_BIT==8, "XR flag ABI");
 
+static_assert(XR_HAND_JOINT_COUNT_EXT==hud::jointCount &&
+              XR_HAND_JOINT_PALM_EXT==0 && XR_HAND_JOINT_WRIST_EXT==1 &&
+              XR_HAND_JOINT_THUMB_TIP_EXT==hud::thumbTip &&
+              XR_HAND_JOINT_INDEX_TIP_EXT==hud::indexTip &&
+              XR_HAND_JOINT_MIDDLE_TIP_EXT==15 && XR_HAND_JOINT_RING_TIP_EXT==20 &&
+              XR_HAND_JOINT_LITTLE_TIP_EXT==25, "XR joint order ABI");
+
 class TrackingSampler {
     JNIEnv* env_;
     jobject callbacks_;
     jmethodID epochMethod_=nullptr, permission_=nullptr, startedMethod_=nullptr,
-              endedMethod_=nullptr, frameMethod_=nullptr;
+              endedMethod_=nullptr, frameMethod_=nullptr, fullMethod_=nullptr, extendedMethod_=nullptr;
     jintArray flagsArray_=nullptr;
     jfloatArray poseArray_=nullptr;
+    jintArray jointFlagsArray_=nullptr;
+    jfloatArray jointPoseArray_=nullptr;
+    bool fullJoints_=false;
     XrSession session_=XR_NULL_HANDLE;
     XrSpace view_=XR_NULL_HANDLE, local_=XR_NULL_HANDLE;
     PFN_xrCreateHandTrackerEXT create_=nullptr;
@@ -51,6 +61,13 @@ class TrackingSampler {
         started_=true;
         previousPermissions_=mask;
         previousEpoch_=lifecycleEpoch;
+        fullJoints_=env_->CallBooleanMethod(callbacks_,fullMethod_,static_cast<jlong>(lifecycleEpoch));
+        jniCheck();
+        if (fullJoints_ && !jointFlagsArray_) {
+            jointFlagsArray_=env_->NewIntArray(hud::fullPoseCount); jniCheck();
+            jointPoseArray_=env_->NewFloatArray(hud::fullPoseCount*hud::poseWidth); jniCheck();
+            require(jointFlagsArray_ && jointPoseArray_,"joint JNI arrays");
+        }
     }
     void destroyHands(bool strict) {
         for (auto& hand : hands_) {
@@ -92,21 +109,6 @@ class TrackingSampler {
         check(result,name);
         return out!=nullptr;
     }
-    static void put(std::array<jint,5>& flags,std::array<jfloat,35>& values,int i,
-                    XrSpaceLocationFlags bits,const XrPosef& pose) {
-        flags[i]=static_cast<jint>(bits & 15);
-        const float nan=std::numeric_limits<float>::quiet_NaN();
-        const int at=i*7;
-        values[at]=values[at+1]=values[at+2]=nan;
-        values[at+3]=values[at+4]=values[at+5]=values[at+6]=nan;
-        if (bits&XR_SPACE_LOCATION_POSITION_VALID_BIT) {
-            values[at]=pose.position.x; values[at+1]=pose.position.y; values[at+2]=pose.position.z;
-        }
-        if (bits&XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) {
-            values[at+3]=pose.orientation.x; values[at+4]=pose.orientation.y;
-            values[at+5]=pose.orientation.z; values[at+6]=pose.orientation.w;
-        }
-    }
 public:
     TrackingSampler(JNIEnv* env,jobject callbacks):env_(env),callbacks_(callbacks) {
         auto cls=env_->GetObjectClass(callbacks_);
@@ -117,8 +119,10 @@ public:
         startedMethod_=env_->GetMethodID(cls,"started","(JZZ)V"); jniCheck();
         endedMethod_=env_->GetMethodID(cls,"ended","()V"); jniCheck();
         frameMethod_=env_->GetMethodID(cls,"frame","(JJII[I[F)Z"); jniCheck();
+        fullMethod_=env_->GetMethodID(cls,"wantsFullJoints","(J)Z"); jniCheck();
+        extendedMethod_=env_->GetMethodID(cls,"frameExtended","(JJII[I[F[I[F)Z"); jniCheck();
         env_->DeleteLocalRef(cls);
-        require(epochMethod_ && permission_ && startedMethod_ && endedMethod_ && frameMethod_,
+        require(epochMethod_ && permission_ && startedMethod_ && endedMethod_ && frameMethod_ && fullMethod_ && extendedMethod_,
                 "tracking callback ABI");
         flagsArray_=env_->NewIntArray(5); jniCheck();
         poseArray_=env_->NewFloatArray(35); jniCheck();
@@ -132,6 +136,8 @@ public:
         }
         if (flagsArray_) env_->DeleteLocalRef(flagsArray_);
         if (poseArray_) env_->DeleteLocalRef(poseArray_);
+        if (jointFlagsArray_) env_->DeleteLocalRef(jointFlagsArray_);
+        if (jointPoseArray_) env_->DeleteLocalRef(jointPoseArray_);
     }
     void initialize(XrInstance instance,XrSession session,XrSpace view,
                     bool extension,bool systemHands) {
@@ -140,6 +146,8 @@ public:
         XR(xrEnumerateReferenceSpaces(session,0,&count,nullptr));
         std::vector<XrReferenceSpaceType> types(count);
         XR(xrEnumerateReferenceSpaces(session,count,&count,types.data()));
+        types.resize(count);
+        for (auto type:types) LOG("XR_CAP SPACE %d",static_cast<int>(type));
         if (std::find(types.begin(),types.end(),XR_REFERENCE_SPACE_TYPE_LOCAL)!=types.end()) {
             XrReferenceSpaceCreateInfo info{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
             info.referenceSpaceType=XR_REFERENCE_SPACE_TYPE_LOCAL;
@@ -163,6 +171,7 @@ public:
         started_=false;
         previousPermissions_=-1;
         previousEpoch_=-1;
+        fullJoints_=false;
         env_->CallVoidMethod(callbacks_,endedMethod_);
         jniCheck();
     }
@@ -192,6 +201,13 @@ public:
         if (!started_) start(lifecycleEpoch,mask);
         std::array<jint,5> flags{};
         std::array<jfloat,35> values{};
+        // No sidecar transfer or DTO allocation for legacy-only consumers.
+        std::array<jint,hud::fullPoseCount> jointFlags;
+        std::array<jfloat,hud::fullPoseCount*hud::poseWidth> jointValues;
+        if (fullJoints_) {
+            jointFlags.fill(0);
+            jointValues.fill(std::numeric_limits<float>::quiet_NaN());
+        }
         jint present=0;
         if (headSupported_ && (mask&1)) {
             XrSpaceLocation head{XR_TYPE_SPACE_LOCATION};
@@ -202,7 +218,7 @@ public:
             if (XR_FAILED(result) && !unchanged(lifecycleEpoch,mask)) { suspend(); return; }
             check(result,"xrLocateSpace VIEW in LOCAL");
             present|=1;
-            put(flags,values,0,head.locationFlags,head.pose);
+            hud::packPose(flags,values,0,head.locationFlags,head.pose);
         }
         if (sampleHands) {
             XrHandJointsLocateInfoEXT info{XR_TYPE_HAND_JOINTS_LOCATE_INFO_EXT};
@@ -223,15 +239,31 @@ public:
                     present|=(8<<i);
                     const auto& thumb=joints[XR_HAND_JOINT_THUMB_TIP_EXT];
                     const auto& index=joints[XR_HAND_JOINT_INDEX_TIP_EXT];
-                    put(flags,values,1+2*i,thumb.locationFlags,thumb.pose);
-                    put(flags,values,2+2*i,index.locationFlags,index.pose);
+                    hud::packPose(flags,values,1+2*i,thumb.locationFlags,thumb.pose);
+                    hud::packPose(flags,values,2+2*i,index.locationFlags,index.pose);
+                    if (fullJoints_) {
+                        for(int j=0;j<hud::jointCount;++j) {
+                            const auto& joint=joints[j];
+                            hud::packPose(jointFlags,jointValues,hud::jointSlot(i,j),
+                                          joint.locationFlags,joint.pose);
+                        }
+                    }
                 }
             }
         }
         env_->SetIntArrayRegion(flagsArray_,0,5,flags.data()); jniCheck();
         env_->SetFloatArrayRegion(poseArray_,0,35,values.data()); jniCheck();
-        jboolean delivered=env_->CallBooleanMethod(callbacks_,frameMethod_,static_cast<jlong>(time),
-            static_cast<jlong>(lifecycleEpoch),static_cast<jint>(mask),present,flagsArray_,poseArray_);
+        jboolean delivered;
+        if (fullJoints_) {
+            env_->SetIntArrayRegion(jointFlagsArray_,0,hud::fullPoseCount,jointFlags.data()); jniCheck();
+            env_->SetFloatArrayRegion(jointPoseArray_,0,hud::fullPoseCount*hud::poseWidth,jointValues.data()); jniCheck();
+            delivered=env_->CallBooleanMethod(callbacks_,extendedMethod_,static_cast<jlong>(time),
+                static_cast<jlong>(lifecycleEpoch),static_cast<jint>(mask),present,
+                flagsArray_,poseArray_,jointFlagsArray_,jointPoseArray_);
+        } else {
+            delivered=env_->CallBooleanMethod(callbacks_,frameMethod_,static_cast<jlong>(time),
+                static_cast<jlong>(lifecycleEpoch),static_cast<jint>(mask),present,flagsArray_,poseArray_);
+        }
         jniCheck();
         if (!delivered) suspend();
     }

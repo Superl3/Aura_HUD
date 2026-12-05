@@ -20,11 +20,17 @@ internal class EpochTrackingIngress(
         current = bound
         bound.ingress.start(head, hand)
     }
+    fun wantsFullJoints(expected: Long): Boolean {
+        val bound = current ?: return false
+        return bound.epoch == expected && currentEpoch() == expected && bound.ingress.wantsFullJoints
+    }
+
     fun frame(expected: Long, received: Long, xrTime: Long, present: Int,
-              flags: IntArray, values: FloatArray): Boolean {
+              flags: IntArray, values: FloatArray,
+              jointFlags: IntArray? = null, jointValues: FloatArray? = null): Boolean {
         val bound = current ?: return false
         if (bound.epoch != expected || currentEpoch() != expected) return false
-        bound.ingress.frame(received, xrTime, present, flags, values)
+        bound.ingress.frame(received, xrTime, present, flags, values, jointFlags, jointValues)
         return true
     }
     fun end() {

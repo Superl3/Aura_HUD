@@ -9,6 +9,7 @@ import io.github.superl3.aurahud.transport.wire.*
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.IOException
+import java.io.File
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.CountDownLatch
@@ -54,8 +55,16 @@ class PuckCompanionTransport(context: Context) : AuthenticatedCompanionTransport
     val pairingOffer = offer.asStateFlow()
     private val actualName = MutableStateFlow<String?>(null)
     val registeredServiceName = actualName.asStateFlow()
+    private val endpoint = MutableStateFlow<String?>(null)
+    /** Local untrusted IP:port hint for explicit user transfer if Android NSD cannot resolve.
+     * Not a credential, still keep it out of logs. Null whenever listener is unavailable.
+     */
+    val registeredEndpoint = endpoint.asStateFlow()
 
-    private class Session(val generation: CompanionGeneration, val socket: Socket, val mailbox: Mailbox)
+    private class Session(val generation: CompanionGeneration, val socket: Socket, val mailbox: Mailbox,
+        tls: javax.net.ssl.SSLContext) {
+        val auxiliary = CompanionAuxiliary(socket, tls, mailbox)
+    }
     private var session: Session? = null
     private var worker: Thread? = null
     private var server: SSLServerSocket? = null
@@ -141,8 +150,9 @@ class PuckCompanionTransport(context: Context) : AuthenticatedCompanionTransport
                         synchronized(this) {
                             if (!current(token)) return@Thread
                             server = listener
+                            endpoint.value = address.hostAddress + ":" + listener.localPort
                         }
-                        val nsd = context.getSystemService(NsdManager::class.java) ?: throw IOException("Discovery unavailable")
+                        val nsd = context.getSystemService(NsdManager::class.java)
                         val ready = CountDownLatch(1)
                         val registered = AtomicReference<String?>()
                         val registration = object : NsdManager.RegistrationListener {
@@ -155,16 +165,24 @@ class PuckCompanionTransport(context: Context) : AuthenticatedCompanionTransport
                             override fun onUnregistrationFailed(info: NsdServiceInfo, error: Int) = Unit
                         }
                         try {
-                            nsd.registerService(NsdServiceInfo().apply {
-                                serviceName = name(code.pin); serviceType = Wire.SERVICE_TYPE; port = listener.localPort
-                            }, NsdManager.PROTOCOL_DNS_SD, registration)
-                            if (!ready.await(4, TimeUnit.SECONDS)) throw IOException("Discovery unavailable")
-                            val registeredName = registered.get() ?: throw IOException("Discovery unavailable")
-                            synchronized(this) {
-                                if (!current(token)) return@Thread
-                                actualName.value = registeredName
-                                offer.value?.let { offer.value = PairingOffer(registeredName, it.code, it.expiresAtElapsedRealtimeMillis) }
+                            if (nsd != null) {
+                                val started = runCatching {
+                                    nsd.registerService(NsdServiceInfo().apply {
+                                        serviceName = name(code.pin); serviceType = Wire.SERVICE_TYPE; port = listener.localPort
+                                    }, NsdManager.PROTOCOL_DNS_SD, registration)
+                                }.isSuccess
+                                if (started) ready.await(4, TimeUnit.SECONDS)
+                                val registeredName = registered.get()
+                                synchronized(this) {
+                                    if (!current(token)) return@Thread
+                                    actualName.value = registeredName
+                                    if (registeredName != null) offer.value?.let {
+                                        offer.value = PairingOffer(registeredName, it.code, it.expiresAtElapsedRealtimeMillis)
+                                    }
+                                }
                             }
+                            // Keep the pinned listener usable for an explicit local endpoint
+                            // even if Android/OEM multicast discovery fails.
                             while (current(token) && allowed(deadline) && Lan.wifi(context)?.second == address) {
                                 val socket = try { listener.accept() as SSLSocket } catch (_: java.net.SocketTimeoutException) { continue }
                                 var accepted: Session? = null
@@ -177,7 +195,7 @@ class PuckCompanionTransport(context: Context) : AuthenticatedCompanionTransport
                                     socket.startHandshake()
                                     val input = DataInputStream(socket.inputStream)
                                     val output = DataOutputStream(socket.outputStream)
-                                    Wire.authenticateServer(input, output, snapshotProtocol = true) { candidate ->
+                                    Wire.authenticateServer(input, output, snapshotProtocol = true, auxiliaryProtocol = true) { candidate ->
                                         synchronized(this) {
                                             if (!current(token) || !Wire.same(candidate, code.secret) || !allowed(deadline)) false
                                             else {
@@ -189,7 +207,7 @@ class PuckCompanionTransport(context: Context) : AuthenticatedCompanionTransport
                                     }
                                     val live = synchronized(this) {
                                         if (!current(token) || active !== socket) return@Thread
-                                        Session(inbox.begin(), socket, Mailbox()).also {
+                                        Session(inbox.begin(), socket, Mailbox(), tls).also {
                                             session = it
                                             status.value = ConnectionState.CONNECTED
                                         }
@@ -205,6 +223,7 @@ class PuckCompanionTransport(context: Context) : AuthenticatedCompanionTransport
                                     runCatching { socket.close() }
                                     synchronized(this) {
                                         accepted?.let {
+                                            it.auxiliary.close()
                                             it.mailbox.discardPending()
                                             if (session === it) {
                                                 inbox.end(it.generation, ConnectionState.CONNECTING)
@@ -217,13 +236,15 @@ class PuckCompanionTransport(context: Context) : AuthenticatedCompanionTransport
                                 }
                                 if (current(token)) Thread.sleep(750)
                             }
-                        } finally { runCatching { nsd.unregisterService(registration) } }
+                        } finally { runCatching { nsd?.unregisterService(registration) } }
                     } catch (_: Exception) {
                         if (current(token)) Thread.sleep(2000)
                     } finally {
                         runCatching { listener.close() }
                         synchronized(this) {
-                            if (current(token) && server === listener) { server = null; actualName.value = null }
+                            if (current(token) && server === listener) {
+                                server = null; actualName.value = null; endpoint.value = null
+                            }
                         }
                     }
                 }
@@ -236,6 +257,7 @@ class PuckCompanionTransport(context: Context) : AuthenticatedCompanionTransport
                     if (current(token)) {
                         offer.value = null
                         actualName.value = null
+                        endpoint.value = null
                         if (status.value != ConnectionState.FAILED) reset(ConnectionState.DISCONNECTED)
                     }
                 }
@@ -252,6 +274,29 @@ class PuckCompanionTransport(context: Context) : AuthenticatedCompanionTransport
             if (live.mailbox.enqueue(Payload.Core(message))) ProviderResult.Success(Unit, DataOrigin.COMPANION)
             else ProviderResult.Unavailable("Queue full")
         } catch (_: Exception) { ProviderResult.Failure("Invalid message") }
+    }
+    /** Advisory only, not a provider probe; never auto-upload or select a relay. */
+    fun hasValidatedInternet(): Boolean = Lan.defaultInternetValidated(context)
+    @Synchronized fun auxiliaryKind(): AuxKind? = session?.auxiliary?.kind()
+
+    /** Reserve only after explicit external-AI consent. Capture this object before queuing IO;
+     * close the SAME object on consent revoke, caller cancel or normal end.
+     */
+    @Synchronized fun prepareApprovedGatewayProxy(expected: CompanionGeneration, gatewayOrigin: String): ApprovedGatewayProxy {
+        val live = session?.takeIf { it.generation === expected } ?: throw IOException("Companion unavailable")
+        val host = GatewayOrigin.host(gatewayOrigin) ?: throw IOException("Invalid HTTPS gateway origin")
+        return ApprovedGatewayProxy(live.auxiliary.reserve(AuxKind.AI, host))
+    }
+
+    /** Reserve only after approval of the exact finalized immutable local file.
+     * Phone also requires a separate one-use consent. Never retries or deletes the original.
+     */
+    @Synchronized fun prepareApprovedRecording(expected: CompanionGeneration, source: File): ApprovedRecordingTransfer {
+        val live = session?.takeIf { it.generation === expected } ?: throw IOException("Companion unavailable")
+        val length = source.length()
+        require(source.isFile && length in 1..RecordingWire.MAX_BYTES)
+        return ApprovedRecordingTransfer(live.auxiliary.reserve(AuxKind.RECORDING),
+            source, length, source.lastModified())
     }
     override suspend fun disconnect() = withContext(Dispatchers.IO) { close() }
     suspend fun forgetPhone(): ProviderResult<Unit> = withContext(Dispatchers.IO) {
@@ -272,6 +317,8 @@ class PuckCompanionTransport(context: Context) : AuthenticatedCompanionTransport
         reset(ConnectionState.DISCONNECTED)
         offer.value = null
         actualName.value = null
+        endpoint.value = null
+        session?.auxiliary?.close()
         session?.mailbox?.discardPending()
         session = null
         runCatching { active?.close() }; active = null
