@@ -77,15 +77,29 @@ class ControlsActivity : ComponentActivity() {
         prefs = AppSettings(this)
         root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(24, 24, 24, 24)
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS }
-        setContentView(ScrollView(this).apply { addView(root) })
-        title(t("AuraHUD controls", "AuraHUD 설정"))
-        status = label(request.error ?: t("HUD starts hidden. Choose an action.", "HUD는 숨김 상태로 시작합니다."))
+        val host = root
+        val scroll = ScrollView(this).apply { addView(host) }
+        setContentView(scroll)
+        title("AuraHUD")
+        status = label(if (request.error != null) t("HUD needs attention", "HUD 상태를 확인하세요") else "")
+        val pages = ProductSections(this, host, scroll, t("Back to menu", "메뉴로 돌아가기"))
+        val hudPage = pages.section("HUD", android.R.drawable.ic_menu_view)
+        val recordPage = pages.section(t("Recording", "녹화"), android.R.drawable.ic_menu_camera)
+        val aiPage = pages.section(t("AI and voice", "AI · 음성"), android.R.drawable.ic_btn_speak_now)
+        val textPage = pages.section(t("Memo and script", "메모 · 대본"), android.R.drawable.ic_menu_edit)
+        val phonePage = pages.section(t("Phone", "스마트폰"), android.R.drawable.ic_menu_share)
+        val devicePage = pages.section(t("Settings", "설정"), android.R.drawable.ic_menu_preferences)
+        val diagnosticsPage = pages.section(t("Diagnostics", "개발자 진단"), android.R.drawable.ic_menu_info_details, advanced = true)
+        root = diagnosticsPage
+        request.error?.let { label(it) }
         label(t("Keyboard: Space toggle · Enter select · arrows navigate · Back/ESC back · F1/Menu controls",
             "키보드: Space 표시/숨김 · Enter 선택 · 방향키 이동 · Back/ESC 뒤로 · F1/Menu 설정"))
+        root = hudPage
         button(t("Show dashboard", "대시보드 표시")) { complete(ControlsExchange.Result(ControlsExchange.Action.DASHBOARD)) }
         button(t("Open memo", "메모 표시")) { feature(FeatureId.MEMO) }
         button(t("Open teleprompter", "텔레프롬프터 표시")) { feature(FeatureId.TELEPROMPTER) }
         button(t("Return hidden", "숨김 상태로 돌아가기")) { complete(ControlsExchange.Result(ControlsExchange.Action.HIDE)) }
+        root = devicePage
         title(t("HUD preferences", "HUD 환경"))
         choices(t("Position", "위치"), listOf("TOP", "CENTER", "BOTTOM"), prefs.placement.position.ordinal) {
             prefs.placement = prefs.placement.copy(position = HudPosition.entries[it])
@@ -109,12 +123,14 @@ class ControlsActivity : ComponentActivity() {
         choices(t("Translation target (backend not enabled)", "번역 대상 언어 (백엔드 미활성)"), AppSettings.languages,
             AppSettings.languages.indexOf(prefs.translationLanguage)) { prefs.translationLanguage = AppSettings.languages[it] }
 
+        root = diagnosticsPage
         title(t("Input and permissions", "입력 및 권한"))
         if (BuildConfig.DEBUG && BuildConfig.S6_GESTURES && !request.managed) {
             label(t("S6 trial: look straight and hold still. Ready dashboard appears once. Right pinch: wake/select. Left pinch: next. Look up: toggle. Nod down and return: back.",
                 "S6 시험: 정면 자세 유지. 준비되면 HUD 한 번 표시. 오른손 핀치: 표시/선택. 왼손: 다음. 고개 들기: HUD. 고개 숙였다 들기: 뒤로."))
         } else label(t("Native tracking is connected; physical gestures remain disabled outside the S6 trial.",
             "Native 추적 연결됨. S6 시험 이외에는 제스처 비활성화."))
+        root = devicePage
         button(t("Grant head tracking", "머리 추적 권한 부여")) {
             if (checkSelfPermission(headPermission) != PackageManager.PERMISSION_GRANTED)
                 requestPermissions(arrayOf(headPermission), 20)
@@ -126,13 +142,14 @@ class ControlsActivity : ComponentActivity() {
                 requestPermissions(arrayOf(hand), 22)
             else status.text = t("Hand tracking permission granted", "손 추적 권한 허용")
         }
-        mediaPanel=M3ControlsPanel(this,root,request,scope,status,::complete) { file ->
+        mediaPanel=M3ControlsPanel(this,recordPage,aiPage,devicePage,diagnosticsPage,request,scope,status,::complete) { file ->
             if(exportFile==null) {
                 exportFile=file
                 try { exportDocument.launch(file.name) }
                 catch(_:RuntimeException) { exportFile=null; status.text="Document picker unavailable" }
             }
         }
+        root = textPage
         title(t("Local text", "로컬 텍스트"))
         val editor = UtilityFeature.create(this)
         val memo = edit(t("Memo", "메모"), UtilityText.MAX_TEXT_LENGTH, multiline = true).apply { isEnabled = false }
@@ -156,6 +173,7 @@ class ControlsActivity : ComponentActivity() {
                 script = script.text.toString()))
         }
 
+        root = aiPage
         title(t("Voice and assistant", "음성 및 어시스턴트"))
         label(t("One on-device utterance per explicit start. Conversate requires consent from people being recorded. No automatic online fallback.",
             "명시적으로 시작한 발화만 기기 내 인식. 대화 상대의 동의 필요. 자동 온라인 전환 없음."))
@@ -176,7 +194,9 @@ class ControlsActivity : ComponentActivity() {
                     }
                 }.show()
         }
+        root = diagnosticsPage
         label(t("Translation is compile-tested separately; not enabled in the default build.", "번역은 별도 컴파일 검증됨. 기본 빌드에서 미승인."))
+        root = aiPage
         label(t("Gemini sends approved text to Google's API. The key and model are kept only for this request, never saved.",
             "Gemini는 승인된 문장을 Google API로 전송합니다. 키와 모델은 이번 요청에만 사용하며 저장하지 않습니다."))
         val model = edit(t("Gemini model ID (user supplied)", "Gemini 모델 ID (직접 입력)"), 100)
@@ -201,6 +221,7 @@ class ControlsActivity : ComponentActivity() {
                             question = q, model = m, key = k))
                 }.show() }
         }
+        root = phonePage
         title(t("Phone companion", "스마트폰 연동"))
         phoneStatus = label(t("Disconnected", "연결 안 됨"))
         offerText = label("").apply { isSaveEnabled = false }
@@ -222,6 +243,7 @@ class ControlsActivity : ComponentActivity() {
             button(t("Review received text", "받은 텍스트 확인")) { reviewImport() }
         } else label(t("Transport initialization failed", "통신 초기화 실패"))
         button(t("Notification status in HUD", "HUD 알림 상태")) { feature(FeatureId.NOTIFICATIONS) }
+        root = devicePage
         title(t("Session", "세션"))
         if (!request.managed && request.error != null) button(t("Retry Native HUD", "Native HUD 재시도")) {
             complete(ControlsExchange.Result(ControlsExchange.Action.RETRY))
@@ -230,6 +252,7 @@ class ControlsActivity : ComponentActivity() {
             complete(ControlsExchange.Result(ControlsExchange.Action.MANAGED))
         }
         button(t("Exit HUD", "HUD 종료")) { complete(ControlsExchange.Result(ControlsExchange.Action.EXIT)) }
+        pages.showMenu()
     }
     private fun startSpeech(feature: FeatureId) {
         if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
@@ -303,7 +326,12 @@ class ControlsActivity : ComponentActivity() {
         phoneJobs = scope.launch {
             launch {
                 transport.authenticatedState.collect { value ->
-                    phoneStatus.text = value.connection.name
+                    phoneStatus.text = when (value.connection) {
+                        ConnectionState.CONNECTED -> t("Connected", "연결됨")
+                        ConnectionState.CONNECTING -> t("Connecting", "연결 중")
+                        ConnectionState.DISCONNECTED -> t("Disconnected", "연결 안 됨")
+                        ConnectionState.FAILED -> t("Connection failed", "연결 실패")
+                    }
                     if (pendingImport?.let { !transport.acceptsImport(it) } == true) clearImport()
                 }
             }
