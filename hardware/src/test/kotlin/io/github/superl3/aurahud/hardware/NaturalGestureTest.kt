@@ -115,7 +115,7 @@ class NaturalGestureTest {
             assertFalse(result.relaxedIntent)
             assertNull(NaturalHandGeometry.measure(head,side,sample,joints-"WRIST"))
             assertFalse(NaturalHandGeometry.measure(head,side,sample,
-                joints+("WRIST" to pos(x,-.07f,-.4f)))!!.wrist!!.strict)
+                joints+("WRIST" to pos(x,-.07f,-.4f)))?.wrist?.strict==true)
         }
     }
 

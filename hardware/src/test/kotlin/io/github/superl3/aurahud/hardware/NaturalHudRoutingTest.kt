@@ -36,6 +36,22 @@ class NaturalHudRoutingTest {
             assertNull(r.hand(select,s,gen,time+10,menu(FeatureId.MEMO),HudOwner.UTILITY))
         }
     }
+    @Test fun retiredGenerationCannotReplayEvenWithHigherReceiptTimestamp() {
+        val router=NaturalHudRouting()
+        val old=snapshot()
+        assertNotNull(router.hand(select,old,gen,time,menu(FeatureId.MEMO),HudOwner.UTILITY))
+        val new=TrackingGeneration()
+        val nextTime=time+1_000_000_000L
+        val next=old.copy(generation=new,naturalGesture=old.naturalGesture!!.copy(
+            receipt=NaturalGestureReceipt(HandSide.LEFT,InputKind.SELECT,nextTime)))
+        val event=select.copy(monotonicNanos=nextTime)
+        assertNotNull(router.hand(event,next,new,nextTime,menu(FeatureId.MEMO),HudOwner.UTILITY))
+        val later=nextTime+1_000_000L
+        val replay=old.copy(naturalGesture=old.naturalGesture.copy(
+            receipt=NaturalGestureReceipt(HandSide.LEFT,InputKind.SELECT,later)))
+        assertNull(router.hand(select.copy(monotonicNanos=later),replay,gen,later,
+            menu(FeatureId.MEMO),HudOwner.UTILITY))
+    }
     @Test fun wristOneShotTargetAndLossAndDifferentEpoch() {
         for(side in HandSide.entries) {
             val target=if(side==HandSide.LEFT) WristHudTarget.DASHBOARD else WristHudTarget.QUICK_MENU

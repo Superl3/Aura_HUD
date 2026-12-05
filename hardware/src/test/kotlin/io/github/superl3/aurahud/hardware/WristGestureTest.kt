@@ -26,6 +26,19 @@ class WristGestureTest {
             assertEquals(ns(2500),d.snapshot().receipt!!.monotonicNanos)
         }
     }
+    @Test fun latchedReceiptInvalidatedByMissingJointGeometryAndNeedsNeutralRearm() {
+        val d=WristGestureDetector()
+        for(t in 0L..700L step 100) frame(d,HandSide.LEFT,t,w())
+        assertNotNull(d.snapshot().receipt)
+        frame(d,HandSide.LEFT,710,null)
+        assertNull(d.snapshot().receipt)
+        assertEquals(WristGesturePhase.REARM,d.snapshot().phase)
+        for(t in 800L..1500L step 100) frame(d,HandSide.LEFT,t,w())
+        assertNull(d.snapshot().receipt)
+        for(t in 1600L..1900L step 100) frame(d,HandSide.LEFT,t,w(false,false))
+        for(t in 2000L..2700L step 100) frame(d,HandSide.LEFT,t,w())
+        assertNotNull(d.snapshot().receipt)
+    }
     @Test fun ambiguityLossGapAndMovingWristFailClosed() {
         val d=WristGestureDetector()
         for(t in 0L..400L step 100) frame(d,HandSide.LEFT,t,w())

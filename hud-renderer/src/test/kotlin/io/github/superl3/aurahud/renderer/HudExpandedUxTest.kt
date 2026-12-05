@@ -32,6 +32,17 @@ class HudExpandedUxTest {
         assertEquals(custom,HudLayoutMetrics.gridCells(en.page(menu(custom))!!.rows,
             HudLayoutMetrics.bodyTop(false)).map { it.first.feature })
     }
+    @Test fun expandedTwelveItemGridKeepsAllCellsInSafeArea() {
+        val rows=(0 until HudLayoutMetrics.MAX_MENU_ITEMS).map { HudRow("item $it",selected=it==0) }
+        val cells=HudLayoutMetrics.gridCells(rows,HudLayoutMetrics.bodyTop(true))
+        assertEquals(12,cells.size)
+        assertEquals(3,cells.map { it.second.left }.distinct().size)
+        assertEquals(4,cells.map { it.second.top }.distinct().size)
+        assertTrue(cells.all { (_,r) -> r.left>=HudLayoutMetrics.MARGIN &&
+            r.right<=HudLayoutMetrics.WIDTH-HudLayoutMetrics.MARGIN &&
+            r.bottom<=HudLayoutMetrics.BOTTOM && r.height>=85 })
+        assertEquals(1,cells.count { it.first.selected })
+    }
     @Test fun independentMediaStateWordsDoNotPretendUnknownIsOff() {
         val status=HudActivityStatus(HudRecordingState.RECORDING,HudTransferState.OFF,
             HudMicState.ACTIVE,HudAiState.SPEAKING,HudNetworkState.OFFLINE)
