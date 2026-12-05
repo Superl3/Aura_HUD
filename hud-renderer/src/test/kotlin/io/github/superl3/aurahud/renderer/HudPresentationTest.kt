@@ -31,6 +31,8 @@ class HudPresentationTest {
     @Test fun menuSelectionAndEmptyMenu() {
         val s=HudState().reduce(HudAction.OpenMenu)
         assertEquals(7,en.page(s)!!.rows.size)
+        assertTrue(en.page(s)!!.menuGrid)
+        assertFalse(en.page(HudState().reduce(HudAction.ShowDashboard(DashboardData(0,50,2,DataOrigin.DEVICE))))!!.menuGrid)
         val ordered=listOf(FeatureId.MEMO,FeatureId.ASSISTANT,FeatureId.NOTIFICATIONS)
         val rotated=HudState(HudMode.MENU,HudContent.Menu(ordered))
         val rows=ko.page(rotated)!!.rows
