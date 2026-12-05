@@ -1,5 +1,7 @@
 # AuraHUD
 
+**R3 integrated review / S7 HOLD:** Start with [S7.md](S7.md) and [R3 integrated handoff](docs/audit/R3-INTEGRATION-HANDOFF.md). All four R3 repair lanes are integrated. This is not yet a release or approved full device candidate. Older audit/remediation instructions are historical.
+
 **R3 remediation intake / S7 HOLD:** Start with [R3-REMEDIATION.md](R3-REMEDIATION.md). The independently reviewed f626eaa source is preserved in the prior branch; this branch adds the independent report and targeted RM repairs, not a release or device candidate.
 
 **R2 integrated review / S7 HOLD:** Start with [R3-REVIEW.md](R3-REVIEW.md) and [integrated evidence](docs/audit/R2-INTEGRATION-HANDOFF.md). The complete five-lane repair tree is here. Earlier audit/remediation entrypoints are historical. No device installation or release is approved by this snapshot.
