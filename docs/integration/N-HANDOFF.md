@@ -104,3 +104,23 @@ app-UID reachability or TLS proof. Do not infer the precise discovery failure
 without runtime phase evidence. Add sanitized discovery RX/accepted and TX
 counts, host/route failure codes, and phone TCP/TLS/AUH3 stage to N2 UI.
 No user messages, credentials, API request, or external upload.
+
+## N3 / TLS signing compatibility
+
+On N2 (7751cd9), both installed candidate hashes matched. Phone group and
+Puck system Wi-Fi rejoined. Bluetooth exchange completed. Puck discovery
+sent=13 and phone rx=14/accepted=14; phone advanced to TLS_OR_SESSION_FAILED
+after TCP_CONNECT. Actual Puck CryptoUpcalls log showed repeated
+InvalidKeyException / AndroidKeyStore Incompatible digest (-13) during TLS.
+Both device clocks agreed. This is a TLS private-key signing blocker, not
+loss of UDP or TCP reachability.
+
+Android KeyGenParameterSpec.Builder.setDigests documents DIGEST_NONE for
+TLS stacks which precompute digests. Fresh enrollment creates a separate v2
+RSA signing key with NONE and SHA-256/384/512 and PKCS1/PSS signing paddings.
+Saved pin chooses only its exact existing certificate, no silent rotation or
+trust bypass. Single server key manager selects that alias; static RSA key
+exchange disabled (no decryption purpose added). Explicit forget clears both.
+See https://developer.android.com/reference/android/security/keystore/KeyGenParameterSpec.Builder#setDigests(java.lang.String...).
+N2 PR CI initially failed resolving Maven Central okhttp due HTTP 429, not
+a Kotlin compiler failure; local exact build 268 tests passed.

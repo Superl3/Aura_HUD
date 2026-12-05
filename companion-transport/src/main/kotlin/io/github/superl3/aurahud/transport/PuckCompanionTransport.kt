@@ -128,7 +128,10 @@ class PuckCompanionTransport(context: Context) : AuthenticatedCompanionTransport
                 if (worker?.isAlive == true && paired.value) return@withContext ProviderResult.Success(Unit, DataOrigin.DEVICE)
                 stopLocked()
                 val code = PairCode.parse(stored)
-                val (tls, pin) = Tls.identity()
+                val (tls, pin) = try { Tls.identity(code.pin) } catch (_: Exception) {
+                    code.secret.fill(0)
+                    return@withContext ProviderResult.Failure("Stored TLS identity unavailable; explicitly forget and pair again")
+                }
                 if (!Wire.same(pin, code.pin)) {
                     code.secret.fill(0)
                     return@withContext ProviderResult.Failure("Identity changed; pair again")

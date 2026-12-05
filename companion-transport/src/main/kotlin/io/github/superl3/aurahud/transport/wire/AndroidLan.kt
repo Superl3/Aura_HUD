@@ -69,16 +69,42 @@ internal class SecretVault(context: Context, private val alias: String) {
     }
 }
 
+internal fun selectIdentityAlias(freshAlias: String, expectedPin: ByteArray?, available: Map<String, ByteArray>): String? =
+    if (expectedPin == null) freshAlias.takeIf { available.containsKey(it) }
+    else available.entries.singleOrNull { Wire.same(expectedPin, it.value) }?.key
+
+private class SingleServerIdentity(
+    private val alias: String,
+    private val key: java.security.PrivateKey,
+    private val chain: Array<X509Certificate>
+) : X509ExtendedKeyManager() {
+    private fun server(keyType: String?): String? = alias.takeIf { keyType == key.algorithm }
+    override fun getServerAliases(keyType: String?, issuers: Array<out java.security.Principal>?): Array<String>? =
+        server(keyType)?.let { arrayOf(it) }
+    override fun chooseServerAlias(keyType: String?, issuers: Array<out java.security.Principal>?, socket: Socket?): String? = server(keyType)
+    override fun chooseEngineServerAlias(keyType: String?, issuers: Array<out java.security.Principal>?, engine: SSLEngine?): String? = server(keyType)
+    override fun getClientAliases(keyType: String?, issuers: Array<out java.security.Principal>?): Array<String>? = null
+    override fun chooseClientAlias(keyType: Array<out String>?, issuers: Array<out java.security.Principal>?, socket: Socket?): String? = null
+    override fun chooseEngineClientAlias(keyType: Array<out String>?, issuers: Array<out java.security.Principal>?, engine: SSLEngine?): String? = null
+    override fun getCertificateChain(requested: String?): Array<X509Certificate>? = chain.copyOf().takeIf { requested == alias }
+    override fun getPrivateKey(requested: String?): java.security.PrivateKey? = key.takeIf { requested == alias }
+}
+
 internal object Tls {
-    private const val ALIAS = "aurahud.puck.tls.v1"
+    private const val LEGACY_ALIAS = "aurahud.puck.tls.v1"
+    private const val ALIAS = "aurahud.puck.tls.v2"
     private fun store() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-    fun identity(): Pair<SSLContext, ByteArray> {
+
+    /** Fresh enrollment may create v2. A saved pin can only select its existing identity. */
+    @Synchronized fun identity(expectedPin: ByteArray? = null): Pair<SSLContext, ByteArray> {
         val ks = store()
-        if (!ks.containsAlias(ALIAS)) {
+        if (expectedPin == null && !ks.containsAlias(ALIAS)) {
             KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_RSA, "AndroidKeyStore").apply {
                 initialize(KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
                     .setKeySize(2048)
-                    .setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA384, KeyProperties.DIGEST_SHA512)
+                    // Conscrypt signs a digest it has already constructed (raw signing).
+                    // Keep the key in AndroidKeyStore; do not weaken certificate pinning.
+                    .setDigests(KeyProperties.DIGEST_NONE, KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA384, KeyProperties.DIGEST_SHA512)
                     .setSignaturePaddings(KeyProperties.SIGNATURE_PADDING_RSA_PKCS1, KeyProperties.SIGNATURE_PADDING_RSA_PSS)
                     .setCertificateSubject(X500Principal("CN=AuraHUD Puck"))
                     .setCertificateNotBefore(Date(System.currentTimeMillis() - 86_400_000))
@@ -87,13 +113,30 @@ internal object Tls {
             }.generateKeyPair()
         }
         val loaded = store()
-        val certificate = loaded.getCertificate(ALIAS) as X509Certificate
-        val km = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
-        km.init(loaded, null)
-        val ctx = SSLContext.getInstance("TLS").apply { init(km.keyManagers, null, null) }
-        return ctx to Wire.fingerprint(certificate.encoded)
+        val available = listOf(ALIAS, LEGACY_ALIAS).mapNotNull { alias ->
+            (loaded.getCertificate(alias) as? X509Certificate)?.let { alias to Wire.fingerprint(it.encoded) }
+        }.toMap()
+        val selected = selectIdentityAlias(ALIAS, expectedPin, available)
+            ?: throw IOException("Pinned TLS identity unavailable")
+        val chain = loaded.getCertificateChain(selected)?.map { it as X509Certificate }?.toTypedArray()
+            ?: throw IOException("Certificate unavailable")
+        require(chain.isNotEmpty())
+        val key = loaded.getKey(selected, null) as? java.security.PrivateKey
+            ?: throw IOException("TLS signing key unavailable")
+        val pin = Wire.fingerprint(chain.first().encoded)
+        // Explicit alias selection avoids presenting a legacy certificate when both keys exist.
+        val manager = SingleServerIdentity(selected, key, chain)
+        val ctx = SSLContext.getInstance("TLS").apply { init(arrayOf<KeyManager>(manager), null, null) }
+        return ctx to pin
     }
-    fun clearIdentity() { store().deleteEntry(ALIAS) }
+    @Synchronized fun clearIdentity() {
+        val ks = store()
+        var failure: Exception? = null
+        for (alias in listOf(ALIAS, LEGACY_ALIAS)) {
+            try { ks.deleteEntry(alias) } catch (e: Exception) { failure = e }
+        }
+        failure?.let { throw it }
+    }
     fun client(pin: ByteArray): SSLContext {
         require(pin.size == 32)
         val trust = object : X509TrustManager {
@@ -125,6 +168,7 @@ internal object Tls {
     }
     fun configure(socket: SSLSocket) {
         socket.enabledProtocols = socket.supportedProtocols.filter { it == "TLSv1.2" || it == "TLSv1.3" }.toTypedArray()
+        socket.enabledCipherSuites = socket.enabledCipherSuites.filterNot { it.startsWith("TLS_RSA_") || it.startsWith("SSL_RSA_") }.toTypedArray()
         socket.soTimeout = 8000
     }
 }
