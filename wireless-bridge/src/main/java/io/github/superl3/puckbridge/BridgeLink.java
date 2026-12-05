@@ -46,7 +46,7 @@ public final class BridgeLink {
     public static String phoneStatus(){
         return BridgeService.status + "\nWi-Fi: " + (phoneLocalReady()?"Group/address ready":"Not ready")
             + "\nUplink: " + BridgeService.uplinkMode + " / " + (BridgeService.cellularReady?"Verified":BridgeService.internetRequested?BridgeService.cellularStage:"Off")
-            + "\nInternet relay: " + (phoneRelayReady()?"Listening; Puck internet unverified":"Not listening")+"\n"+phoneRelayStats();
+            + "\nUplink result: "+BridgeService.uplinkNotice+"\nInternet relay: " + (phoneRelayReady()?"Listening; Puck internet unverified":"Not listening")+"\n"+phoneRelayStats();
     }
     public static String phoneProfile(){return phoneLocalReady()?BridgeService.pairingCode:null;}
     public static void startPhone(Context c){c.startForegroundService(new Intent(c,BridgeService.class).setAction("LOCAL_START"));}

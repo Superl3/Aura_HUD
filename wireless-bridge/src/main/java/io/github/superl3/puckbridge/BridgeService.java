@@ -20,7 +20,8 @@ public final class BridgeService extends Service {
     private final ExecutorService validationWorker=Executors.newSingleThreadExecutor();
     private final Runnable validateTask=this::validateCellular;
     private boolean validationInFlight;
-    static volatile String uplinkMode="OFF";
+    static volatile String uplinkMode="OFF", uplinkNotice="None";
+    private volatile Network approvedCurrent;
     private volatile UplinkPolicy.Mode mode=UplinkPolicy.Mode.CELLULAR;
     private ConnectivityManager.NetworkCallback defaultGuard;
     private int cellularEpoch, validationFailures;
@@ -107,6 +108,7 @@ public final class BridgeService extends Service {
     }
     private boolean eligible(Network n,NetworkCapabilities caps,UplinkPolicy.Mode selected){
         if(n==null||caps==null||cm==null)return false;
+        if(selected==UplinkPolicy.Mode.CURRENT&&!n.equals(approvedCurrent))return false;
         return UplinkPolicy.eligible(selected,caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR),
             caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN),caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
             caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED),
@@ -116,15 +118,22 @@ public final class BridgeService extends Service {
         if(stopping||internetRequested||!running)return;
         if(requested==UplinkPolicy.Mode.CELLULAR&&defaultVpn()){
             status="Phone VPN active; cellular-only sharing not started. Choose current Internet or stop phone VPN yourself.";
-            cellularStage=status;return;
+            cellularStage=status;uplinkNotice=status;return;
         }
-        mode=requested;uplinkMode=mode.name();
+        if(requested==UplinkPolicy.Mode.CURRENT){
+            approvedCurrent=cm.getActiveNetwork();
+            if(approvedCurrent==null){uplinkNotice="No active phone Internet; sharing not started";return;}
+        }else approvedCurrent=null;
+        mode=requested;uplinkMode=mode.name();uplinkNotice="Checking selected route";
         internetRequested=true;cellularDeadline=SystemClock.elapsedRealtime()+60000;
         cellularStage="Requesting "+uplinkMode;relayStage="Waiting for selected uplink";
         try{
             callback=new ConnectivityManager.NetworkCallback(){
                 @Override public void onAvailable(Network n){handler.post(()->{
                     if(stopping||!internetRequested||callback!=this)return;
+                    if(mode==UplinkPolicy.Mode.CURRENT&&!n.equals(approvedCurrent)){
+                        disableInternet("Phone default network changed; approve sharing again");return;
+                    }
                     if(!n.equals(mobile)){
                         if(mobile!=null)dropRelay("Selected uplink changed");
                         mobile=n;cellularEpoch++;validationInFlight=false;validationFailures=0;
@@ -138,6 +147,7 @@ public final class BridgeService extends Service {
                 });}
                 @Override public void onLost(Network n){handler.post(()->{
                     if(stopping||!internetRequested||callback!=this||!n.equals(mobile))return;
+                    if(mode==UplinkPolicy.Mode.CURRENT){disableInternet("Approved current network lost; approve sharing again");return;}
                     cellularEpoch++;mobile=null;validated=false;cellularReady=false;validationInFlight=false;
                     handler.removeCallbacks(validateTask);cellularStage="Selected uplink lost";
                     cellularDeadline=SystemClock.elapsedRealtime()+60000;dropRelay("Selected uplink lost; waiting for recovery");
@@ -168,7 +178,7 @@ public final class BridgeService extends Service {
         }catch(RuntimeException e){disableInternet("Uplink request failed: "+e.getClass().getSimpleName());}
     }
     private void disableInternet(String reason){
-        internetRequested=false;uplinkMode="OFF";cellularEpoch++;mobile=null;validated=false;
+        internetRequested=false;uplinkMode="OFF";uplinkNotice=reason;approvedCurrent=null;cellularEpoch++;mobile=null;validated=false;
         cellularReady=false;validationInFlight=false;handler.removeCallbacks(validateTask);
         ConnectivityManager.NetworkCallback old=callback,guard=defaultGuard;callback=null;defaultGuard=null;
         if(cm!=null&&old!=null)try{cm.unregisterNetworkCallback(old);}catch(RuntimeException ignored){}
@@ -192,6 +202,9 @@ public final class BridgeService extends Service {
     private void observeCellular(Network n,NetworkCapabilities caps){
         if(mode==UplinkPolicy.Mode.CELLULAR&&defaultVpn()){
             disableInternet("Phone VPN active; cellular-only sharing stopped");return;
+        }
+        if(mode==UplinkPolicy.Mode.CURRENT&&!n.equals(cm.getActiveNetwork())){
+            disableInternet("Phone default network changed; approve sharing again");return;
         }
         if(!eligible(n,caps,mode)){
             if(validated)cellularDeadline=SystemClock.elapsedRealtime()+60000;
@@ -226,10 +239,10 @@ public final class BridgeService extends Service {
                 if(stopping||!internetRequested||epoch!=cellularEpoch||selected!=mode||!n.equals(mobile))return;
                 validationInFlight=false;if(validated)return;
                 if(pass&&eligible(n,cm.getNetworkCapabilities(n),mode)){
-                    validated=true;cellularReady=true;cellularStage="Selected uplink verified";validationFailures=0;maybeStart();
+                    validated=true;cellularReady=true;cellularStage="Selected uplink verified";uplinkNotice=cellularStage;validationFailures=0;maybeStart();
                 }else{
                     cellularStage="Uplink check failed: "+reason+" ("+(++validationFailures)+")";
-                    status=cellularStage;
+                    status=cellularStage;uplinkNotice=cellularStage;
                     handler.postDelayed(validateTask,Math.min(30000,3000L<<Math.min(validationFailures-1,3)));
                 }
             });

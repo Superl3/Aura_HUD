@@ -89,7 +89,7 @@ class NConnectionActivity : ComponentActivity() {
         ui.button(enroll,t("Reverse / phone connects", "역방향 · 스마트폰 연결")) { pair(false) }
         ui.button(enroll,t("Cancel pairing", "페어링 취소")) { cancelPair(); message(t("Cancelled", "취소됨")) }
         val vpn=ui.card(t("03  Optional Internet", "03  선택적 인터넷 공유"))
-        ui.label(vpn,t("Local AuraHUD features do not require a VPN. Internet sharing uses mobile data and can incur charges. Start the VPN separately on Puck.", "AuraHUD 로컬 기능에는 VPN이 필요 없습니다. 인터넷 공유는 모바일 데이터를 사용하며 요금이 발생할 수 있습니다. Puck에서 VPN을 별도로 시작하세요."),14)
+        ui.label(vpn,t("Local AuraHUD features do not require a VPN. Choose mobile-only or current phone Internet. Data charges may apply. Start the VPN separately on Puck.", "AuraHUD 로컬 기능에는 VPN이 필요 없습니다. 모바일 데이터 전용 또는 스마트폰 현재 인터넷 중 선택하세요. 요금이 발생할 수 있으며 Puck에서 VPN을 별도로 시작하세요."),14)
         internet=ui.button(vpn,t("Enable Internet sharing", "인터넷 공유 시작")) {
             if(BridgeLink.phoneInternetRequested()) runCatching { BridgeLink.setInternet(this,false) }
             else AlertDialog.Builder(this).setTitle(t("Share mobile Internet?", "모바일 인터넷 공유?"))
@@ -100,8 +100,8 @@ class NConnectionActivity : ComponentActivity() {
         currentInternet=ui.button(vpn,t("Share current phone Internet", "스마트폰 현재 인터넷 공유")){
             if(BridgeLink.phoneInternetRequested())return@button
             AlertDialog.Builder(this).setTitle(t("Share current phone Internet?", "현재 인터넷을 공유할까요?"))
-                .setMessage(t("Use the phone's current Internet, including its existing VPN or Wi-Fi. This is not mobile-only. The selected route is checked explicitly; there is no silent fallback. A small HTTPS connectivity check is made.",
-                    "현재 스마트폰 인터넷을 공유합니다. 기존 VPN 또는 Wi-Fi를 포함하며 모바일 데이터 전용은 아닙니다. 선택한 경로를 검사하고 임의로 다른 경로를 사용하지 않습니다. 작은 HTTPS 연결 확인을 수행합니다."))
+                .setMessage(t("Use the phone's current Internet, including its existing VPN or Wi-Fi. This is not mobile-only. The selected route is checked explicitly. If the current network changes, sharing stops until approved again. A small HTTPS connectivity check is made.",
+                    "현재 스마트폰 인터넷을 공유합니다. 기존 VPN 또는 Wi-Fi를 포함하며 모바일 데이터 전용은 아닙니다. 선택한 경로를 검사하며 네트워크가 바뀌면 공유를 종료하고 다시 승인을 받습니다. 작은 HTTPS 연결 확인을 수행합니다."))
                 .setPositiveButton(android.R.string.ok){_,_->runCatching{BridgeLink.shareCurrentInternet(this)}.onFailure{message(t("Relay start failed","중계 시작 실패"))}}
                 .setNegativeButton(android.R.string.cancel,null).show()
         }

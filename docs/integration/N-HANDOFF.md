@@ -124,3 +124,45 @@ exchange disabled (no decryption purpose added). Explicit forget clears both.
 See https://developer.android.com/reference/android/security/keystore/KeyGenParameterSpec.Builder#setDigests(java.lang.String...).
 N2 PR CI initially failed resolving Maven Central okhttp due HTTP 429, not
 a Kotlin compiler failure; local exact build 268 tests passed.
+
+## N5-N8 / physical networking and remaining acceptance
+
+N5 adds explicit VPN STOP: release TUN/callbacks before stopSelf; isolated
+native process exits even if Android retains the bound service. Independent
+probe APK in tools/n-network-probe is not a production module. N6 preserves
+pinned AUH3 identity on saved reconnect: exact private UDP source can use
+an on-link socket when OEM Network socket creation raises SocketException.
+N6 source 9671f90: 270/270 local tests and push/PR CI PASS. Real saved
+reconnect passed without Bluetooth repetition, credential or endpoint entry.
+
+N7 26d21638a6794dc3e5fc90d4edabbc9fea093b9e: 273/273 local tests and
+both installed APK hashes matched. Synthetic ordinary app UID initially
+failed DNS and IP HTTPS in cellular-only mode; HEV SOCKS diagnostics proved
+auth=22, reqTCP=2, reqUDP=19, health=1, handshakeErr=0, egressErr=21
+(last UDP_EGRESS/SocketException). Phone had an unrelated active VPN.
+Do not conclude this proves the underlying cause of every egress failure.
+Cellular-only mode now refuses to bypass an active phone VPN; separate
+explicit current-phone Internet mode may use its existing VPN or Wi-Fi.
+A selected network must pass actual TCP socket creation, UDP bind and
+small HTTPS 204 preflight, not framework VALIDATED alone.
+
+N7 physical CURRENT mode succeeded with the phone's existing VPN unchanged:
+probe default_is_vpn=true; UDP_DNS=true; SYSTEM_DNS count=2;
+HTTPS_DNS status=204; HTTPS_IP status=301; END same_vpn=true.
+Phone relay: TCP=7 UDP=25 bytes=414282 reject=0 error=12;
+auth=45 reqTCP=19 reqUDP=25 health=1 handshakeErr=0 egressErr=12.
+Individual destination failures still possible; no universal Internet,
+QUIC or sustained throughput claim. No manual proxy configuration.
+Phone sharing-only stopped and AUH3 CONNECTED/AUTHENTICATED remained.
+Puck app STOP in earlier N6 trial left agent and process absent; later
+probe navigation hit XR visibility barrier, so explicit AuraHUD-only
+Android VPN Settings disconnect was used and agent/process absent verified.
+Unrelated phone VPN untouched. No paid provider call or personal payload
+sent by the synthetic probe.
+
+N8 retains last uplink result even after periodic group status refresh and
+pins CURRENT to the exact network selected at approval. A changed or lost
+default network stops the relay; explicit renewed approval is needed.
+CELLULAR stays separate and may not silently fall back to Wi-Fi/VPN.
+Physical cellular-only with no phone VPN, app-only Wi-Fi request,
+long-duration/QUIC and E3 real payload acceptance remain open.
