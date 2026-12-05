@@ -24,7 +24,10 @@ data class GestureConfig(
 }
 data class PinchConfig(val closeMeters: Float = 0.025f, val openMeters: Float = 0.045f,
     val dwellMs: Long = 80, val enabled: Boolean = false,
-    val leftAction: InputKind = InputKind.SELECT, val rightAction: InputKind = InputKind.SELECT) {
+    val leftAction: InputKind = InputKind.SELECT, val rightAction: InputKind = InputKind.SELECT,
+    // Legacy S6 remains explicitly selectable; natural mode requires the X joint adapter.
+    val naturalInteraction: Boolean = false,
+    val nativeJoints: ((NativeHandSample) -> Map<String, NativePoseSample>)? = null) {
     init { require(closeMeters > 0f && openMeters > closeMeters && openMeters <= 0.15f && dwellMs in 20..500) }
 }
 
