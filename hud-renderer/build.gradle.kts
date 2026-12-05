@@ -62,6 +62,7 @@ val nativeHostTest by tasks.registering(Exec::class) {
     workingDir(projectDir)
     dependsOn(extractNativeHostHeaders)
     environment("RX_NATIVE_HEADERS",hostHeaders.get().asFile.absolutePath)
+    environment("RX_REQUIRE_NATIVE_HEADERS","1")
     commandLine("bash", "src/test/cpp/run-host-tests.sh", layout.buildDirectory.dir("native-host-tests").get().asFile.absolutePath)
 }
 if (System.getProperty("os.name").startsWith("Linux", ignoreCase = true)) {

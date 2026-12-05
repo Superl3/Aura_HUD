@@ -23,14 +23,17 @@ internal object HudRaster {
     private val warning=Color.rgb(255,180,140)
     private val white=Color.WHITE
 
-    fun draw(page: HudPage): Bitmap {
+    fun draw(page: HudPage, onBodyFit: ((Boolean) -> Unit)? = null): Bitmap {
         val bitmap=Bitmap.createBitmap(WIDTH,HEIGHT,Bitmap.Config.ARGB_8888)
         val canvas=Canvas(bitmap)
         canvas.drawColor(Color.TRANSPARENT)
         val paint=TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
         fun block(text:String,rect:HudRect,size:Float,minSize:Float,lines:Int,color:Int=normal,
-                  bold:Boolean=false,center:Boolean=false): Int {
-            if(rect.width<=0 || rect.height<=0 || lines<=0 || text.isEmpty()) return 0
+                  bold:Boolean=false,center:Boolean=false,verifyBody:Boolean=false): Int {
+            if(rect.width<=0 || rect.height<=0 || lines<=0 || text.isEmpty()) {
+                if (verifyBody) onBodyFit?.invoke(false)
+                return 0
+            }
             val limited=if(text.length<=4096) text else
                 text.substring(0,if(Character.isHighSurrogate(text[4094])) 4094 else 4095)+"…"
             paint.color=color
@@ -53,7 +56,22 @@ internal object HudRaster {
                     if(layout.getEllipsisCount(layout.lineCount-1)==0) break
                 }
             }
-            val layout=chosen ?: return 0
+            val layout=chosen ?: run {
+                if (verifyBody) onBodyFit?.invoke(false)
+                return 0
+            }
+            if (verifyBody) {
+                onBodyFit?.invoke(PreviewBodyFit.complete(
+                    exactText=limited==text,
+                    textLength=text.length,
+                    lastLineEnd=layout.getLineEnd(layout.lineCount-1),
+                    height=layout.height, availableHeight=rect.height,
+                    lines=List(layout.lineCount) { i ->
+                        PreviewBodyFit.Line(layout.getEllipsisCount(i),layout.getLineLeft(i),layout.getLineRight(i))
+                    },
+                    availableWidth=rect.width
+                ))
+            }
             paint.textSize=chosenSize
             canvas.save()
             canvas.clipRect(rect.left,rect.top,rect.right,rect.bottom)
@@ -182,7 +200,8 @@ internal object HudRaster {
                 for(row in page.rows) {
                     val center=page.layout==HudLayout.CAPTION
                     y+=block(row.text,HudRect(MARGIN+10,y,WIDTH-MARGIN-10,end),
-                        if(center) 58f else 50f,30f,row.maxLines,normal,center=center)+8
+                        if(center) 58f else 50f,30f,row.maxLines,normal,center=center,
+                        verifyBody=onBodyFit!=null && page.layout==HudLayout.READING && page.rows.size==1)+8
                     if(y>=end) break
                 }
             }
@@ -227,9 +246,12 @@ internal object HudRaster {
     }
 
     /** Bottom-up sRGB-encoded linear-premultiplied RGB, with linear alpha. */
-    fun rgba(page:HudPage):ByteArray {
-        val bitmap=draw(page)
+    fun rgba(page:HudPage,requireCompleteBody:Boolean=false):ByteArray? {
+        var bodyFits=false
+        val bitmap=draw(page,if (requireCompleteBody) ({ fits -> bodyFits=fits }) else null)
         try {
+            // Fail closed: never publish a partial approval prompt as eligible.
+            if (requireCompleteBody && !bodyFits) return null
             val ints=IntArray(WIDTH*HEIGHT)
             bitmap.getPixels(ints,0,WIDTH,0,0,WIDTH,HEIGHT)
             val bytes=ByteArray(ints.size*4)
