@@ -1,5 +1,7 @@
 #include "HudMailbox.h"
 #include "TrackingPolicy.h"
+#include "JointAbi.h"
+#include "FrameMetrics.h"
 #include <cassert>
 #include <iostream>
 #include <thread>
@@ -75,5 +77,58 @@ int main() {
     assert(selectBlend(true,true)==Blend::Additive);
     assert(selectBlend(false,true)==Blend::Alpha);
     assert(selectBlend(false,false)==Blend::Unavailable);
+    // The original image stays immutable while an upload owns a snapshot.
+    Mailbox pool;
+    auto owner=pool.begin();
+    auto first=pool.acquireWritable(owner);
+    assert(first && first->size()==byteCount);
+    (*first)[0]=17;
+    const auto* firstAddress=first.get();
+    assert(pool.publish(owner,std::move(first)));
+    auto held=pool.read(owner);
+    auto second=pool.acquireWritable(owner);
+    assert(second && second.get()!=firstAddress);
+    (*second)[0]=23;
+    const auto* secondAddress=second.get();
+    assert(pool.publish(owner,std::move(second)));
+    auto transient=pool.acquireWritable(owner);
+    assert(transient && transient.get()!=firstAddress && transient.get()!=secondAddress);
+    assert((*held.pixels)[0]==17 && (*pool.read(owner).pixels)[0]==23);
+    held={};
+    auto reused=pool.acquireWritable(owner);
+    assert(reused.get()==firstAddress);
+    pool.cancel(owner);
+    assert(!pool.acquireWritable(owner));
+    pool.finish(owner);
+    auto fresh=pool.begin();
+    assert(fresh!=owner && !pool.acquireWritable(owner));
+    assert(pool.acquireWritable(fresh));
+    pool.finish(fresh);
+
+    // OpenXR flags and 26-joint sidecar remain independent of the legacy ABI.
+    struct Pose { struct {float x,y,z;} position; struct {float x,y,z,w;} orientation; };
+    Pose pose{{1,2,3},{4,5,6,7}};
+    std::array<int,fullPoseCount> jf{};
+    std::array<float,fullPoseCount*poseWidth> jv{};
+    assert(jointSlot(0,0)==0 && jointSlot(1,0)==26 && jointSlot(1,25)==51);
+    packPose(jf,jv,jointSlot(1,25),2|8,pose);
+    assert(jf[51]==10 && jv[51*7]==1 && std::isnan(jv[51*7+3]));
+    packPose(jf,jv,jointSlot(0,0),1|4,pose);
+    assert(jf[0]==5 && std::isnan(jv[0]) && jv[3]==4 && jv[6]==7);
+    packPose(jf,jv,jointSlot(0,0),0,pose);
+    for (int i=0;i<7;++i) assert(std::isnan(jv[i]));
+
+    assert(maySubmit(true,true,false)); // VISIBLE and FOCUSED both eligible
+    assert(!maySubmit(true,false,false) && !maySubmit(false,true,false) && !maySubmit(true,true,true));
+    FrameMetrics metrics;
+    for(int i=0;i<300;++i) {
+        metrics.tracking.add(2000);
+        metrics.finish(i==0,i<200,i<100,13'888'888);
+    }
+    assert(metrics.reportDue() && metrics.frames==300 && metrics.rendered==1);
+    assert(metrics.skipped==100 && metrics.focused==100 && metrics.period.meanUs()==13888);
+    assert(metrics.tracking.meanUs()==2 && metrics.tracking.maxUs()==2);
+    metrics={};
+    assert(!metrics.reportDue() && metrics.tracking.meanUs()==0);
     std::cout << "native mailbox/frame policy: PASS\n";
 }

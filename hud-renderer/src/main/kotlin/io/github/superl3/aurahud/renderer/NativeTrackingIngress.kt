@@ -17,15 +17,21 @@ internal class NativeTrackingIngress(private val sink: NativeTrackingSink?) {
     }
     // Scratch arrays are decoded into immutable DTOs before callback.
     // HEAD, LEFT_THUMB, LEFT_INDEX, RIGHT_THUMB, RIGHT_INDEX; x/y/z/qx/qy/qz/qw.
-    fun frame(received: Long,xrTime: Long,present: Int,flags: IntArray,values: FloatArray) {
+    val wantsFullJoints: Boolean get() = sink is FullHandTrackingSink
+
+    fun frame(received: Long,xrTime: Long,present: Int,flags: IntArray,values: FloatArray,
+              jointFlags: IntArray? = null, jointValues: FloatArray? = null) {
         val session=current ?: return
         if (sink==null) return
         require(flags.size==5 && values.size==35)
-        fun pose(index: Int): NativePoseSample {
+        val expanded = sink is FullHandTrackingSink && jointFlags != null && jointValues != null
+        require((jointFlags == null) == (jointValues == null))
+        if (jointFlags != null) require(jointFlags.size == 52 && jointValues!!.size == 364)
+        fun pose(index: Int, f: IntArray = flags, v: FloatArray = values): NativePoseSample {
             val i=index*7
-            val bits=flags[index]
-            return NativePoseSample(values[i],values[i+1],values[i+2],values[i+3],
-                values[i+4],values[i+5],values[i+6],
+            val bits=f[index]
+            return NativePoseSample(v[i],v[i+1],v[i+2],v[i+3],
+                v[i+4],v[i+5],v[i+6],
                 positionValid=bits and 2!=0,orientationValid=bits and 1!=0,
                 positionTracked=bits and 8!=0,orientationTracked=bits and 4!=0)
         }
@@ -35,8 +41,23 @@ internal class NativeTrackingIngress(private val sink: NativeTrackingSink?) {
             return NativeHandSample(active,if (active) pose(index) else null,
                 if (active) pose(index+1) else null)
         }
-        sink.onTrackingFrame(NativeTrackingFrame(session.generation,received,xrTime,
+        val frame = NativeTrackingFrame(session.generation,received,xrTime,
             if (session.headSupported && present and 1!=0) pose(0) else null,
-            hand(2,8,1),hand(4,16,3)))
+            hand(2,8,1),hand(4,16,3))
+        if (expanded) {
+            fun joints(hand: NativeHandSample?, side: Int): NativeHandJoints? {
+                if (hand?.active != true) return null
+                return NativeHandJoints(Array(26) { j ->
+                    // Reuse exact legacy tip DTOs from the same locate.
+                    when (j) {
+                        NativeHandJoint.THUMB_TIP.ordinal -> checkNotNull(hand.thumbTip)
+                        NativeHandJoint.INDEX_TIP.ordinal -> checkNotNull(hand.indexTip)
+                        else -> pose(side*26+j, jointFlags!!, jointValues!!)
+                    }
+                })
+            }
+            (sink as FullHandTrackingSink).onTrackingFrameWithJoints(frame,
+                joints(frame.leftHand,0), joints(frame.rightHand,1))
+        } else sink.onTrackingFrame(frame)
     }
 }

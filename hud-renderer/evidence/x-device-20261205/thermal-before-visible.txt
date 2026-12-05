@@ -1,0 +1,3 @@
+Thermal Status: 0
+Temperature{mValue=47.5, mType=-1, mName=frame_temp_ntc0, mStatus=0}
+Temperature{mValue=38.7, mType=-1, mName=frame_temp_ntc1, mStatus=0}
