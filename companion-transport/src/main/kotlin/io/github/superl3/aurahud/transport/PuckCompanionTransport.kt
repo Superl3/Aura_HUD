@@ -45,6 +45,9 @@ class PuckCompanionTransport(context: Context) : AuthenticatedCompanionTransport
     override val authenticatedState = inbox.state
     private val status = MutableStateFlow(ConnectionState.DISCONNECTED)
     override val connection = status.asStateFlow()
+    private val protocolStatus = MutableStateFlow(CompanionProtocolNotice.NONE)
+    /** A pre-secret version attempt is only advisory, not a paired identity. */
+    val protocolNotice = protocolStatus.asStateFlow()
     // Legacy notification flow intentionally empty: only authenticatedState is authoritative.
     override val incoming: Flow<CompanionMessage> = emptyFlow()
     val incomingText: Flow<CompanionDelivery<CompanionText>> = inbox.imports
@@ -238,17 +241,25 @@ class PuckCompanionTransport(context: Context) : AuthenticatedCompanionTransport
                                             candidate.startHandshake()
                                             val input = DataInputStream(candidate.inputStream)
                                             val output = DataOutputStream(candidate.outputStream)
-                                            Wire.authenticateServer(input, output, snapshotProtocol = true, auxiliaryProtocol = true) { secret ->
-                                                synchronized(this) {
-                                                    if (!current(token) || !allowed(deadline) ||
-                                                        !Wire.same(secret, code.secret) || Lan.wifi(context) != selected ||
-                                                        !handshakes.claim(candidate)) false
-                                                    else {
-                                                        if (!paired.value) { vault.save(code.encode()); paired.value = true }
-                                                        offer.value = null
-                                                        true
+                                            try {
+                                                Wire.authenticateServer(input, output, snapshotProtocol = true, auxiliaryProtocol = true) { secret ->
+                                                    synchronized(this) {
+                                                        if (!current(token) || !allowed(deadline) ||
+                                                            !Wire.same(secret, code.secret) || Lan.wifi(context) != selected ||
+                                                            !handshakes.claim(candidate)) false
+                                                        else {
+                                                            if (!paired.value) { vault.save(code.encode()); paired.value = true }
+                                                            offer.value = null
+                                                            true
+                                                        }
                                                     }
                                                 }
+                                            } catch (e: ProtocolNegotiationException) {
+                                                synchronized(this) {
+                                                    if (current(token) && preAuth === handshakes && session == null)
+                                                        protocolStatus.value = e.notice
+                                                }
+                                                throw e
                                             }
                                             Authenticated(input, output)
                                         }
@@ -267,6 +278,7 @@ class PuckCompanionTransport(context: Context) : AuthenticatedCompanionTransport
                                         active = socket
                                         Session(inbox.begin(), socket, Mailbox(), tls).also {
                                             session = it
+                                            protocolStatus.value = CompanionProtocolNotice.NONE
                                             status.value = ConnectionState.CONNECTED
                                         }
                                     }
@@ -384,6 +396,7 @@ class PuckCompanionTransport(context: Context) : AuthenticatedCompanionTransport
         ++lifetime
         // Invalidate before socket close, queue drain, and worker interruption.
         reset(ConnectionState.DISCONNECTED)
+        protocolStatus.value = CompanionProtocolNotice.NONE
         offer.value = null
         actualName.value = null
         endpoint.value = null

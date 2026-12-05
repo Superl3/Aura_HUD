@@ -25,7 +25,8 @@ final class PrivateWifiRequest {
     private ConnectivityManager cm;
     private Runnable retry;
     private RecoveryBeacon.Probe beaconProbe;
-    private boolean beaconRecovery;
+    private boolean beaconRecovery,longRecoveryAttempt;
+    private String recoveryNote="";
     private long nextBeaconAt;
     private ConnectivityManager.NetworkCallback callback;
     private String ssid;
@@ -97,13 +98,14 @@ final class PrivateWifiRequest {
     @SuppressWarnings("deprecation")
     private void scheduleRecoveryLocked(long epoch){
         String peer=PairingProfile.recoveryPeer(app,"puck",profile);
-        beaconRecovery=peer!=null;nextBeaconAt=0;
-        LocalWifiRecovery window=new LocalWifiRecovery(SystemClock.elapsedRealtime(),beaconRecovery?180_000L:LocalWifiRecovery.WINDOW_MS);
+        beaconRecovery=peer!=null;longRecoveryAttempt=beaconRecovery;nextBeaconAt=0;recoveryNote="";
+        LocalWifiRecovery.Plan plan=new LocalWifiRecovery.Plan(SystemClock.elapsedRealtime(),beaconRecovery);
         status=beaconRecovery?"RECOVERING_WAIT_PHONE":"RECOVERING_WAIT_AP";
         retry=new Runnable(){
             @Override public void run(){synchronized(PrivateWifiRequest.this){
                 if(retry!=this||!lease.current(epoch)||app==null||profile==null)return;
                 long now=SystemClock.elapsedRealtime();
+                LocalWifiRecovery window=plan.window();
                 if(window.expired(now)){failLocked(epoch,beaconRecovery?"RECOVERY_PHONE_TIMEOUT":"RECOVERY_AP_TIMEOUT");return;}
                 ActivityManager.RunningAppProcessInfo process=new ActivityManager.RunningAppProcessInfo();
                 ActivityManager.getMyMemoryState(process);
@@ -119,11 +121,22 @@ final class PrivateWifiRequest {
                             synchronized(PrivateWifiRequest.this){
                                 if(!lease.current(epoch)||!beaconRecovery||retry==null)return;
                                 beaconProbe=null;
-                                if(result==RecoveryBeacon.Result.REJECTED){failLocked(epoch,"RECOVERY_PROOF_REJECTED");return;}
                                 ActivityManager.RunningAppProcessInfo state=new ActivityManager.RunningAppProcessInfo();
                                 ActivityManager.getMyMemoryState(state);
-                                if(result==RecoveryBeacon.Result.READY&&!window.expired(SystemClock.elapsedRealtime())&&
-                                    state.importance<=ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND){
+                                LocalWifiRecovery.Plan.Decision decision=plan.result(SystemClock.elapsedRealtime(),result,
+                                    state.importance<=ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND);
+                                if(decision==LocalWifiRecovery.Plan.Decision.REJECT){
+                                    failLocked(epoch,"RECOVERY_PROOF_REJECTED");return;
+                                }
+                                if(decision==LocalWifiRecovery.Plan.Decision.EXPIRED){
+                                    failLocked(epoch,"RECOVERY_PHONE_TIMEOUT");return;
+                                }
+                                if(decision==LocalWifiRecovery.Plan.Decision.FALLBACK){
+                                    beaconRecovery=false;recoveryNote=plan.cause();
+                                    status="RECOVERING_WAIT_AP";
+                                    return; // existing bounded N11 scan/specifier loop, no immediate extra request
+                                }
+                                if(decision==LocalWifiRecovery.Plan.Decision.READY){
                                     main.removeCallbacks(retry);retry=null;beaconRecovery=false;
                                     try{requestLocked(epoch,true);}catch(RuntimeException ignored){}
                                 }
@@ -177,7 +190,7 @@ final class PrivateWifiRequest {
         status=ready?"READY":"WAITING_FOR_IP";
     }
     synchronized boolean active(){return lease.active();}
-    synchronized String status(){return status;}
+    synchronized String status(){return recoveryNote.isEmpty()?status:status+" / "+recoveryNote;}
     synchronized Network readyNetwork(PairingProfile p){
         if(!ready||p==null||profile==null||!p.ssid.equals(ssid)||!p.pass.equals(profile.pass))return null;
         return lease.network();
@@ -188,7 +201,7 @@ final class PrivateWifiRequest {
     }
     synchronized void release(Object owner){if(lease.ownedBy(owner))stopLocked("IDLE");}
     synchronized void reset(){stopLocked("IDLE");}
-    synchronized void cancelBeaconRecovery(){if(beaconRecovery)stopLocked("RECOVERY_CANCELLED");}
+    synchronized void cancelBeaconRecovery(){if(retry!=null&&longRecoveryAttempt)stopLocked("RECOVERY_CANCELLED");}
     /** Invalidate old callbacks before unregister. Keep owner/profile on terminal failure
      * so app-only mode never quietly falls back to an unrelated Wi-Fi network. */
     private void failLocked(long epoch,String reason){
@@ -198,7 +211,7 @@ final class PrivateWifiRequest {
     }
     private void clearRequestLocked(){
         if(retry!=null){main.removeCallbacks(retry);retry=null;}
-        RecoveryBeacon.Probe oldProbe=beaconProbe;beaconProbe=null;beaconRecovery=false;
+        RecoveryBeacon.Probe oldProbe=beaconProbe;beaconProbe=null;beaconRecovery=false;longRecoveryAttempt=false;
         if(oldProbe!=null)oldProbe.close();
         ready=false;caps=null;links=null;
         ConnectivityManager.NetworkCallback old=callback;callback=null;
@@ -207,6 +220,6 @@ final class PrivateWifiRequest {
     private void stopLocked(String reason){
         lease.end();
         clearRequestLocked();
-        ssid=null;profile=null;cm=null;app=null;status=reason;
+        ssid=null;profile=null;cm=null;app=null;status=reason;recoveryNote="";
     }
 }

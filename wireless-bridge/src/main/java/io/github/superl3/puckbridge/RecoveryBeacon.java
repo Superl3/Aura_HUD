@@ -80,7 +80,7 @@ final class RecoveryBeacon {
             timer.shutdownNow();worker.shutdownNow();status="Off";
         }
     }
-    enum Result { READY, WAITING, UNAVAILABLE, REJECTED }
+    enum Result { READY, WAITING, UNAVAILABLE, BLUETOOTH_OFF, BOND_MISSING, PERMISSION_DENIED, REJECTED }
     interface Reply{void done(Result result);}
     static final class Probe implements AutoCloseable{
         private final Context app;private final PairingProfile profile;private final String address;private final Reply reply;
@@ -98,27 +98,31 @@ final class RecoveryBeacon {
             }
             reply.done(Result.UNAVAILABLE);
         }
+        private Result exchange()throws IOException{
+            BluetoothManager manager=app.getSystemService(BluetoothManager.class);
+            BluetoothAdapter adapter=manager==null?null:manager.getAdapter();
+            if(adapter==null||!adapter.isEnabled())return Result.BLUETOOTH_OFF;
+            BluetoothDevice peer=adapter.getRemoteDevice(address);
+            if(!selected(peer,address))return Result.BOND_MISSING;
+            try(BluetoothSocket c=peer.createRfcommSocketToServiceRecord(SERVICE)){
+                synchronized(this){if(closed||finished)return Result.UNAVAILABLE;socket=c;}
+                c.connect();
+                if(!selected(c.getRemoteDevice(),address))return Result.REJECTED;
+                DataInputStream in=new DataInputStream(c.getInputStream());
+                DataOutputStream out=new DataOutputStream(c.getOutputStream());
+                if(in.readInt()!=RecoveryAuth.MAGIC)return Result.REJECTED;
+                byte[] server=read(in,RecoveryAuth.NONCE),client=nonce();
+                out.write(client);out.write(RecoveryAuth.client(profile.token,server,client));out.flush();
+                int flag=in.readUnsignedByte();byte[] proof=read(in,RecoveryAuth.MAC);
+                if(flag>1||!RecoveryAuth.matches(RecoveryAuth.server(profile.token,server,client,flag==1),proof))return Result.REJECTED;
+                return flag==1?Result.READY:Result.WAITING;
+            }
+        }
         private void run(){
-            Result result=Result.UNAVAILABLE;
-            try{
-                BluetoothDevice peer=adapter(app).getRemoteDevice(address);
-                if(!selected(peer,address))throw new IOException("Selected bond unavailable");
-                try(BluetoothSocket c=peer.createRfcommSocketToServiceRecord(SERVICE)){
-                    synchronized(this){if(closed||finished)return;socket=c;}
-                    c.connect();
-                    if(!selected(c.getRemoteDevice(),address))throw new IOException("Selected bond changed");
-                    DataInputStream in=new DataInputStream(c.getInputStream());
-                    DataOutputStream out=new DataOutputStream(c.getOutputStream());
-                    if(in.readInt()!=RecoveryAuth.MAGIC)result=Result.REJECTED;
-                    else{
-                        byte[] server=read(in,RecoveryAuth.NONCE),client=nonce();
-                        out.write(client);out.write(RecoveryAuth.client(profile.token,server,client));out.flush();
-                        int flag=in.readUnsignedByte();byte[] proof=read(in,RecoveryAuth.MAC);
-                        if(flag>1||!RecoveryAuth.matches(RecoveryAuth.server(profile.token,server,client,flag==1),proof))result=Result.REJECTED;
-                        else result=flag==1?Result.READY:Result.WAITING;
-                    }
-                }
-            }catch(IOException|RuntimeException ignored){}
+            Result result;
+            try{result=exchange();}
+            catch(SecurityException denied){result=Result.PERMISSION_DENIED;}
+            catch(IOException|RuntimeException unavailable){result=Result.UNAVAILABLE;}
             final Result value=result;
             main.post(()->{
                 synchronized(this){

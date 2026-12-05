@@ -16,6 +16,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import io.github.superl3.aurahud.contract.ProviderResult
 import io.github.superl3.aurahud.transport.PuckCompanionTransport
+import io.github.superl3.aurahud.transport.wire.CompanionProtocolNotice
 import io.github.superl3.puckbridge.*
 import kotlinx.coroutines.*
 
@@ -30,7 +31,6 @@ class NConnectionActivity : ComponentActivity() {
     private lateinit var detail:TextView
     private lateinit var vpnDetail:TextView
     private var foreground=false
-    private var recoveryConfigured=false
     private var busy=false
     private var epoch=0L
     private var vpnPending=false
@@ -80,8 +80,13 @@ class NConnectionActivity : ComponentActivity() {
             status.text=t("Saved Wi-Fi profile: ", "저장된 Wi-Fi 연결 정보: ")+(if(BridgeLink.hasProfile(this@NConnectionActivity))t("yes", "있음")else t("no", "없음"))+
                 "\n"+t("Exact Wi-Fi joined: ", "전용 Wi-Fi 연결: ")+(if(BridgeLink.joined(this@NConnectionActivity))t("yes", "연결됨")else t("not confirmed", "미확인"))+
                 "\n"+t("App-only Wi-Fi: ", "앱 전용 Wi-Fi: ")+BridgeLink.privateWifiStatus()+
-                "\n"+t("BT recovery: ", "장기 재연결: ")+(if(recoveryConfigured)t("configured","설정됨")else t("not configured","미설정"))+
-                "\nDiscovery: "+BridgeLink.puckDiscoveryStatus()+"\nAUH4: "+transport.authenticatedState.value.connection.name
+                "\n"+t("BT recovery: ", "장기 재연결: ")+(if(BridgeLink.recoveryPeerConfigured(this@NConnectionActivity,false))t("configured","설정됨")else t("not configured","미설정"))+
+                "\nDiscovery: "+BridgeLink.puckDiscoveryStatus()+"\nAUH4: "+transport.authenticatedState.value.connection.name+
+                when(transport.protocolNotice.value){
+                    CompanionProtocolNotice.INCOMPATIBLE -> "\n"+t("Incompatible connection attempt. If this is your phone, update both apps.", "호환되지 않는 연결 시도. 본인 스마트폰이라면 양쪽 앱을 업데이트하세요.")
+                    CompanionProtocolNotice.UNCONFIRMED -> "\n"+t("AUH4 authentication unconfirmed.", "AUH4 인증 미확인.")
+                    CompanionProtocolNotice.NONE -> ""
+                }
             if(!BridgeLink.vpnRunning(this@NConnectionActivity))vpnDetail.text=t("VPN not running. Internet is not verified.", "VPN 꺼짐. 인터넷 연결은 검증되지 않았습니다.")
             handler.postDelayed(this,1000)
         }
@@ -145,14 +150,14 @@ class NConnectionActivity : ComponentActivity() {
             withPermissions(btPermissions()){
                 BondPicker.choose(this){_,device->
                     runCatching{BridgeLink.saveRecoveryPeer(this,false,device)}
-                        .onSuccess{recoveryConfigured=true;message(t("Recovery bond saved","장기 재연결 기기 저장됨"))}
+                        .onSuccess{message(t("Recovery bond saved","장기 재연결 기기 저장됨"))}
                         .onFailure{message(t("Pair first or check bond","먼저 페어링하거나 Bluetooth 등록을 확인하세요."))}
                 }
             }
         }
         ui.button(recovery,t("Disable long recovery", "장기 재연결 사용 안 함")){
             runCatching{BridgeLink.clearRecoveryPeer(this,false)}
-                .onSuccess{recoveryConfigured=false;message(t("Long recovery disabled","장기 재연결 해제"))}
+                .onSuccess{message(t("Long recovery disabled","장기 재연결 해제"))}
                 .onFailure{message(t("Recovery reset failed","장기 재연결 해제 실패"))}
         }
         ui.button(recovery,t("Bluetooth settings", "Bluetooth 설정")){open(Settings.ACTION_BLUETOOTH_SETTINGS)}
@@ -162,7 +167,7 @@ class NConnectionActivity : ComponentActivity() {
             AlertDialog.Builder(this).setMessage(t("Forget both credentials here. Reset the phone too. Android may retain saved Wi-Fi; remove it in Settings if desired.", "이 기기의 연결 정보를 초기화합니다. 스마트폰도 초기화하세요. Android에 저장된 Wi-Fi는 필요하면 설정에서 삭제하세요."))
                 .setPositiveButton(android.R.string.ok){_,_->cancelExchange(true);scope.launch {
                     val result=transport.forgetPhone()
-                    val wifiOk=runCatching { BridgeLink.forgetProfile(this@NConnectionActivity);recoveryConfigured=false }.isSuccess
+                    val wifiOk=runCatching { BridgeLink.forgetProfile(this@NConnectionActivity) }.isSuccess
                     message(if(result is ProviderResult.Success&&wifiOk)t("Reset complete", "초기화 완료")else t("Reset incomplete", "초기화 미완료"))
                 }}.setNegativeButton(android.R.string.cancel,null).show()
         }
@@ -215,7 +220,6 @@ class NConnectionActivity : ComponentActivity() {
                                                 }
                                             }.isSuccess
                                             if(ok&&epoch==id&&!isFinishing){
-                                                recoveryConfigured=BridgeLink.recoveryPeerConfigured(this@NConnectionActivity,false)
                                                 offerCode=null // Keep authorized offer alive while Android Wi-Fi settings are open.
                                                 if(saved)transport.startPaired()
                                                 message(t("Profile saved. Save/join Wi-Fi to complete AUH4.", "연결 정보 저장됨. Wi-Fi 저장 및 연결 후 AUH4 인증을 완료하세요."))
@@ -276,7 +280,7 @@ class NConnectionActivity : ComponentActivity() {
     override fun onResume(){
         super.onResume()
         if(!::transport.isInitialized)return
-        foreground=true;recoveryConfigured=BridgeLink.recoveryPeerConfigured(this,false);handler.post(refresh);runCatching{BridgeLink.queryVpn(this)}
+        foreground=true;handler.post(refresh);runCatching{BridgeLink.queryVpn(this)}
     }
     override fun onPause(){wifiDialog?.dismiss();wifiDialog=null;foreground=false;handler.removeCallbacks(refresh);if(busy)cancelExchange(true);super.onPause()}
     override fun onStop(){if(receiverRegistered){unregisterReceiver(receiver);receiverRegistered=false};super.onStop()}

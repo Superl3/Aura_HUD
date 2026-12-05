@@ -33,6 +33,26 @@ class PreAuthPoolRegressionTest {
             val other = InetAddress.getByName("127.0.0.2")
             (tls.serverSocketFactory.createServerSocket(0,4,local) as SSLServerSocket).use { server ->
                 server.soTimeout=5000
+                // Real pinned TLS transport: an AUH3 phone is explicitly rejected
+                // before secret approval, and cannot create an authenticated winner.
+                val rejected = java.util.concurrent.FutureTask {
+                    (server.accept() as SSLSocket).use { old ->
+                        Tls.configure(old); old.startHandshake()
+                        val failure = assertThrows(ProtocolNegotiationException::class.java) {
+                            Wire.authenticateServer(DataInputStream(old.inputStream),DataOutputStream(old.outputStream),
+                                auxiliaryProtocol=true) { fail("old secret reached approval");false }
+                        }
+                        assertEquals(CompanionProtocolNotice.INCOMPATIBLE,failure.notice)
+                    }
+                }
+                Thread(rejected,"AuraOldProtocolFixture").apply { isDaemon=true;start() }
+                (Tls.client(code.pin).socketFactory.createSocket(local,server.localPort) as SSLSocket).use { old ->
+                    Tls.verifyPinned(old,code)
+                    val out=DataOutputStream(old.outputStream)
+                    out.writeInt(0x41554833);out.write(code.secret);out.flush()
+                    assertEquals(Wire.VERSION_REJECTED,DataInputStream(old.inputStream).readInt())
+                }
+                rejected.get(5,TimeUnit.SECONDS)
                 PreAuthPool<Unit>(deadlineMillis=8000).use { pool ->
                     fun submit():Boolean {
                         val s=server.accept() as SSLSocket

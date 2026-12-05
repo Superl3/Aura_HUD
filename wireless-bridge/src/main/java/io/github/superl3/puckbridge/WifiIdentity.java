@@ -80,6 +80,43 @@ final class WifiIdentity {
             return found.size()==1?found.iterator().next():null;
         }catch(Exception e){return null;}
     }
+    /** Positive contradictions on an already approved Network only. Null/hidden
+     * metadata is not authority to start a VPN or to migrate to another Network.
+     * Actual onLost, authenticated relay health and revoke remain independent gates. */
+    static VpnWifiState.Reason boundCapabilities(Boolean wifi,Boolean vpn,String expected,String actual){
+        if(Boolean.FALSE.equals(wifi)||Boolean.TRUE.equals(vpn))return VpnWifiState.Reason.WRONG_WIFI;
+        if(!redacted(actual)&&!sameSsid(expected,actual))return VpnWifiState.Reason.WRONG_WIFI;
+        return null;
+    }
+    static VpnWifiState.Reason boundPeer(InetAddress approved,boolean hasIpv4,boolean approvedOnLink,
+                                        InetAddress dhcp,List<InetAddress> gateways){
+        if(hasIpv4&&!approvedOnLink)return VpnWifiState.Reason.PEER_CHANGED;
+        if(dhcp instanceof Inet4Address&&!dhcp.isAnyLocalAddress()&&!approved.equals(dhcp))return VpnWifiState.Reason.PEER_CHANGED;
+        for(InetAddress gateway:gateways)
+            if(gateway instanceof Inet4Address&&!gateway.isAnyLocalAddress()&&!approved.equals(gateway))
+                return VpnWifiState.Reason.PEER_CHANGED;
+        return null;
+    }
+    static VpnWifiState.Reason boundFailure(PairingProfile profile,String host,NetworkCapabilities caps,LinkProperties lp){
+        if(caps!=null){
+            String actual=caps.getTransportInfo() instanceof WifiInfo?((WifiInfo)caps.getTransportInfo()).getSSID():null;
+            VpnWifiState.Reason contradiction=boundCapabilities(caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN),profile.ssid,actual);
+            if(contradiction!=null)return contradiction;
+        }
+        if(lp==null)return null;
+        try{
+            InetAddress approved=InetAddress.getByName(host);
+            boolean hasIpv4=false,approvedOnLink=false;
+            for(LinkAddress a:lp.getLinkAddresses())if(a.getAddress() instanceof Inet4Address){
+                hasIpv4=true;approvedOnLink|=onLink(a.getAddress(),a.getPrefixLength(),approved);
+            }
+            InetAddress dhcp=android.os.Build.VERSION.SDK_INT>=30?lp.getDhcpServerAddress():null;
+            List<InetAddress> gateways=new ArrayList<>();
+            for(RouteInfo route:lp.getRoutes())if(route.isDefaultRoute()&&route.hasGateway())gateways.add(route.getGateway());
+            return boundPeer(approved,hasIpv4,approvedOnLink,dhcp,gateways);
+        }catch(Exception unavailable){return null;}
+    }
     /** Diagnostics do not authorize anything. Reuse the exact existing identity/host checks. */
     static VpnWifiState.Reason vpnState(Context ctx,PairingProfile profile,String approvedHost){
         if(profile==null)return VpnWifiState.Reason.NO_PROFILE;
