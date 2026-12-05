@@ -65,6 +65,8 @@ internal class M3ControlsPanel(
         button(t("Start video + mic (AI-ready; no upload yet)","현실 영상 + 음성 (AI 준비, 아직 전송 안 함)")) { record(true,true) }
         label(t("Track layout is fixed until stop. Only AI-ready recording can join a separately approved voice/camera AI session.",
             "종료 전까지 트랙 구성이 고정됩니다. AI 준비 녹화만 별도 승인 후 음성·카메라 AI와 병행할 수 있습니다."))
+        label(t("Single recording: up to 30 min / 3 GiB sample payload. No automatic rollover.",
+            "?? ?? ?? 30? / ?? ??? 3GiB. ?? ?? ??."))
         button(t("Stop capture / finalize MP4","캡처 종료 및 MP4 저장")) { ProcessMedia.stopCurrent() }
         button(t("Export last finalized MP4","최근 완료된 MP4 내보내기")) {
             val file=lastRecording()
@@ -240,6 +242,11 @@ internal class M3ControlsPanel(
                     " | CAM="+(m?.cameraActive ?: false)+" MIC="+(m?.microphoneActive ?: false)+
                     " | AI APPROVAL="+(if(ProcessMedia.externalApproved()) "ON" else "OFF")+
                     "\n"+(ProcessMedia.issue.value ?: "")+
+                    "\nCapture end="+(m?.end ?: "-")+" captureIssue="+(m?.captureIssue ?: "-")+
+                    " finalizeIssue="+(m?.finalizationIssue ?: "-")+" sizeCap="+(m?.fileSizeLimitReached ?: false)+
+                    "\nPCM missing="+(m?.pcmDeliveryGapFrames ?: 0)+" stale="+(m?.pcmStaleFrames ?: 0)+
+                    " AAC overruns="+(m?.pcmEncoderOverruns ?: 0)+" clock discontinuities="+(m?.audioClockDiscontinuities ?: 0)+
+                    "\nRecovery: "+ProcessMedia.recoveryStatus.value+
                     "\nLast finalized: "+(ProcessMedia.lastFile.value?.name ?: "-")
                 endpoint.text="Phone endpoint: "+(request.phone?.registeredEndpoint?.value ?: "-")
                 delay(500)

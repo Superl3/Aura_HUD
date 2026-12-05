@@ -326,6 +326,8 @@ class RealtimeController(
             val turn = toolTurn
             val requests = queuedTools
             queuedTools = emptyList()
+            // Publish authoritative quiet tool phase before the dispatcher can enter RM's approval gate.
+            update { it.copy(phase = RealtimeStatus.Phase.THINKING) }
             toolJob = launch {
                 val result = requests.map { (id, req) ->
                     checkConsent()

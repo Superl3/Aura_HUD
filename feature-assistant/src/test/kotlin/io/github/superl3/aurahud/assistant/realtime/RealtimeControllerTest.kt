@@ -463,8 +463,12 @@ class RealtimeControllerTest {
 
     @Test fun queuedToolsRunInOrderOnlyAfterActualDrain()=runTest {
         val calls=mutableListOf<String>()
-        val f=Fixture(this,HudToolDispatcher { request ->
+        lateinit var f:Fixture
+        f=Fixture(this,HudToolDispatcher { request ->
             assertTrue(request.isCurrent())
+            // RM reads this before presenting a sensitive tool preview.
+            assertEquals(RealtimeStatus.Phase.THINKING, f.controller.state.value.phase)
+            assertFalse(f.speaker.pending)
             calls.add(request.callId)
             ToolOutcome("synthetic",true)
         })

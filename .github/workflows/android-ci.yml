@@ -45,10 +45,14 @@ jobs:
       - name: Build and run all module unit tests
         run: ./gradlew --no-daemon --stacktrace testDebugUnitTest :app:assembleDebug :phone-companion:assembleDebug
       - name: Repeated Linux bridge tests (no retry masking)
-        run: |
-          for trial in 1 2 3 4 5; do
-            ./gradlew --no-daemon :wireless-bridge:testDebugUnitTest --rerun
-          done
+        run: bash wireless-bridge/tools/run-r2-loopbacks.sh
+      - name: Upload eight-round Linux bridge evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: integrated-r2-loopbacks-${{ github.sha }}
+          path: n-r2-loopback-results/
+          if-no-files-found: warn
       - name: Verify packaged pinned HEV
         run: python3 tools/ci/hev_provenance.py verify-apk --apk app/build/outputs/apk/debug/app-debug.apk
       - name: Record build provenance

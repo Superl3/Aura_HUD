@@ -12,7 +12,8 @@ for round in $(seq 1 8); do
   # Remove only old test result XML so a configuration failure cannot be
   # misreported as a successful rerun. Never remove/skip actual test cases.
   rm -rf wireless-bridge/build/test-results/testDebugUnitTest
-  gradle --daemon --max-workers=2 :wireless-bridge:testDebugUnitTest --rerun \
+  if [[ -x ./gradlew ]]; then runner=./gradlew; else runner=gradle; fi
+  "$runner" --daemon --max-workers=2 :wireless-bridge:testDebugUnitTest --rerun \
     --tests '*SocksRelayTest' --tests '*SocksUdpTest' \
     --tests '*RelayOptimizationTest' --tests '*RelayCapacityRegressionTest' \
     2>&1 | tee "$dest/gradle.log"

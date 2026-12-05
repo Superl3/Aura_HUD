@@ -44,6 +44,30 @@ internal object ProcessMedia {
     private val ledger=MediaGrantLedger()
     private var engine: PuckMediaEngine?=null
     private var current: Run?=null
+    private var recoveryAttempted=false
+    private var recoveryRunning=false
+    private val recoveryMutable=MutableStateFlow("NOT_RUN")
+    val recoveryStatus=recoveryMutable.asStateFlow()
+
+    /** One idle startup scan, main-confined reservation and off-main disk work.
+     * The engine also gates recovery with CameraOwnership and checks each orphan.
+     * Recovery never adds a file to the exportable recording list. */
+    suspend fun recoverIdle(context:Context) {
+        if(current!=null || recoveryAttempted || recoveryRunning) return
+        recoveryAttempted=true
+        recoveryRunning=true
+        recoveryMutable.value="SCANNING"
+        try {
+            val media=engine(context)
+            val dir=recordingDirectory(context)
+            val result=withContext(Dispatchers.IO) { media.recoverAbandonedPartials(dir) }
+            recoveryMutable.value=result?.let {
+                "RECOVERED="+it.recovered+" REMOVED="+it.removed+" RETAINED="+it.retained
+            } ?: "UNAVAILABLE"
+        } catch(e:CancellationException) { recoveryMutable.value="CANCELLED"; throw e }
+        catch(_:Exception) { recoveryMutable.value="FAILED" }
+        finally { recoveryRunning=false }
+    }
     var lastWasRecording=false
         private set
     private val mutable=MutableStateFlow<MediaState?>(null)
@@ -54,7 +78,7 @@ internal object ProcessMedia {
     val issue=issueMutable.asStateFlow()
     fun engine(context: Context): PuckMediaEngine = engine ?: PuckMediaEngine(
         context.applicationContext, ProcessResources.microphone).also { engine=it }
-    fun busy()=current!=null
+    fun busy()=current!=null || recoveryRunning
     fun recordingRequested()=current?.request?.recordingFile!=null
     fun recordingDirectory(context: Context)=File(context.filesDir,"recordings")
 
@@ -77,7 +101,7 @@ internal object ProcessMedia {
 
     /** Fixed surfaces; AI-ready config is not permission to upload. */
     fun startRecording(activity: Activity, audio: Boolean, aiReady:Boolean=false): Boolean {
-        if (current!=null) return fail("MEDIA_BUSY")
+        if (busy()) return fail(if(recoveryRunning) "MEDIA_RECOVERY_BUSY" else "MEDIA_BUSY")
         if(aiReady && !audio) return fail("MEDIA_MODALITY_REQUIRED")
         val file=File(recordingDirectory(activity),"Aura-"+UUID.randomUUID()+".mp4")
         return reserve(activity,recordingRequest(file,audio,aiReady),false,false)!=null
@@ -86,6 +110,7 @@ internal object ProcessMedia {
     /** Existing recording surfaces are fixed. A silent recording cannot be
      * silently converted to mic capture. External consent is always separate. */
     fun startExternal(activity: Activity, images: Boolean): Pair<Run,ExternalMediaGrant>? {
+        if(recoveryRunning) { fail("MEDIA_RECOVERY_BUSY"); return null }
         val existing=current
         if(existing!=null) {
             if(existing.stopping || existing.session==null || existing.session?.completion?.isCompleted==true || existing.request.recordingFile==null ||

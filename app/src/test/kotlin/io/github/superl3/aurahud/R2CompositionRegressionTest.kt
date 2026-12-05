@@ -98,6 +98,23 @@ class R2CompositionRegressionTest {
         assertNull(nextCaptureStart())
         assertEquals(0,service.promotions)
     }
+    @Test fun idleStartupRecoveryCallsRealEngineAndDoesNotPublishRecoveredFile() {
+        val dir=ProcessMedia.recordingDirectory(activity).apply { mkdirs() }
+        val stale=java.io.File(dir,".aurahud-stale.mp4.partial").apply {
+            writeBytes(byteArrayOf(0,0,0,16,109,100,97,116,1))
+            assertTrue(setLastModified(System.currentTimeMillis()-25L*60*60*1000))
+        }
+        val young=java.io.File(dir,".aurahud-young.mp4.partial").apply { writeBytes(byteArrayOf(1)) }
+        val finished=java.io.File(dir,"keep.mp4").apply { writeBytes(byteArrayOf(2)) }
+        kotlinx.coroutines.runBlocking { ProcessMedia.recoverIdle(activity) }
+        assertFalse(stale.exists())
+        assertTrue(young.exists())
+        assertTrue(finished.exists())
+        assertEquals("RECOVERED=0 REMOVED=1 RETAINED=0",ProcessMedia.recoveryStatus.value)
+        assertNull(ProcessMedia.lastFile.value)
+        assertFalse(ProcessMedia.busy())
+        assertNull(nextCaptureStart())
+    }
     @Test fun earlyStopReleasesReservationAndLateBindingCannotDispatch() {
         val run=reserve()
         val connection=run.connection!!

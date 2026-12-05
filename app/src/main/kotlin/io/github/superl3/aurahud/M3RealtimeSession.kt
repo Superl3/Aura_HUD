@@ -114,6 +114,8 @@ internal class M3RealtimeSession private constructor(
     private fun allowed():Boolean=active.get() && ProcessMedia.permitted(run,grant) &&
         ProcessMedia.hasPermissions(app,grant.images,true) &&
         (approval.relayGeneration==null || phone?.authenticatedState?.value?.generation===approval.relayGeneration)
+    // Use the authoritative controller snapshot, not the asynchronous HUD mirror.
+    fun approvalPhase()=controller?.state?.value?.phase
     fun live()=allowed()
     fun recordingInThisSession()=run.grant.recording && allowed()
     fun stopRecording() { if(recordingInThisSession()) ProcessMedia.stop(run) }

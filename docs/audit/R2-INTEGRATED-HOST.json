@@ -1,0 +1,96 @@
+{
+  "modules": {
+    "app": [
+      48,
+      0,
+      0,
+      0
+    ],
+    "companion-transport": [
+      37,
+      0,
+      0,
+      0
+    ],
+    "core-contract": [
+      18,
+      0,
+      0,
+      0
+    ],
+    "feature-assistant": [
+      42,
+      0,
+      0,
+      0
+    ],
+    "feature-utility": [
+      31,
+      0,
+      0,
+      0
+    ],
+    "hardware": [
+      78,
+      0,
+      0,
+      0
+    ],
+    "hud-renderer": [
+      38,
+      0,
+      0,
+      0
+    ],
+    "phone-companion": [
+      1,
+      0,
+      0,
+      0
+    ],
+    "system-control": [
+      21,
+      0,
+      0,
+      0
+    ],
+    "wireless-bridge": [
+      42,
+      1,
+      0,
+      0
+    ]
+  },
+  "total": [
+    356,
+    1,
+    0,
+    0
+  ],
+  "failures": [
+    [
+      "io.github.superl3.puckbridge.SocksUdpTest",
+      "udpRoundTripAndControlClose",
+      "java.net.SocketTimeoutException: Read timed out"
+    ]
+  ],
+  "phone_apk_sha256": "19685d97fbab552baf10bb929975aa70b8fe06835e9ff97698800db01aabe8e5",
+  "native_host": {
+    "debug_mailbox": "PASS",
+    "debug_tracking_sampler": "PASS",
+    "release_mailbox": "PASS",
+    "release_tracking_sampler": "PASS"
+  },
+  "gateway_synthetic_replay": {
+    "passed": 12,
+    "total": 12
+  },
+  "hev_provenance_host": {
+    "passed": 5,
+    "total": 5
+  },
+  "windows_full_build_exit": 1,
+  "puck_apk": "not built locally; clean Linux HEV provenance required",
+  "phone_apk": "assembled; ephemeral local debug, not S7",
+  "device_acceptance": "pending"
+}

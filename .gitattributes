@@ -1,3 +1,6 @@
 
 # Preserve the original independent report bytes for its recorded digest.
 docs/reviews/R2-INDEPENDENT-AUDIT.md -text
+# Shell scripts run in Linux CI and WSL from Windows checkouts.
+*.sh text eol=lf
+/gradlew text eol=lf

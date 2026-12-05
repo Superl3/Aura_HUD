@@ -103,6 +103,8 @@ abstract class HudActivity : ComponentActivity() {
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Metadata-only private orphan recovery, never automatic capture or upload.
+        ProcessMedia.scope.launch { ProcessMedia.recoverIdle(applicationContext) }
         // No automatic capture, download, connection or external request on creation.
         settings = AppSettings(this)
         // Only the explicitly requested S6 debug profile activates these mappings.
@@ -585,7 +587,7 @@ abstract class HudActivity : ComponentActivity() {
     // released. RI must dispatch sensitive tools only after playback drains;
     // an interrupt also invalidates its call, so RM never interrupts then approves.
     private fun approvalAudioQuiet(session:M3RealtimeSession):Boolean {
-        val phase=session.state.value.phase
+        val phase=session.approvalPhase()
         val speaker=ProcessMedia.engine(this).speaker.state.value
         return phase in setOf(RealtimeStatus.Phase.LISTENING,RealtimeStatus.Phase.THINKING) &&
             !speaker.playing && speaker.releaseConfirmed && (speaker.generation==null || speaker.end!=null)
