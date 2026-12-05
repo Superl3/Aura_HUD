@@ -3,111 +3,223 @@ package io.github.superl3.aurahud.renderer
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Typeface
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Typeface
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
 
-/** Transparent, font-fallback-capable Android text; no background panel or shadow. */
+/** Transparent glyphs/line art only. Status/selection use words and shape, not
+ * color alone. No background rectangles, animation or per-frame pose drawing.
+ */
 internal object HudRaster {
-    const val WIDTH = 1024
-    const val HEIGHT = 512
-    private const val MARGIN = 36
+    const val WIDTH = HudLayoutMetrics.WIDTH
+    const val HEIGHT = HudLayoutMetrics.HEIGHT
+    private const val MARGIN = HudLayoutMetrics.MARGIN
+    private val normal=Color.rgb(170,255,180)
+    private val pending=Color.rgb(255,224,136)
+    private val warning=Color.rgb(255,180,140)
+    private val white=Color.WHITE
+
     fun draw(page: HudPage): Bitmap {
-        val bitmap = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
+        val bitmap=Bitmap.createBitmap(WIDTH,HEIGHT,Bitmap.Config.ARGB_8888)
+        val canvas=Canvas(bitmap)
         canvas.drawColor(Color.TRANSPARENT)
-        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
-            color = Color.rgb(170,255,180)
-            typeface = Typeface.create("sans-serif", Typeface.BOLD)
-            textSize = 67f
-        }
-        fun block(text: String, y: Int, maxLines: Int, selected: Boolean = false): Int {
-            // Preserve ordinary page/footer; guard pathological external payloads.
-            val limited=if (text.length<=4096) text else
-                text.substring(0,if (Character.isHighSurrogate(text[4094])) 4094 else 4095)+"…"
-            val display = if (selected) "›  $limited" else limited
-            val layout = StaticLayout.Builder.obtain(display, 0, display.length, paint, WIDTH - 2*MARGIN)
-                .setAlignment(Layout.Alignment.ALIGN_CENTER)
-                .setIncludePad(false)
-                .setEllipsize(TextUtils.TruncateAt.END)
-                .setMaxLines(maxLines)
-                .build()
-            if (y + layout.height > HEIGHT - 12) return HEIGHT
+        val paint=TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
+        fun block(text:String,rect:HudRect,size:Float,minSize:Float,lines:Int,color:Int=normal,
+                  bold:Boolean=false,center:Boolean=false): Int {
+            if(rect.width<=0 || rect.height<=0 || lines<=0 || text.isEmpty()) return 0
+            val limited=if(text.length<=4096) text else
+                text.substring(0,if(Character.isHighSurrogate(text[4094])) 4094 else 4095)+"…"
+            paint.color=color
+            paint.typeface=Typeface.create("sans-serif",if(bold) Typeface.BOLD else Typeface.NORMAL)
+            var chosen:StaticLayout?=null
+            var chosenSize=size
+            // At most three font tiers per changed page; do not repeatedly
+            // lay out a long streaming AI response for every 2 px decrement.
+            val sizes=listOf(size,(size+minSize)/2f,minSize).distinct()
+            for(current in sizes) {
+                paint.textSize=current
+                val lineHeight=paint.fontMetrics.let { it.descent-it.ascent }.coerceAtLeast(1f)
+                val max=(rect.height/lineHeight).toInt().coerceAtLeast(1).coerceAtMost(lines)
+                val layout=StaticLayout.Builder.obtain(limited,0,limited.length,paint,rect.width)
+                    .setAlignment(if(center) Layout.Alignment.ALIGN_CENTER else Layout.Alignment.ALIGN_NORMAL)
+                    .setIncludePad(false).setEllipsize(TextUtils.TruncateAt.END).setMaxLines(max).build()
+                if(layout.height<=rect.height) {
+                    chosen=layout
+                    chosenSize=current
+                    if(layout.getEllipsisCount(layout.lineCount-1)==0) break
+                }
+            }
+            val layout=chosen ?: return 0
+            paint.textSize=chosenSize
             canvas.save()
-            canvas.translate(MARGIN.toFloat(), y.toFloat())
+            canvas.clipRect(rect.left,rect.top,rect.right,rect.bottom)
+            canvas.translate(rect.left.toFloat(),rect.top.toFloat())
             layout.draw(canvas)
             canvas.restore()
-            return y + layout.height + 8
+            return layout.height
         }
-        // Compact menu and notification rows fit; active body gets larger glyphs.
-        val dense = page.rows.size >= 5
-        // Keep the original vertical content budget. Split only the existing title
-        // header horizontally when M supplies gesture feedback. No extra layer,
-        // background panel or loss of menu/teleprompter rows.
-        val feedback = page.gestureFeedback
-        var y = if (feedback == null) block(page.title, 10, 1) else {
-            val titleLayout = StaticLayout.Builder.obtain(page.title, 0, page.title.length,
-                paint, WIDTH - 2*MARGIN).setIncludePad(false)
-                .setEllipsize(TextUtils.TruncateAt.END).setMaxLines(1).build()
-            val headerHeight = titleLayout.height
-            fun headerLine(text: String, left: Float, top: Float, width: Float,
-                           height: Float, maxSize: Float, color: Int) {
-                paint.color = color
-                paint.textSize = maxSize
-                val measure = paint.measureText(text)
-                val fm = paint.fontMetrics
-                val fit = minOf(1f, width / measure.coerceAtLeast(1f),
-                    height / (fm.descent-fm.ascent).coerceAtLeast(1f))
-                paint.textSize *= fit
-                val metrics = paint.fontMetrics
-                val x = left + (width-paint.measureText(text))/2f
-                val baseline = top + (height-(metrics.descent-metrics.ascent))/2f - metrics.ascent
-                canvas.drawText(text, x, baseline, paint)
-            }
-            val top=10f
-            val leftWidth=438f
-            val rightLeft=MARGIN+leftWidth+24f
-            val rightWidth=WIDTH-MARGIN-rightLeft
-            val color=when(feedback.tone) {
-                HudFeedbackTone.NEUTRAL -> Color.rgb(170,255,180)
-                HudFeedbackTone.CANDIDATE -> Color.rgb(255,220,100)
-                HudFeedbackTone.RECOGNIZED -> Color.WHITE
-                HudFeedbackTone.UNAVAILABLE -> Color.rgb(255,180,140)
-            }
-            headerLine(page.title,MARGIN.toFloat(),top,leftWidth,headerHeight.toFloat(),53f,Color.rgb(170,255,180))
-            headerLine(feedback.label,rightLeft,top,rightWidth,headerHeight*.54f,38f,color)
-            headerLine(feedback.detail,rightLeft,top+headerHeight*.54f,rightWidth,headerHeight*.46f,32f,color)
-            10+headerHeight+8
+        fun centered(text:String,rect:HudRect,size:Float,minSize:Float,color:Int=normal,bold:Boolean=false) {
+            // Single-line blocks have a fixed vertical slot. Baseline padding is
+            // conservative for Korean/English fallback fonts.
+            block(text,rect,size,minSize,1,color,bold,center=true)
         }
-        for (row in page.rows) {
-            paint.textSize = if (dense) 43f else 53f
-            paint.typeface = Typeface.create("sans-serif", if (row.selected) Typeface.BOLD else Typeface.NORMAL)
-            paint.color = if (row.selected) Color.WHITE else Color.rgb(170,255,180)
-            if (y >= HEIGHT - 12) break
-            val lineHeight = (paint.fontMetrics.descent - paint.fontMetrics.ascent).toInt().coerceAtLeast(1)
-            val remaining = ((HEIGHT - 12 - y) / (lineHeight + 3)).coerceAtLeast(1)
-            y = block(row.text, y, row.maxLines.coerceAtMost(remaining), row.selected)
+        fun line(x1:Float,y1:Float,x2:Float,y2:Float,color:Int=normal) =
+            canvas.drawLine(x1,y1,x2,y2,Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                this.color=color; strokeWidth=2.5f; strokeCap=Paint.Cap.ROUND
+            })
+
+        val hasStatus=page.statusChips.isNotEmpty()
+        if(hasStatus) {
+            val width=(WIDTH-2*MARGIN)/5
+            page.statusChips.take(5).forEachIndexed { i,chip ->
+                val x=MARGIN+i*width
+                val color=when(chip.tone) {
+                    HudChipTone.NORMAL -> normal
+                    HudChipTone.ACTIVE -> white
+                    HudChipTone.PENDING -> pending
+                    HudChipTone.WARNING -> warning
+                }
+                centered(chip.label,HudRect(x+4,HudLayoutMetrics.TOP,x+width-4,
+                    HudLayoutMetrics.TOP+HudLayoutMetrics.STATUS_HEIGHT-5),30f,23f,color,chip.tone!=HudChipTone.NORMAL)
+                if(chip.tone==HudChipTone.ACTIVE)
+                    line(x+14f,(HudLayoutMetrics.TOP+HudLayoutMetrics.STATUS_HEIGHT-5).toFloat(),
+                        x+width-14f,(HudLayoutMetrics.TOP+HudLayoutMetrics.STATUS_HEIGHT-5).toFloat(),color)
+                if(i<4) line((x+width).toFloat(),HudLayoutMetrics.TOP+4f,(x+width).toFloat(),
+                    HudLayoutMetrics.TOP+HudLayoutMetrics.STATUS_HEIGHT-8f,normal)
+            }
+        }
+        val titleY=HudLayoutMetrics.titleTop(hasStatus)
+        val titleEnd=titleY+HudLayoutMetrics.TITLE_HEIGHT
+        val f=page.gestureFeedback?.takeIf { it.label.isNotBlank() || it.detail.isNotBlank() }
+        if(f==null) {
+            centered(page.title,HudRect(MARGIN,titleY,WIDTH-MARGIN,titleEnd),
+                if(page.layout==HudLayout.GLANCE) 67f else 56f,40f,normal,true)
+        } else {
+            centered(page.title,HudRect(MARGIN,titleY,470,titleEnd),53f,32f,normal,true)
+            val c=when(f.tone) {
+                HudFeedbackTone.NEUTRAL -> normal
+                HudFeedbackTone.CANDIDATE -> pending
+                HudFeedbackTone.RECOGNIZED -> white
+                HudFeedbackTone.UNAVAILABLE -> warning
+            }
+            centered(f.label,HudRect(485,titleY,WIDTH-MARGIN,titleY+40),33f,24f,c,true)
+            centered(f.detail,HudRect(485,titleY+40,WIDTH-MARGIN,titleEnd),27f,21f,c)
+        }
+        val top=HudLayoutMetrics.bodyTop(hasStatus)
+        val end=HudLayoutMetrics.BOTTOM
+        when(page.layout) {
+            HudLayout.GLANCE -> {
+                // Time + one compact metrics line leaves most of the texture empty.
+                val width=360
+                val left=(WIDTH-2*width)/2
+                page.rows.take(2).forEachIndexed { i,row ->
+                    val x=left+i*width
+                    row.icon?.let { icon(canvas,it,x+6f,top+7f,34f,normal) }
+                    block(row.text,HudRect(x+50,top+4,x+width-8,top+59),36f,27f,1)
+                }
+            }
+            HudLayout.GRID -> {
+                for((row,cell) in HudLayoutMetrics.gridCells(page.rows,top)) {
+                    val color=if(row.selected) white else normal
+                    row.icon?.let { icon(canvas,it,cell.left+12f,cell.top+(cell.height-42)/2f,42f,color) }
+                    val label=if(row.selected) "›  "+row.text else row.text
+                    val labelTop=cell.top+((cell.height-48)/2).coerceAtLeast(0)
+                    block(label,HudRect(cell.left+66,labelTop,cell.right-10,cell.bottom-8),
+                        39f,27f,1,color,row.selected)
+                    if(row.selected) line(cell.left+10f,cell.bottom-5f,cell.right-10f,cell.bottom-5f,white)
+                }
+            }
+            HudLayout.NOTIFICATIONS -> {
+                val groups=page.rows.groupBy { it.group }.values.take(2)
+                val height=(end-top)/groups.size.coerceAtLeast(1)
+                groups.forEachIndexed { i,rows ->
+                    val y=top+i*height
+                    val b=y+height-6
+                    var at=y
+                    for(row in rows) {
+                        val slot=when(row.role) {
+                            HudRowRole.SOURCE -> 44
+                            HudRowRole.TITLE -> 76
+                            else -> (b-at).coerceAtLeast(0)
+                        }
+                        val limit=minOf(b,at+slot)
+                        val size=when(row.role) {
+                            HudRowRole.SOURCE -> 32f
+                            HudRowRole.TITLE -> 42f
+                            else -> 35f
+                        }
+                        at+=block(row.text,HudRect(MARGIN+12,at,WIDTH-MARGIN-12,limit),
+                            size,27f,row.maxLines,if(row.role==HudRowRole.TITLE) white else normal,
+                            row.role==HudRowRole.TITLE)+3
+                    }
+                    if(i<groups.lastIndex) line(MARGIN+12f,b.toFloat(),WIDTH-MARGIN-12f,b.toFloat())
+                }
+            }
+            HudLayout.READING,HudLayout.CAPTION -> {
+                var y=top
+                for(row in page.rows) {
+                    val center=page.layout==HudLayout.CAPTION
+                    y+=block(row.text,HudRect(MARGIN+10,y,WIDTH-MARGIN-10,end),
+                        if(center) 58f else 50f,30f,row.maxLines,normal,center=center)+8
+                    if(y>=end) break
+                }
+            }
         }
         return bitmap
     }
-    /** S5.2-compatible bottom-up, premultiplied RGBA; native does no per-frame copy. */
-    fun rgba(page: HudPage): ByteArray {
-        val bitmap = draw(page)
+
+    // Device-font independent, simple line icons; no emoji or colored bitmap assets.
+    private fun icon(c:Canvas,kind:HudIcon,x:Float,y:Float,size:Float,color:Int) {
+        val p=Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.color=color; style=Paint.Style.STROKE; strokeWidth=1.6f
+            strokeCap=Paint.Cap.ROUND; strokeJoin=Paint.Join.ROUND
+        }
+        c.save(); c.translate(x,y); c.scale(size/24f,size/24f)
+        fun l(a:Float,b:Float,d:Float,e:Float)=c.drawLine(a,b,d,e,p)
+        fun rect(a:Float,b:Float,d:Float,e:Float)=c.drawRoundRect(a,b,d,e,2f,2f,p)
+        fun path(vararg v:Float) { val q=Path(); q.moveTo(v[0],v[1])
+            for(i in 2 until v.size step 2) q.lineTo(v[i],v[i+1]); c.drawPath(q,p) }
+        when(kind) {
+            HudIcon.BELL -> {
+                path(5f,17f,7f,14f,7f,9f,9f,5f,15f,5f,17f,9f,17f,14f,19f,17f,5f,17f)
+                l(10f,20f,14f,20f); l(12f,3f,12f,5f)
+            }
+            HudIcon.NOTE -> { rect(4f,3f,20f,21f); l(8f,8f,16f,8f); l(8f,12f,16f,12f); l(8f,16f,13f,16f) }
+            HudIcon.SCRIPT -> { rect(3f,4f,21f,18f); l(6f,8f,18f,8f); l(6f,12f,18f,12f); l(9f,21f,15f,21f); l(12f,18f,12f,21f) }
+            HudIcon.MIC -> {
+                rect(9f,3f,15f,14f); path(5f,11f,5f,14f,8f,18f,16f,18f,19f,14f,19f,11f)
+                l(12f,18f,12f,22f); l(8f,22f,16f,22f)
+            }
+            HudIcon.TRANSLATE -> {
+                path(2f,17f,7f,5f,12f,17f); l(4f,13f,10f,13f)
+                l(15f,5f,22f,5f); l(18f,3f,18f,5f); path(16f,8f,19f,13f,22f,9f); l(15f,17f,22f,13f)
+            }
+            HudIcon.CHAT -> path(3f,4f,21f,4f,21f,16f,12f,16f,6f,21f,6f,16f,3f,16f,3f,4f)
+            HudIcon.SPARK -> { path(12f,2f,15f,9f,22f,12f,15f,15f,12f,22f,9f,15f,2f,12f,9f,9f,12f,2f) }
+            HudIcon.BATTERY -> { rect(2f,6f,20f,18f); l(22f,10f,22f,14f); l(6f,12f,16f,12f) }
+        }
+        c.restore()
+    }
+
+    /** Original S5.2-compatible bottom-up premultiplied RGBA. */
+    fun rgba(page:HudPage):ByteArray {
+        val bitmap=draw(page)
         try {
-            val ints = IntArray(WIDTH*HEIGHT)
+            val ints=IntArray(WIDTH*HEIGHT)
             bitmap.getPixels(ints,0,WIDTH,0,0,WIDTH,HEIGHT)
-            val bytes = ByteArray(ints.size*4)
-            for (y in 0 until HEIGHT) for (x in 0 until WIDTH) {
-                val p = ints[(HEIGHT-1-y)*WIDTH+x]
-                val a = p ushr 24
-                val i = (y*WIDTH+x)*4
-                bytes[i] = (((p ushr 16) and 255)*a/255).toByte()
-                bytes[i+1] = (((p ushr 8) and 255)*a/255).toByte()
-                bytes[i+2] = ((p and 255)*a/255).toByte()
-                bytes[i+3] = a.toByte()
+            val bytes=ByteArray(ints.size*4)
+            for(y in 0 until HEIGHT) for(x in 0 until WIDTH) {
+                val p=ints[(HEIGHT-1-y)*WIDTH+x]
+                val a=p ushr 24
+                val i=(y*WIDTH+x)*4
+                bytes[i]=(((p ushr 16) and 255)*a/255).toByte()
+                bytes[i+1]=(((p ushr 8) and 255)*a/255).toByte()
+                bytes[i+2]=((p and 255)*a/255).toByte()
+                bytes[i+3]=a.toByte()
             }
             return bytes
         } finally { bitmap.recycle() }
