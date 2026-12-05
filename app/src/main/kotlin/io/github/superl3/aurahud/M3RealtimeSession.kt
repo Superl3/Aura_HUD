@@ -90,6 +90,7 @@ internal class ApprovedRealtimeTransport(
     override val events=wire.events
     override fun send(json:String)=allowed() && wire.send(json)
     override fun sendVisual(json:String)=allowed() && wire.sendVisual(json)
+    override fun sendAudio(json:String)=if(allowed()) wire.sendAudio(json) else AudioSendResult.REJECTED
     override fun close()=closeOwner()
 }
 

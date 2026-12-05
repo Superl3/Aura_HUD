@@ -125,8 +125,29 @@ internal class GatewaySocket : WebSocketListener(), RealtimeTransport {
         opened.completeExceptionally(failure)
         messages.close(failure)
     }
+    // All producer calls are serialized by the controller on Main. OkHttp's
+    // queue only decreases on its writer thread; an already enqueued image
+    // cannot be recalled or reordered. Reserve control capacity independently.
+    private var visualPending = false
     override fun send(json: String): Boolean = sendBounded(json,384_000L)
-    override fun sendVisual(json:String):Boolean = (socket?.queueSize() ?: Long.MAX_VALUE) <= 32_000L && sendBounded(json,320_000L)
+    override fun sendVisual(json:String):Boolean {
+        if((socket?.queueSize() ?: Long.MAX_VALUE)>32_000L) return false
+        val sent=sendBounded(json,320_000L)
+        if(sent) visualPending=true
+        return sent
+    }
+    override fun sendAudio(json:String):AudioSendResult {
+        val ws=socket ?: return AudioSendResult.REJECTED
+        if(closed || json.length>512_000) return AudioSendResult.REJECTED
+        val queued=ws.queueSize()
+        if(queued==0L) visualPending=false
+        val size=json.toByteArray(Charsets.UTF_8).size
+        // A PCM append is at most 4,800 raw bytes (about 6.5KB on wire).
+        // Do not turn a malformed/oversized required event into an omission.
+        if(size>7_000) return AudioSendResult.REJECTED
+        if(visualPending || queued+size>96_000L) return AudioSendResult.CONGESTED
+        return if(ws.send(json)) AudioSendResult.ACCEPTED else AudioSendResult.REJECTED
+    }
     private fun sendBounded(json:String,budget:Long):Boolean {
         val ws = socket ?: return false
         return !closed && json.length <= 512_000 &&

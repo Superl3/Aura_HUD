@@ -85,7 +85,7 @@ class GeminiProviderTest {
 
     @Test fun actualHttpTransportUsesFixedEndpointThinkingAndSanitizedErrors()=runBlocking {
         val key=SessionGeminiSettings.Credential("gemini-2.5-flash","synthetic-only")
-        for((status,issue) in listOf(404 to "CLOUD_MODEL_MISSING",429 to "RATE_LIMIT",402 to "BILLING_REQUIRED")) {
+        for((status,issue) in listOf(400 to "CLOUD_CONFIGURATION",404 to "CLOUD_MODEL_MISSING",429 to "RATE_LIMIT",402 to "BILLING_REQUIRED")) {
             lateinit var edge:HttpEdge
             val provider=GeminiHttpTransport { url ->
                 assertEquals("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",url.toString())
@@ -101,5 +101,12 @@ class GeminiProviderTest {
         val empty=GeminiHttpTransport { url -> HttpEdge(url,200,
             """{"candidates":[{"finishReason":"MAX_TOKENS","content":{"parts":[{"thought":true,"text":"private thought"}]}}]}""") }
         assertEquals(ProviderResult.Failure("OUTPUT_LIMIT"),empty.generate(key,"synthetic question","en-US"))
+    }
+
+    @Test fun gemini400DoesNotPretendKeyOrConfigurationIsKnown() {
+        val state=AssistantState(issue=AssistantIssue.CLOUD_CONFIGURATION)
+        fun message(lang:String)=(state.hudAction(lang) as HudAction.ShowContent).content as HudContent.Message
+        assertTrue(message("en").text.contains("key or configuration"))
+        assertTrue(message("ko").text.contains("\ud0a4 \ub610\ub294 \uc124\uc815"))
     }
 }

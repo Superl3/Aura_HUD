@@ -145,15 +145,18 @@ class PuckRealtimePortsTest {
             override val events=emptyFlow<String>()
             override fun send(json:String):Boolean { sent.add("required:$json");return true }
             override fun sendVisual(json:String):Boolean { sent.add("image:$json");return true }
+            override fun sendAudio(json:String):AudioSendResult { sent.add("pcm:$json");return AudioSendResult.ACCEPTED }
             override fun close(){ closed=true }
         }
         val transport=ApprovedRealtimeTransport(wire,{approved},wire::close)
         assertTrue(transport.send("pcm"))
         assertTrue(transport.sendVisual("image"))
+        assertEquals(AudioSendResult.ACCEPTED,transport.sendAudio("live"))
         approved=false
         assertFalse(transport.send("stale_pcm"))
         assertFalse(transport.sendVisual("stale_image"))
-        assertEquals(listOf("required:pcm","image:image"),sent)
+        assertEquals(AudioSendResult.REJECTED,transport.sendAudio("stale_audio"))
+        assertEquals(listOf("required:pcm","image:image","pcm:live"),sent)
         transport.close()
         assertTrue(closed)
     }

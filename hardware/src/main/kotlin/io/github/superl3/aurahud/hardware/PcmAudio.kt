@@ -172,7 +172,7 @@ class PcmSpeaker(context: Context) {
         require(generation > 0 && sampleRate in setOf(16000, 24000, 44100, 48000))
         if (!allowed()) return@coroutineScope PlaybackEnd.REVOKED
         if (!busy.compareAndSet(false, true)) return@coroutineScope PlaybackEnd.BUSY
-        mutableState.value=PlaybackState(generation=generation,presentedSamples=0L)
+        mutableState.value=PlaybackState(generation=generation,presentedSamples=0L,releaseConfirmed=false)
         val focused = AtomicBoolean()
         var result = PlaybackEnd.CANCELLED
         var safe = true
@@ -182,6 +182,7 @@ class PcmSpeaker(context: Context) {
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
             val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
                 .setAudioAttributes(attributes).setAcceptsDelayedFocusGain(false)
+                .setWillPauseWhenDucked(true)
                 .setOnAudioFocusChangeListener({ change ->
                     // Do not replay after focus interruptions; even duck cancels this response.
                     if (change != AudioManager.AUDIOFOCUS_GAIN) focused.set(false)
@@ -209,7 +210,7 @@ class PcmSpeaker(context: Context) {
                     t.play()
                     if (t.playState != AudioTrack.PLAYSTATE_PLAYING) return@async PlaybackEnd.OUTPUT_ERROR
                     var samples = 0L
-                    mutableState.value = PlaybackState(generation, true, t.routedDevice?.type)
+                    mutableState.value = PlaybackState(generation, true, t.routedDevice?.type,releaseConfirmed=false)
                     frames.collect { frame ->
                         if (frame.generation != generation) return@collect
                         require(frame.bytes.size % 2 == 0 && frame.bytes.size <= sampleRate * 2 / 5)
@@ -230,16 +231,18 @@ class PcmSpeaker(context: Context) {
                                 lastWrite = System.nanoTime()
                             }
                         }
-                        mutableState.value = PlaybackState(generation, true, t.routedDevice?.type, samples)
+                        mutableState.value = PlaybackState(generation, true, t.routedDevice?.type, samples,releaseConfirmed=false)
                     }
-                    // EOF is not barge-in: let the hardware play queued tail, bounded.
-                    val drained = withTimeoutOrNull(2000) {
-                        while ((t.playbackHeadPosition.toLong() and 0xffffffffL) < samples) {
-                            if (!allowed() || !focused.get()) throw CancellationException("PLAYBACK_GATE")
-                            delay(10)
-                        }
-                        true
-                    } == true
+                    // A short final buffer may be below AudioTrack's streaming
+                    // start/restart threshold. Lower it at EOF, not mid-stream.
+                    // stop()/flush() reset the playback head; never use either
+                    // to infer presented audio. A stalled/unknown head is an error.
+                    val drained = drainPresentedTail(samples,
+                        { t.playbackHeadPosition.toLong() and 0xffffffffL },
+                        {
+                            if(android.os.Build.VERSION.SDK_INT>=31)
+                                t.setStartThresholdInFrames(1)
+                        }, { allowed() && focused.get() })
                     if (drained) PlaybackEnd.COMPLETED else PlaybackEnd.OUTPUT_ERROR
                 } catch (e: CancellationException) { throw e }
                 catch (_: Exception) { PlaybackEnd.OUTPUT_ERROR }
@@ -281,4 +284,22 @@ class PcmSpeaker(context: Context) {
             if (safe) busy.set(false) // uncertain teardown is fail-closed
         }
     }
+}
+
+/** Production EOF drain. Only the Android head can certify completion; never
+ * inject silence, estimate samples from time, or reset the head to force success. */
+internal suspend fun drainPresentedTail(written:Long,head:()->Long,
+    lowerStartThreshold:()->Unit,allowed:()->Boolean):Boolean {
+    if(!allowed()) throw CancellationException("PLAYBACK_GATE")
+    if(head()>=written) return true
+    lowerStartThreshold()
+    return withTimeoutOrNull(2000) {
+        while(true) {
+            if(!allowed()) throw CancellationException("PLAYBACK_GATE")
+            if(head()>=written) return@withTimeoutOrNull true
+            delay(10)
+        }
+        @Suppress("UNREACHABLE_CODE")
+        false
+    } == true
 }

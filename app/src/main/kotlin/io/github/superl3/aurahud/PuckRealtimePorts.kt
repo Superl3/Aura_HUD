@@ -92,6 +92,7 @@ internal class PuckRealtimePlayback(
         var item=current
         if(item!=null && item.id!=itemId) {
             if(item.job?.isCompleted!=true || item.result!=PlaybackEnd.COMPLETED) return false
+            confirmedHead(item)
             item.queue.cancel()
             current=null; item=null
         }
@@ -108,10 +109,35 @@ internal class PuckRealtimePlayback(
         return item.queue.offer(pcm24Mono)
     }
     override fun complete(itemId:String) { current?.takeIf { it.id==itemId }?.queue?.close() }
+    private fun confirmedHead(item:Item):Long {
+        val s=playbackState()
+        val presented=s.presentedSamples
+        if(s.generation!=item.generation || presented==null || presented<0 || !s.releaseConfirmed)
+            throw RealtimeFailure(RealtimeIssue.MEDIA)
+        return presented
+    }
+    override fun interruption(itemId:String):RealtimeIssue? {
+        val item=current?.takeIf { it.id==itemId } ?: return null
+        if(item.job?.isCompleted!=true) return null
+        val end=item.result ?: if(item.job?.isCancelled==true) PlaybackEnd.CANCELLED else null
+        // A revoked grant is never a recoverable focus event. Do not send even
+        // a truncate once the sink reports revocation.
+        if(end==PlaybackEnd.REVOKED) throw RealtimeFailure(RealtimeIssue.CONSENT)
+        if(item.started) confirmedHead(item)
+        return when(end) {
+            PlaybackEnd.COMPLETED -> null
+            PlaybackEnd.FOCUS_LOST -> RealtimeIssue.AUDIO_FOCUS_LOST
+            PlaybackEnd.FOCUS_DENIED -> RealtimeIssue.AUDIO_FOCUS_DENIED
+            PlaybackEnd.CANCELLED -> RealtimeIssue.CANCELLED
+            else -> throw RealtimeFailure(RealtimeIssue.MEDIA)
+        }
+    }
     override fun hasPending(itemId:String):Boolean {
         val item=current?.takeIf { it.id==itemId } ?: return false
         if(item.job?.isCompleted!=true) return true
-        if(item.result!=PlaybackEnd.COMPLETED) throw RealtimeFailure(RealtimeIssue.MEDIA)
+        // The controller must explicitly reconcile a local interruption before
+        // discarding an item or allowing another tool/response to start.
+        interruption(itemId)?.let { throw RealtimeFailure(it) }
         return false
     }
     override suspend fun stopAndPlayedMs(itemId:String):Int {
@@ -119,12 +145,16 @@ internal class PuckRealtimePlayback(
         item.queue.cancel()
         withContext(NonCancellable) { item.job?.cancelAndJoin() }
         current=null
+        // A terminal sink result can race an explicit interrupt. Never
+        // reinterpret revoked consent (or a hard device failure) as a normal
+        // local stop and then send a cancellation/truncate.
+        when(item.result) {
+            PlaybackEnd.REVOKED -> throw RealtimeFailure(RealtimeIssue.CONSENT)
+            PlaybackEnd.BUSY,PlaybackEnd.OUTPUT_ERROR -> throw RealtimeFailure(RealtimeIssue.MEDIA)
+            else -> Unit
+        }
         if(!item.started) return 0 // sink never entered; no sample could be presented
-        val s=playbackState()
-        val presented=s.presentedSamples
-        if(s.generation!=item.generation || presented==null || !s.releaseConfirmed)
-            throw RealtimeFailure(RealtimeIssue.MEDIA)
-        return (presented/24).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        return (confirmedHead(item)/24).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     }
     override suspend fun finish() {
         current?.let { stopAndPlayedMs(it.id) }
