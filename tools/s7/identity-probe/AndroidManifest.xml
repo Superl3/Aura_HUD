@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="io.github.superl3.aurahud.s7.probe"
+    android:versionCode="1" android:versionName="1.0">
+    <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="36"/>
+    <queries>
+        <package android:name="io.github.superl3.aurahud"/>
+        <package android:name="io.github.superl3.aurahud.phone"/>
+    </queries>
+    <application android:label="AuraHUD S7 identity probe" android:debuggable="true"
+        android:allowBackup="false" android:hasCode="true"/>
+    <instrumentation android:name=".IdentityProbe"
+        android:targetPackage="io.github.superl3.aurahud.s7.probe"/>
+</manifest>

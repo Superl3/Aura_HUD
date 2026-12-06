@@ -9,8 +9,16 @@ xr = "1.0.0"
 activity = "1.12.4"
 coroutines = "1.10.2"
 junit = "4.13.2"
+openxrLoader = "1.1.65"
+ndk = "27.0.12077973"
+cmake = "3.22.1"
+mlkitTranslate = "17.0.3"
+okhttp = "4.12.0"
+robolectric = "4.15.1"
 
 [libraries]
+okhttp = { module = "com.squareup.okhttp3:okhttp", version.ref = "okhttp" }
+robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectric" }
 xr-runtime = { module = "androidx.xr.runtime:runtime", version.ref = "xr" }
 xr-scenecore = { module = "androidx.xr.scenecore:scenecore", version.ref = "xr" }
 xr-arcore = { module = "androidx.xr.arcore:arcore", version.ref = "xr" }
@@ -21,6 +29,8 @@ coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", ve
 coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
 coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutines" }
 junit = { module = "junit:junit", version.ref = "junit" }
+openxr-loader = { module = "org.khronos.openxr:openxr_loader_for_android", version.ref = "openxrLoader" }
+mlkit-translate = { module = "com.google.mlkit:translate", version.ref = "mlkitTranslate" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

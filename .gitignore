@@ -11,3 +11,6 @@ local.properties
 captures/
 *.apk
 *.aab
+ci-output/
+__pycache__/
+**/.cxx/

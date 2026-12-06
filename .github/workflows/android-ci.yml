@@ -13,30 +13,94 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: '17'
       - name: Set up Android SDK and install pinned packages
-        uses: android-actions/setup-android@v4
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
         with:
-          packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0 ndk;27.0.12077973 ndk;29.0.14206865 cmake;3.22.1'
           log-accepted-android-sdk-licenses: 'false'
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         with:
-          gradle-version: '9.6.0'
+          validate-wrappers: true
+      - name: Native host regression tests including actual TrackingSampler
+        run: ./gradlew --no-daemon --stacktrace :hud-renderer:nativeHostTest
+      - name: Check UTF-8 Kotlin source and recording disclosure
+        run: python3 tools/ci/check_kotlin_text.py
+      - name: Gateway protocol regressions (synthetic, no API credentials)
+        working-directory: feature-assistant/gateway
+        run: |
+          python3 -m venv "$RUNNER_TEMP/aura-gateway-test"
+          "$RUNNER_TEMP/aura-gateway-test/bin/python" -m pip install -r requirements.txt
+          "$RUNNER_TEMP/aura-gateway-test/bin/python" -m unittest -v
+          "$RUNNER_TEMP/aura-gateway-test/bin/python" ../../tools/audit/s7/replay.py
+      - name: HEV packaging gate regressions
+        run: python3 -m unittest discover -s tools/ci -p 'test_hev_provenance.py'
+      - name: Build pinned N VPN engine and package upstream licenses
+        run: python3 tools/ci/hev_provenance.py build
+      - name: Repeated Linux bridge tests (no retry masking)
+        run: bash wireless-bridge/tools/run-r2-loopbacks.sh
+      - name: Upload eight-round Linux bridge evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: integrated-r2-loopbacks-${{ github.sha }}
+          path: n-r2-loopback-results/
+          if-no-files-found: warn
+      # The repeated filtered runs replace bridge XML. Run the unfiltered
+      # full suite afterwards, forcing that module to execute all tests.
       - name: Build and run all module unit tests
-        run: gradle --no-daemon --stacktrace testDebugUnitTest :app:assembleDebug :phone-companion:assembleDebug
+        run: ./gradlew --no-daemon --stacktrace :wireless-bridge:testDebugUnitTest --rerun testDebugUnitTest :app:assembleDebug :phone-companion:assembleDebug
+      - name: Build synthetic media diagnostic APK (not executed)
+        run: |
+          ./gradlew --no-daemon --stacktrace :hardware:assembleDebugAndroidTest
+          mkdir -p media-diagnostic
+          cp hardware/build/outputs/apk/androidTest/debug/hardware-debug-androidTest.apk media-diagnostic/
+          apk=media-diagnostic/hardware-debug-androidTest.apk
+          printf 'source_sha=%s\nprofile=standalone-synthetic-not-device-tested\n' "$(git rev-parse HEAD)" > media-diagnostic/build-info.txt
+          sha256sum "$apk" >> media-diagnostic/build-info.txt
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk" >> media-diagnostic/build-info.txt
+          "$ANDROID_HOME/build-tools/36.0.0/aapt2" dump xmltree --file AndroidManifest.xml "$apk" > media-diagnostic/manifest.txt
+      - name: Upload standalone synthetic media diagnostic
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: R2-media-diagnostic-${{ github.sha }}
+          path: media-diagnostic/
+          if-no-files-found: error
+      - name: Verify packaged pinned HEV
+        run: python3 tools/ci/hev_provenance.py verify-apk --apk app/build/outputs/apk/debug/app-debug.apk
       - name: Record build provenance
         run: |
           mkdir -p ci-output
           printf 'source_sha=%s\nrun_id=%s\n' "$(git rev-parse HEAD)" "$GITHUB_RUN_ID" > ci-output/build-info.txt
+          printf 'profile=default-debug\nsigning=ephemeral-ci-debug-not-s7\n' >> ci-output/build-info.txt
           sha256sum app/build/outputs/apk/debug/app-debug.apk phone-companion/build/outputs/apk/debug/phone-companion-debug.apk >> ci-output/build-info.txt
+          "$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging app/build/outputs/apk/debug/app-debug.apk > ci-output/puck-badging.txt
+          "$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging phone-companion/build/outputs/apk/debug/phone-companion-debug.apk > ci-output/phone-badging.txt
+          for apk in app/build/outputs/apk/debug/app-debug.apk phone-companion/build/outputs/apk/debug/phone-companion-debug.apk; do
+            "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk" >> ci-output/build-info.txt
+          done
+      - name: Record integration evidence
+        run: |
+          "$ANDROID_HOME/build-tools/36.0.0/aapt2" dump xmltree --file AndroidManifest.xml app/build/outputs/apk/debug/app-debug.apk > ci-output/puck-apk-manifest.txt
+          python3 tools/ci/collect_integration_evidence.py
+          ./gradlew --no-daemon :app:dependencies --configuration debugRuntimeClasspath :phone-companion:dependencies --configuration debugRuntimeClasspath > ci-output/runtime-dependencies.txt
+          cat ci-output/build-info.txt
+          grep -E "androidx.xr.(runtime|scenecore|arcore):|openxr_loader_for_android|kotlinx-coroutines-(core|android)|kotlin-stdlib:" ci-output/runtime-dependencies.txt || true
+      - name: Upload integration evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: integration-evidence-${{ github.sha }}
+          path: ci-output/
+          if-no-files-found: warn
       - name: Upload Puck debug APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: AuraHUD-puck-${{ github.sha }}
           path: |
@@ -44,7 +108,7 @@ jobs:
             ci-output/build-info.txt
           if-no-files-found: error
       - name: Upload phone debug APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: AuraHUD-phone-${{ github.sha }}
           path: |
@@ -53,10 +117,29 @@ jobs:
           if-no-files-found: error
       - name: Upload unit test reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: unit-test-results-${{ github.sha }}
           path: |
             **/build/test-results/testDebugUnitTest/*.xml
             **/build/reports/tests/testDebugUnitTest/**
           if-no-files-found: warn
+
+      - name: Build explicit natural gesture trial
+        run: |
+          ./gradlew --no-daemon --stacktrace -PauraM3NaturalTrial=true :app:assembleDebug
+          python3 tools/ci/hev_provenance.py verify-apk --apk app/build/outputs/apk/debug/app-debug.apk
+          mkdir -p natural-trial
+          cp app/build/outputs/apk/debug/app-debug.apk natural-trial/AuraHUD-puck-natural-trial.apk
+          printf 'source_sha=%s\nrun_id=%s\nprofile=auraM3NaturalTrial=true\n' "$(git rev-parse HEAD)" "$GITHUB_RUN_ID" > natural-trial/build-info.txt
+          printf 'signing=ephemeral-ci-debug-not-s7\n' >> natural-trial/build-info.txt
+          sha256sum natural-trial/AuraHUD-puck-natural-trial.apk >> natural-trial/build-info.txt
+          "$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging natural-trial/AuraHUD-puck-natural-trial.apk > natural-trial/puck-badging.txt
+          python3 tools/ci/check_profile_identity.py ci-output/puck-badging.txt ci-output/phone-badging.txt natural-trial/puck-badging.txt
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs natural-trial/AuraHUD-puck-natural-trial.apk >> natural-trial/build-info.txt
+      - name: Upload opt-in natural trial APK
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: AuraHUD-puck-natural-trial-${{ github.sha }}
+          path: natural-trial/
+          if-no-files-found: error

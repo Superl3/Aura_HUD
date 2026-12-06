@@ -10,3 +10,18 @@ Authoritative definitions: core-contract/src/main/kotlin/io/github/superl3/aurah
 - NotificationData (id/appLabel/title/body/time/origin), DashboardData (time/nullable battery/count/origin), TranscriptData (text/language/final/origin). IDs should be opaque, not account identifiers. Clock: epoch milliseconds for user data, monotonic nanos for sensor/input. No cross-device raw monotonic time comparisons.
 
 Fakes in core-contract: FakeData, FakeHardwareProvider, individual sensor providers, FakeSpeechProvider, FakeTranslationProvider, FakeAssistantProvider, FakeCompanionTransport. No permission/device/network needed. Fake speech/translation are demonstration labels, not actual inference. Fake media emits synthetic bytes. Fake transport does not send data externally. Do not treat fake tests as device evidence.
+
+## M integration review decisions — 2026-12-05
+
+- `HudContent.Teleprompter.position` is the zero-based **page index**; `text` already contains the complete current page and optional footer. Render verbatim. Do not substring by position. This clarifies semantics without changing the Kotlin constructor ABI.
+- M must choose one navigation/idle owner. The integration plan is C/M ownership with A used as presentation; current HudHost still owns its own timers/input, so production wiring remains blocked until a presentation-only path is implemented and tested. Streaming data must not wake a hidden HUD.
+- A owns the only native OpenXR session. B native pose/hand ingestion methods do not implement the session-owner JNI bridge. Never create a Managed session just to supply tracking while Native is active. Reference space, validity and timestamp mapping must be explicit before wiring.
+- B PCM acquisition and D recognizer must share one composition-owned exclusion policy. The B capture gate now retains its lease through asynchronous resource cleanup. M must wire D's recognizer-owned marker and B external-microphone lease/guard, without raw-source bypass or double acquisition.
+- Companion messages need authenticated connection-generation semantics. A disconnected old notification must not be reclassified as a new-session notification. Existing v0.1 fields have no snapshot generation, so E must fix delivery lifetime before C consumes live data. Typed memo/script import remains E-local until M supplies review/approval routing.
+- The default D translation backend is unavailable (`TRANSLATION_NOT_APPROVED`). This fallback is not a completed translation feature. Optional ML Kit code is excluded from the default CI build.
+
+See [M review](reviews/2026-12-05_M_INTEGRATION_REVIEW.md) for original PR heads, concrete defects, fixes and remaining gates.
+
+## M0 v2 contract
+
+The v2 common contract in [M0-HANDOFF](integration/M0-HANDOFF.md) supersedes the earlier live-integration decisions; legacy interfaces remain for compilation/bootstrap only. Use the M-published CI-verified contract BASE_SHA and integration target, not the initial main SHA. M0 does not close the A–E live gates or enable the MOCK launcher.

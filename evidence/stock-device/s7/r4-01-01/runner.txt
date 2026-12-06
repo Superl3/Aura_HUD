@@ -1,0 +1,15 @@
+fixture sha256=dbc697d7c9dc6fc6f584157aba4ac4af31fad4f413b91d5ba529e5d7ce1e4e5b
+fixture AAC: TrackTail(firstUs=1312, previousUs=2480687, lastUs=2593062, endUs=2706812, count=23)
+s7-original.mp4 bytes=24837 video=TrackTail(firstUs=0, previousUs=2697177, lastUs=2733900, endUs=2770600, count=75) audio=TrackTail(firstUs=1312, previousUs=2480687, lastUs=2593062, endUs=2706812, count=23)
+PASS s7-original.mp4 strict validation and decoder EOS video=75 audio=23
+PASS negative known-span, truncated-file and corrupt terminal sample validation
+salvaged.mp4 bytes=24837 video=TrackTail(firstUs=0, previousUs=2694833, lastUs=2731222, endUs=2767622, count=75) audio=TrackTail(firstUs=1125, previousUs=2476687, lastUs=2592750, endUs=2709875, count=23)
+PASS salvaged.mp4 strict validation and decoder EOS video=75 audio=23
+.aurahud-6716964348308414465.mp4.partial bytes=24837 video=TrackTail(firstUs=0, previousUs=2680677, lastUs=2717677, endUs=2754688, count=75) audio=TrackTail(firstUs=687, previousUs=2466812, lastUs=2580750, endUs=2695374, count=23)
+PASS .aurahud-6716964348308414465.mp4.partial strict validation and decoder EOS video=75 audio=23
+prefix-false-true.mp4 bytes=24837 video=TrackTail(firstUs=0, previousUs=2701188, lastUs=2737911, endUs=2774600, count=75) audio=TrackTail(firstUs=687, previousUs=2486750, lastUs=2600625, endUs=2715187, count=23)
+PASS prefix-false-true.mp4 strict validation and decoder EOS video=75 audio=23
+prefix-true-false.mp4 bytes=24837 video=TrackTail(firstUs=0, previousUs=2667122, lastUs=2703944, endUs=2740755, count=75) audio=TrackTail(firstUs=687, previousUs=2454250, lastUs=2567187, endUs=2680749, count=23)
+PASS prefix-true-false.mp4 strict validation and decoder EOS video=75 audio=23
+synthetic cleanup=PASS
+PASS R2-004/R3-03 fixture, AVC/AAC EOS fault, rename collision, both unconfirmed-close prefixes and cleanup

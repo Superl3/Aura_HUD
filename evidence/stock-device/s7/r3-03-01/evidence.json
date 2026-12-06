@@ -1,0 +1,76 @@
+{
+  "date_kst": "2026-12-06 02:04",
+  "status": "FAIL",
+  "source_sha": "17f776b297fac6e18f2d43c0e1e647ec5ec9af19",
+  "production_source_sha": "5e5187ba8d2031e26c054e39e7e1c7a5f7af2274",
+  "ci": {
+    "run_id": 47542779739,
+    "job_id": 145745364470,
+    "conclusion": "success"
+  },
+  "device": {
+    "product": "axrpuck",
+    "api": 34,
+    "thermal_status_before": 1,
+    "thermal_status_after": 1,
+    "production_version": "0.4.11-n12-candidate",
+    "production_version_code": 13,
+    "production_sha256_before": "95640f7e247b24d5698b57bc6aad988035bbedb688836eacca01f68157a54a6d",
+    "production_sha256_after": "95640f7e247b24d5698b57bc6aad988035bbedb688836eacca01f68157a54a6d",
+    "production_cert_sha256": "dee8e80a12db624063c399a96536bfde366ec0211c51d824479f480e2f38d678"
+  },
+  "diagnostic": {
+    "package": "io.github.superl3.aurahud.hardware.test",
+    "runner": "io.github.superl3.aurahud.hardware.R2MediaInstrumentation",
+    "artifact_kind": "local pinned host build",
+    "apk_size": 47838201,
+    "apk_sha256": "885792cfb830cd44670892240e0e03a494f3bb60eb8ded03b17f4f69fb9f3374",
+    "installed_sha256": "885792cfb830cd44670892240e0e03a494f3bb60eb8ded03b17f4f69fb9f3374",
+    "cert_sha256": "dee8e80a12db624063c399a96536bfde366ec0211c51d824479f480e2f38d678",
+    "job_id": "d6ede874-9424-4262-aaf3-c6c771682a7c",
+    "group_elapsed_ms": 6615,
+    "adb_exit": 0,
+    "runner_output": "FAIL R2-004: IllegalStateException: Check failed.",
+    "test_pass": false,
+    "remaining_synthetic_file": true,
+    "diagnostic_process_observed_after": false
+  },
+  "synthetic_mp4": {
+    "name": "salvaged.mp4",
+    "size_bytes": 24837,
+    "sha256": "dbc697d7c9dc6fc6f584157aba4ac4af31fad4f413b91d5ba529e5d7ce1e4e5b",
+    "duration_s": 2.7706,
+    "video": {
+      "codec": "h264",
+      "width": 320,
+      "height": 240,
+      "frames": 75,
+      "first_pts_s": 0,
+      "last_pts_s": 2.7339,
+      "last_packet_duration_s": 0.036722,
+      "max_pts_gap_s": 0.0444,
+      "host_decode_exit": 0
+    },
+    "audio": {
+      "codec": "aac",
+      "sample_rate_hz": 16000,
+      "channels": 1,
+      "frames": 23,
+      "first_pts_s": 0.001313,
+      "last_pts_s": 2.593063,
+      "stream_duration_s": 2.704125,
+      "last_packet_duration_s": 0.112375,
+      "max_pts_gap_s": 0.1335,
+      "host_decode_exit": 0
+    },
+    "host_video_output_warning": "Application provided invalid, non monotonically increasing dts to muxer in stream 0: 7 >= 7",
+    "android_decoder_pass": false,
+    "android_decoder_attempt_confirmed": false
+  },
+  "hypothesis": {
+    "not_confirmed": true,
+    "unknown_span_tail_tolerance_us": 100000,
+    "observed_host_last_audio_packet_duration_us": 112375
+  },
+  "stages_1_to_4": "NOT_TESTED"
+}

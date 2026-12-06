@@ -1,0 +1,113 @@
+{
+  "modules": {
+    "app": [
+      63,
+      0,
+      0,
+      0
+    ],
+    "companion-transport": [
+      38,
+      0,
+      0,
+      0
+    ],
+    "core-contract": [
+      18,
+      0,
+      0,
+      0
+    ],
+    "feature-assistant": [
+      45,
+      0,
+      0,
+      0
+    ],
+    "feature-utility": [
+      31,
+      0,
+      0,
+      0
+    ],
+    "hardware": [
+      92,
+      0,
+      0,
+      0
+    ],
+    "hud-renderer": [
+      43,
+      0,
+      0,
+      0
+    ],
+    "phone-companion": [
+      1,
+      0,
+      0,
+      0
+    ],
+    "system-control": [
+      21,
+      0,
+      0,
+      0
+    ],
+    "wireless-bridge": [
+      50,
+      0,
+      0,
+      0
+    ]
+  },
+  "total": [
+    402,
+    0,
+    0,
+    0
+  ],
+  "failures": [],
+  "artifacts": [
+    {
+      "name": "phone-companion-debug.apk",
+      "size": 7727635,
+      "sha256": "786bd2b0cd2ad9094f7326529848abbb5c0cf19d8ac880c8585c10b4590ea624",
+      "scope": "host debug, not S7 acceptance"
+    },
+    {
+      "name": "hardware-debug-androidTest.apk",
+      "size": 47838201,
+      "sha256": "885792cfb830cd44670892240e0e03a494f3bb60eb8ded03b17f4f69fb9f3374",
+      "scope": "host debug, not S7 acceptance"
+    }
+  ],
+  "production_source_sha": "5e5187ba8d2031e26c054e39e7e1c7a5f7af2274",
+  "merged_lane_heads": [
+    "08b099990d0c8b4398d7e37bdbad9e837b6924c6",
+    "91953cb7ba6fe56f24e895b71c654343e77d58b0",
+    "a4ef2b183dfa2f0a0a9ec3303f3aeeff63f14620",
+    "5771218d3208779c46344b2181a749b932bc7fdd"
+  ],
+  "final_app_rerun": "63/63 PASS",
+  "native_host": {
+    "debug_mailbox": "PASS",
+    "debug_tracking_sampler": "PASS",
+    "release_mailbox": "PASS",
+    "release_tracking_sampler": "PASS"
+  },
+  "gateway_synthetic": {
+    "passed": 12,
+    "total": 12
+  },
+  "hev_provenance": {
+    "passed": 5,
+    "total": 5
+  },
+  "local_public_cert_sha256": "dee8e80a12db624063c399a96536bfde366ec0211c51d824479f480e2f38d678",
+  "s7_signer_provisioned": false,
+  "puck_apk": "not assembled locally; clean Linux HEV required",
+  "device_acceptance": "NOT_TESTED",
+  "remote_ci": "pending at publication",
+  "targeted_review": "pending"
+}

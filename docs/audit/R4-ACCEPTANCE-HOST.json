@@ -1,0 +1,114 @@
+{
+  "modules": {
+    "app": [
+      64,
+      0,
+      0,
+      0
+    ],
+    "companion-transport": [
+      38,
+      0,
+      0,
+      0
+    ],
+    "core-contract": [
+      18,
+      0,
+      0,
+      0
+    ],
+    "feature-assistant": [
+      45,
+      0,
+      0,
+      0
+    ],
+    "feature-utility": [
+      31,
+      0,
+      0,
+      0
+    ],
+    "hardware": [
+      98,
+      0,
+      0,
+      0
+    ],
+    "hud-renderer": [
+      43,
+      0,
+      0,
+      0
+    ],
+    "phone-companion": [
+      1,
+      0,
+      0,
+      0
+    ],
+    "system-control": [
+      21,
+      0,
+      0,
+      0
+    ],
+    "wireless-bridge": [
+      50,
+      0,
+      0,
+      0
+    ]
+  },
+  "total": [
+    409,
+    0,
+    0,
+    0
+  ],
+  "failures": [],
+  "artifacts": [
+    {
+      "name": "phone-companion-debug.apk",
+      "size": 7727635,
+      "sha256": "786bd2b0cd2ad9094f7326529848abbb5c0cf19d8ac880c8585c10b4590ea624"
+    },
+    {
+      "name": "hardware-debug-androidTest.apk",
+      "size": 47856953,
+      "sha256": "efac430060cb71b5903f82d954ddc54d5b65dd6a9e5924a6440acc8271a94b3e"
+    }
+  ],
+  "source_sha": "6ca1f5d20e5a03a3d2efc33a10cc261bc775484e",
+  "audited_predecessor": "62de850305968fb2724d418f9f3554f5bdd29ca8",
+  "r4_audit_sha": "38eaec9d439c9160478e708d056da9507e047783",
+  "native_host": {
+    "debug_mailbox": "PASS",
+    "debug_tracking_sampler": "PASS",
+    "release_mailbox": "PASS",
+    "release_tracking_sampler": "PASS"
+  },
+  "gateway_synthetic": {
+    "passed": 12,
+    "total": 12
+  },
+  "hev_provenance": {
+    "passed": 5,
+    "total": 5
+  },
+  "utf8": "PASS",
+  "standalone_device": {
+    "result": "DEVICE_VERIFIED (synthetic only)",
+    "runner": "evidence/stock-device/s7/r4-01-01/runner.txt",
+    "negative_mutation": "PASS",
+    "decoded_files": 5,
+    "video_samples_each": 75,
+    "audio_samples_each": 23,
+    "cleanup": "PASS",
+    "queue_run_ms": 13927
+  },
+  "historical_local_test_cert_sha256": "dee8e80a12db624063c399a96536bfde366ec0211c51d824479f480e2f38d678",
+  "production_device": "NOT_TESTED",
+  "operator_env_initially_provisioned": false
+}

@@ -1,0 +1,41 @@
+{
+  "B2": {
+    "base": "59a75ce4bd4925a5bec75332994e78a925be0a3f",
+    "status": "LOCAL_UNCOMMITTED_SNAPSHOT_NOT_REMOTE_PR",
+    "files": {
+      "hardware/B2-HANDOFF.md": "517e08a37bb4cd8fb63e7be380fedc576a6c6f368553f8cd9e631f8787855c6b",
+      "hardware/src/main/kotlin/io/github/superl3/aurahud/hardware/AndroidMedia.kt": "d7d4bf1d8882f19c767cf8b389f6c032a707529159d56c0a4c5c24e3225ab3c2",
+      "hardware/src/main/kotlin/io/github/superl3/aurahud/hardware/CaptureGate.kt": "51b2303c8cb6941a772f082e7ebd0a7312d04070b2cbdfcd677cf57ec995ec2a",
+      "hardware/src/main/kotlin/io/github/superl3/aurahud/hardware/HardwareModule.kt": "7211ec2a6c7428173340a9994325c5d92cd79503f77f7d005ecc27377d902310",
+      "hardware/src/main/kotlin/io/github/superl3/aurahud/hardware/LiveHardware.kt": "3f18a32709544c935969012032c0def835d7c3a56d8940397e7ee906e6c6a723",
+      "hardware/src/main/kotlin/io/github/superl3/aurahud/hardware/NativeTrackingMailbox.kt": "72695a011283ceb76c12834c18f2a9d117bdca31e204e3fe520d7fde4ca91fb7",
+      "hardware/src/main/kotlin/io/github/superl3/aurahud/hardware/TouchpadInput.kt": "c30e35478ac8d31562a2d4cb97b44b72ba63eb34f7cc2e90e3f171bcdd23a5bf",
+      "hardware/src/main/kotlin/io/github/superl3/aurahud/hardware/TrackingController.kt": "dc5ab05e4add3dabc98d21e7157f98d11656491148eb1949e31e4df93d0a91f1",
+      "hardware/src/main/kotlin/io/github/superl3/aurahud/hardware/TrackingInput.kt": "0f431cfd0393aabbcfc6fbf416d9394ac0ddbf79c9b059fd21cd64e9c0a73585",
+      "hardware/src/test/kotlin/io/github/superl3/aurahud/hardware/SharedCaptureTest.kt": "ae0b1f114d3ba3fd85b1c64cce3162b25c5efbc4690c5fbee2d703b1e08b1605",
+      "hardware/src/test/kotlin/io/github/superl3/aurahud/hardware/TrackingControllerTest.kt": "73891d67088028a82882e871f027b2b3e54374b1de8d4134bfc7fe7cfe6fed15"
+    }
+  },
+  "E2": {
+    "base": "59a75ce4bd4925a5bec75332994e78a925be0a3f",
+    "status": "LOCAL_UNCOMMITTED_SNAPSHOT_NOT_REMOTE_PR",
+    "files": {
+      "companion-transport/E2-HANDOFF.md": "1ab6078bb06952ccbedefaa7d300a2ef143ae39f28ff643fda2c3d8f2d50e543",
+      "companion-transport/src/main/kotlin/io/github/superl3/aurahud/transport/AuthenticatedInbox.kt": "d53ad95221d1d9d1316e3201bf3ccff87e6a92a50e09c878310836a5737c4455",
+      "companion-transport/src/main/kotlin/io/github/superl3/aurahud/transport/PuckCompanionTransport.kt": "bf651edae19a9d4fdf12f1e23547e2ddc51956c7af2318576dbca3ef9a62c170",
+      "companion-transport/src/main/kotlin/io/github/superl3/aurahud/transport/wire/AndroidLan.kt": "ed485d2fee5dd6892f434e0686e691d86165a283bd3366d18c88f91ce4b20a98",
+      "companion-transport/src/main/kotlin/io/github/superl3/aurahud/transport/wire/SnapshotPublisher.kt": "b20893c0ebd6480c9a6b8b84e913ee16601c5bcad333a40a6f89428ea6901834",
+      "companion-transport/src/main/kotlin/io/github/superl3/aurahud/transport/wire/Wire.kt": "7bf316aaec983dedbfc17d816e926ce7ca7845a076722bfe38252dbd6d1fb1db",
+      "companion-transport/src/test/kotlin/io/github/superl3/aurahud/transport/wire/ReconnectSecurityTest.kt": "9b12d29ea005ef8402e8863f4c30341b9b0cf83a61f22d321c8ff8a8cd070bfa",
+      "companion-transport/src/test/kotlin/io/github/superl3/aurahud/transport/wire/SnapshotRegressionTest.kt": "05094d7e97b57efba57e1260d2f81c26bc675ee4a773a0c83387518d4104dcaa",
+      "phone-companion/build.gradle.kts": "b1cf33d78ed9724a50060337b9ccb9aefcc412dcb0bd7e7acdbd6bed12a1d48a",
+      "phone-companion/src/main/kotlin/io/github/superl3/aurahud/phone/MainActivity.kt": "a2377df9c5c4d01f7ccb9bbe95eba09a89db14d8e5f3b9c34e31b44a9ca39761",
+      "phone-companion/src/main/kotlin/io/github/superl3/aurahud/phone/PhoneLink.kt": "c24e948d7d6b6816d43b8a7ced4dc3c99d32d539bc406bf24dd67d2956275628",
+      "phone-companion/src/main/kotlin/io/github/superl3/aurahud/phone/RelayListener.kt": "c06b75b24eda4cc1cfe516de132ba66fea345311bb905397fa6f2ffb4d686f0b",
+      "phone-companion/src/main/kotlin/io/github/superl3/aurahud/phone/RelayPolicy.kt": "467bf745ecb6a6b9bc86ad0fff35d70cccb514510a2b939ba607978c73b1fd11",
+      "phone-companion/src/main/kotlin/io/github/superl3/aurahud/phone/RelayService.kt": "97df43c8a50672c3b2e0e03fd8eeb0049dba768885729297acaa80e146982fae",
+      "phone-companion/src/main/res/values-ko/strings.xml": "ee0af09eeafc1018822ff7cb92df1aef8d84bcbe5752408c11f491bde13f8cb5",
+      "phone-companion/src/main/res/values/strings.xml": "3f622cdc9605a824e5099c484f4898df16c6a5e58d42c5e899100426df789a45"
+    }
+  }
+}

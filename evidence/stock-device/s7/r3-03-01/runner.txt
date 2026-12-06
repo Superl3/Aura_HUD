@@ -1,0 +1,21 @@
+Normalized actual Shubi group output (no physical device serial):
+install: Performing Streamed Install; Success
+instrumentation:io.github.superl3.aurahud.hardware.test/io.github.superl3.aurahud.hardware.R2MediaInstrumentation (target=io.github.superl3.aurahud.hardware.test)
+am instrument -w exit=0:
+FAIL R2-004: IllegalStateException: Check failed.
+
+Observed logcat excerpts, 2026-12-06 KST, ephemeral PIDs removed:
+02:04:11.527 MPEG4Writer: Received total/0-length (23/0) buffers and encoded 23 frames. - Audio
+02:04:11.527 MPEG4Writer: Received total/0-length (75/0) buffers and encoded 75 frames. - Video
+02:04:11.527 MPEG4Writer: Duration from tracks range is [2705478, 2770601] us
+02:04:11.528 MPEG4Writer: MOOV atom was written to the file
+02:04:11.531 MPEG4Writer: final fsync() takes 2 ms, file size 24837
+02:04:11.531 MPEG4Writer: Stop() called but track is not started or stopped (audio and video, during reset after release)
+02:04:11.562 ActivityManager: Force stopping io.github.superl3.aurahud.hardware.test ... finished inst
+02:04:11.563 ActivityManager: Killing ... io.github.superl3.aurahud.hardware.test ... due to finished inst
+
+Observed cache after instrumentation: one r2-media-* directory, salvaged.mp4 24837 bytes; diagnostic process not present.
+Read-only synthetic extraction: exact size and device/host SHA256 match.
+ffprobe exit=0: 75 H264 frames, 23 AAC frames.
+ffmpeg video raw decode exit=0 (output mux DTS warning: 7 >= 7); audio raw decode exit=0.
+No Android decoder pass inferred. No other test attempted. No synthetic file deletion/uninstall.

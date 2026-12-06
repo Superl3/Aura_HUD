@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "purpose": "frozen independent review; not release/device acceptance",
+  "repository": "Superl3/Aura_HUD",
+  "branch": "review/r2-audit-20261205",
+  "observed_date_kst": "2026-12-05",
+  "production_source_merge": "b57b78d6d05979287eea8c2c2a1cf7ddbabebf8d",
+  "production_tree": "acaf619d063affac95ded12fd00cac50867745ee",
+  "inputs": [
+    {
+      "scope": "M3 composition code",
+      "sha": "e1040eacee5c07b743093935f45c59c082251ad7",
+      "pr": 22,
+      "ci_push": 47488345900,
+      "ci_pr": 47488399714,
+      "ci": "SUCCESS"
+    },
+    {
+      "scope": "M3 handoff",
+      "sha": "583ea5e71083e3068ed7a7daea88a2a9a99e661a"
+    },
+    {
+      "scope": "P",
+      "sha": "359874ca193b523fb54753883773c4e5100af272",
+      "pr": 19
+    },
+    {
+      "scope": "I",
+      "sha": "d8dd77962327dbb8771cec57552cf5bbd930bfc0",
+      "pr": 16
+    },
+    {
+      "scope": "E3",
+      "sha": "a61c98c3f85fc9b12eeef71a1e10cb3e6df838d1",
+      "pr": 18
+    },
+    {
+      "scope": "U",
+      "sha": "a0a996682d9168e5a601ede93b5f181eaaa7c40d",
+      "pr": 15
+    },
+    {
+      "scope": "X",
+      "sha": "c35e2cf19af012e93656d315651e0b1cef11f3ae",
+      "pr": 20
+    },
+    {
+      "scope": "V2",
+      "sha": "c06bf4519a5037c0249631854ae374ae9197694c",
+      "pr": 21
+    },
+    {
+      "scope": "N9 historical evidence",
+      "sha": "b3b9ea9c8a8bfd90b7179ecbc093ef1b6469eb0f",
+      "pr": 23,
+      "ci_push": 47515376310,
+      "ci_pr": 47515379578,
+      "ci": "SUCCESS"
+    },
+    {
+      "scope": "N10",
+      "sha": "47a2c1e263282188f7b5fb31932700cfc8e87d6f",
+      "pr": 23,
+      "ci_push": 47518042721,
+      "ci_push_conclusion": "FAILURE (Maven HTTP 429 resolving okhttp)",
+      "ci_pr": 47518047078,
+      "ci_pr_conclusion": "SUCCESS",
+      "device_acceptance": "pending"
+    },
+    {
+      "scope": "Product UI",
+      "sha": "b46ac0afd0df298b0f5361088482f92d3ef3e2f9",
+      "pr": 24,
+      "ci_push": 47504710777,
+      "ci_pr": 47506366511,
+      "ci": "SUCCESS"
+    }
+  ],
+  "entrypoint": "AUDIT.md",
+  "evidence": "evidence/stock-device/s7/README.md",
+  "device_acceptance": "pending",
+  "release": false,
+  "live_provider_called": false
+}

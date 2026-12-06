@@ -1,0 +1,58 @@
+
+package io.github.superl3.aurahud.hardware
+
+import java.io.File
+import java.nio.file.Files
+import kotlinx.coroutines.*
+import kotlinx.coroutines.test.*
+import org.junit.Assert.*
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class R3BaselineReproTest {
+    @Test fun r3_07ActualIngressOverflowsBeforeTwoSeconds() = runTest {
+        val q = RecordingPcmQueue()
+        var rejected = 0
+        val producer = launch {
+            repeat(100) { n ->
+                if (!q.offer(CapturedPcm(ByteArray(640), n.toLong(), 320))) rejected++
+                delay(20)
+            }
+        }
+        val consumer = launch { delay(2000); while (q.poll()!=null) {} }
+        advanceUntilIdle()
+        producer.join(); consumer.join()
+        println("BASELINE R3-07 100 chunks during 2s stall, rejected=$rejected")
+        assertEquals(68, rejected)
+    }
+    @Test fun r3_08ActualClockNeverRecoversAfterStable400msStep() {
+        val clock = AudioTimeline(16000)
+        val origin=1_000_000_000L
+        clock.firstSample(0,320,origin+22_000_000L,320,origin+20_000_000L)
+        var stale = 0
+        repeat(100) { n ->
+            val frame=n+1L
+            val start=origin+frame*20_000_000L+400_000_000L
+            val receipt=start+22_000_000L
+            clock.firstSample(frame*320,320,receipt,(frame+1)*320,start+20_000_000L)
+            if(receipt-clock.acquisitionNanos>250_000_000L) stale++
+        }
+        println("BASELINE R3-08 400ms stable forward step, stale=$stale/100")
+        assertEquals(100,stale)
+    }
+    @Test fun r3_11ActualRecoveryDeletesAgedSyntheticPartial() {
+        val dir=Files.createTempDirectory("r3-baseline").toFile()
+        try {
+            val now=System.currentTimeMillis()
+            val f=File(dir,".aurahud-synthetic.mp4.partial")
+            val bytes=checkNotNull(javaClass.getResourceAsStream("/r2/av.mp4")).use{it.readBytes()}.copyOf(64)
+            f.writeBytes(bytes)
+            check(f.setLastModified(now-48*60*60*1000L))
+            val r=recoverPartials(dir,now){false}
+            println("BASELINE R3-11 result=$r originalExists="+f.exists())
+            assertEquals(1,r.removed)
+            assertFalse(f.exists())
+        } finally { dir.deleteRecursively() }
+    }
+}
+
