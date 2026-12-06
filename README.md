@@ -1,33 +1,30 @@
 # AuraHUD
 
-**R4 acceptance candidate:** Start with [S7.md](S7.md) and [R4 acceptance](docs/audit/R4-ACCEPTANCE.md). R4 audit and reviewed S7 media correction integrated; focused standalone media diagnostic passed on Puck. Exact production CI passed and local test-signed paired artifacts were built; current device compatibility and approved physical tests remain. Older R3/R2 entrypoints are historical.
-
-**R3 integrated review / S7 HOLD:** Start with [S7.md](S7.md) and [R3 integrated handoff](docs/audit/R3-INTEGRATION-HANDOFF.md). All four R3 repair lanes are integrated. This is not yet a release or approved full device candidate. Older audit/remediation instructions are historical.
-
-**R3 remediation intake / S7 HOLD:** Start with [R3-REMEDIATION.md](R3-REMEDIATION.md). The independently reviewed f626eaa source is preserved in the prior branch; this branch adds the independent report and targeted RM repairs, not a release or device candidate.
-
-**R2 integrated review / S7 HOLD:** Start with [R3-REVIEW.md](R3-REVIEW.md) and [integrated evidence](docs/audit/R2-INTEGRATION-HANDOFF.md). The complete five-lane repair tree is here. Earlier audit/remediation entrypoints are historical. No device installation or release is approved by this snapshot.
-
 Independent, normally hidden HUD for XREAL Aura + Compute Puck. Native OpenXR (Managed explicit fallback), optical see-through, Korean and English. Not a launcher, DeX utility, system overlay or firmware mod.
 
-**R2 remediation intake (HOLD):** Start with [REMEDIATION.md](REMEDIATION.md), which contains the independent audit, issue assignments and gates. The following describes the frozen source baseline; no repairs are implied by this intake.
+**Canonical development branch: main.** This consolidated tree contains the complete integrated M3 media/AI/companion and R2-R4 remediation history, including the original failed S7 diagnostic and its subsequent passing retests. It is a development and acceptance baseline, **not a production release**.
 
-**R2 frozen review snapshot (not a release):** Start with [AUDIT.md](AUDIT.md), not the historical bootstrap specifications below. This tree contains the integrated M3 media/AI implementation, N10 connectivity, and Product UI. The historical design documents are background only. Build and device evidence is scoped to exact commits and APKs; see the audit status matrix. Do not install this review snapshot or merge it into main for an audit.
+## Start here
 
-- [Scope](docs/PROJECT_SCOPE.md)
-- [Architecture](docs/ARCHITECTURE.md)
-- [Module contracts](docs/MODULE_CONTRACTS.md)
-- [Hardware matrix](docs/HARDWARE_MATRIX.md)
-- [Parallel development](docs/DEVELOPMENT_SESSIONS.md)
-- [Integration test plan](docs/INTEGRATION_TEST_PLAN.md)
-- [SDK selection and reuse review](docs/BASELINE_RESEARCH.md)
+- [S7 - current acceptance status and next tests](S7.md): Stage 0 and paired installation/non-capture checks passed on the pinned R4 candidate. Actual camera/mic capture, provider and phone payloads, sustained use and wearer acceptance remain open. Do not repeat already verified scenarios unless identity or relevant code changes.
+- [Consolidation provenance](docs/integration/MAIN-BASELINE.md): exact source, audit, CI, APK and test evidence. Previous branches and PRs are historical inputs, not parallel development targets.
+- [Latest S7 device checkpoint](evidence/stock-device/s7/S7-STAGE1-R4.md) and [R4 standalone retest](evidence/stock-device/s7/S7-R4-01-RETEST.md).
+- [R4 acceptance](docs/audit/R4-ACCEPTANCE.md), [independent R4 review](docs/reviews/R4-TARGETED-INDEPENDENT-REVIEW.md), [initial failed S7 diagnostic (historical)](evidence/stock-device/s7/S7-FINAL.md).
+
+Pinned production code SHA: `6ca1f5d20e5a03a3d2efc33a10cc261bc775484e`. Exact R4 [push CI](https://github.com/Superl3/Aura_HUD/actions/runs/47553467321) and [PR CI](https://github.com/Superl3/Aura_HUD/actions/runs/47553517995) passed 409/409 unit tests and 104/104 repeated Linux network cases; the latest device checkpoint commit [CI](https://github.com/Superl3/Aura_HUD/actions/runs/47556737012) also passed. These are historical evidence on exact commits, not automatic proof for later changes.
 
 ## Build
 
-JDK 17, Gradle 9.6.0, Android SDK platform 36, build-tools 36.0.0. Use the pinned Gradle installation (the wrapper is not included yet). AGP 9.5.0 provides built-in Kotlin.
+JDK 17, pinned Gradle 9.6.0 wrapper, Android SDK 36/build-tools 36.0.0, NDK 27.0.12077973 and Linux NDK 29.0.14206865 for the pinned HEV native build, CMake 3.22.1. Follow the repository's [Android CI](.github/workflows/android-ci.yml) for the exact clean build and validation order. From the repository root on a configured Linux host:
 
 ```sh
-gradle --no-daemon testDebugUnitTest :app:assembleDebug :phone-companion:assembleDebug
+python3 tools/ci/hev_provenance.py build
+./gradlew --no-daemon --stacktrace testDebugUnitTest :app:assembleDebug :phone-companion:assembleDebug
+python3 tools/ci/hev_provenance.py verify-apk --apk app/build/outputs/apk/debug/app-debug.apk
 ```
 
-CI builds separate debug APKs for Puck and phone. Debug signatures may differ between build machines; do not uninstall an existing app with data without consent. See the exact commit's Actions run for results. No secrets or real user data may enter this public repository.
+CI builds separate Puck and Phone debug APKs. Do not overwrite installed data with an incompatible ephemeral CI signer, downgrade or uninstall. Use the existing explicit test-signing profile only with an operator-approved compatible key and independently checked public certificate. The historic signed-pair hashes are recorded in [R4 APK evidence](docs/audit/R4-ACCEPTANCE-APK.json); local artifact paths in historical reports may not exist on another host. No keys, credentials or private raw media in this public repository.
+
+## Historical design and review archive
+
+The following documents describe earlier milestones, not current acceptance gates: [Scope](docs/PROJECT_SCOPE.md), [Architecture](docs/ARCHITECTURE.md), [Module contracts](docs/MODULE_CONTRACTS.md), [Hardware matrix](docs/HARDWARE_MATRIX.md), [Parallel development](docs/DEVELOPMENT_SESSIONS.md), [Integration test plan](docs/INTEGRATION_TEST_PLAN.md), [SDK reuse research](docs/BASELINE_RESEARCH.md), [R2 audit](AUDIT.md), [R2 remediation](REMEDIATION.md), [R3 review](R3-REVIEW.md), [R3 remediation](R3-REMEDIATION.md). Use the current S7 entry point for ongoing work; preserve original audit reports and exact source pins.
