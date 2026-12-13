@@ -6,6 +6,8 @@ Independent, normally hidden HUD for XREAL Aura + Compute Puck. Native OpenXR (M
 
 ## Start here
 
+- [Korean field guide and batch diagnostics for Aura + Puck](tools/aura-lab/README.md) — isolated experimental tools and a separate Flat APK. These runs do not count as S7 acceptance.
+
 - [S7 - current acceptance status and next tests](S7.md): Stage 0 and paired installation/non-capture checks passed on the pinned R4 candidate. Actual camera/mic capture, provider and phone payloads, sustained use and wearer acceptance remain open. Do not repeat already verified scenarios unless identity or relevant code changes.
 - [Consolidation provenance](docs/integration/MAIN-BASELINE.md): exact source, audit, CI, APK and test evidence. Previous branches and PRs are historical inputs, not parallel development targets.
 - [Latest S7 device checkpoint](evidence/stock-device/s7/S7-STAGE1-R4.md) and [R4 standalone retest](evidence/stock-device/s7/S7-R4-01-RETEST.md).
